@@ -19,6 +19,27 @@ from turul.transport import tls
 Name = Annotated[str, Field(pattern=r"^[a-zA-Z][a-zA-Z0-9_-]{0,63}$")]
 
 
+class _Loader(yaml.SafeLoader):
+    def construct_mapping(self, node, deep=False):
+        result = super().construct_mapping(node, deep=deep)
+        if len(result) != len(node.value):
+            raise ValueError("Duplicate context key")
+        return result
+
+
+def _definition(file: Path, directory: Path):
+    if not file.resolve().is_relative_to(directory.resolve()):
+        raise ValueError("External context definition")
+    loader = _Loader(file.read_text(encoding="utf-8"))
+    try:
+        data = loader.get_single_data()
+    finally:
+        loader.dispose()
+    if not isinstance(data, dict):
+        raise TypeError("Context definition must be a mapping")
+    return data
+
+
 class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
 
@@ -95,13 +116,13 @@ class Context(Strict):
 
     @classmethod
     def load(cls, directory: Path):
-        data = yaml.safe_load((directory / "turul.yaml").read_text(encoding="utf-8"))
+        data = _definition(directory / "turul.yaml", directory)
         for group in ("providers", "profiles", "models"):
             entries = data.setdefault(group, {})
             for file in sorted((directory / group).rglob("*.yaml")):
-                if not file.resolve().is_relative_to(directory.resolve()) or file.stem in entries:
-                    raise ValueError("External or duplicate definition")
-                entries[file.stem] = yaml.safe_load(file.read_text(encoding="utf-8"))
+                if file.stem in entries:
+                    raise ValueError("Duplicate definition")
+                entries[file.stem] = _definition(file, directory)
         return cls.model_validate(data)
 
 

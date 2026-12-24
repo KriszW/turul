@@ -42,3 +42,15 @@ def test_invalid_config():
         Context(version=1, profiles={"dev": {"primary": "missing"}}, providers={})
     with pytest.raises(ValueError):
         Source(kind="github", endpoint="https://example.org", options={"token": "example"})
+
+
+def test_duplicate_yaml_keys_rejected(tmp_path):
+    (tmp_path / "turul.yaml").write_text("version: 1\nprofiles: {}\nprofiles: {}\nproviders: {}")
+    with pytest.raises(ValueError, match="Duplicate"):
+        Context.load(tmp_path)
+
+
+def test_account_credentials_do_not_alias():
+    user = {"key_hash": "a" * 64, "profiles": ["default"], "providers": {}}
+    with pytest.raises(ValueError, match="own key"):
+        Access(accounts={"a": user, "b": user})

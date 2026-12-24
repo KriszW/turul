@@ -34,6 +34,26 @@ def test_exclusive_claim_scope_and_usage(store):
     assert not store.graph(dict(job, owner=owner + "x"))["nodes"]
 
 
+def test_crashed_worker_never_publishes_partial_results_or_repeats_charges(store):
+    owner = uuid4().hex
+    store.submit(owner, "dev", "base", "head", "rev", None)
+    job = store.claim()
+    store.record(job, "review", {"id": "call"})
+    with store.sql() as conn:
+        conn.execute(
+            "UPDATE reviews SET deadline=now()-interval '1 minute' WHERE id=%s", (job["id"],)
+        )
+    assert store.claim() is None
+    store.finish(job, {"nodes": [{"id": "stale"}], "edges": []}, {"findings": []})
+    record = store.get(owner, job["id"])
+    assert record["status"] == "failed" and record["result"] is None
+    assert len(store.usage(owner)) == 1
+    other = store.submit(owner, "dev", "head", "next", "rev", None)
+    current = store.claim()
+    assert current["id"] == other["id"]
+    store.fail(current, "simulated rejection")
+
+
 def test_authenticated_api(store):
     from hashlib import sha256
 
