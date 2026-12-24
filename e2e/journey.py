@@ -1,5 +1,6 @@
 """Black-box journeys, executed inside the Linux client container."""
 
+import csv
 import io
 import json
 import os
@@ -200,22 +201,47 @@ def desktop():
     def click(x, y):
         xdo("mousemove", str(x), str(y), "click", "1")
 
-    def read():
-        # Read rendered content, excluding navigation and the page title.
-        image = ImageGrab.grab().crop((201, 30, 1000, 710))
+    def words(sidebar=False, dense=False):
+        left, right = (0, 182) if sidebar else (184, 1000)
+        image = ImageGrab.grab().crop((left, 0, right, 710))
         data = io.BytesIO()
-        ImageOps.invert(image.convert("L")).resize((image.width * 2, image.height * 2)).save(
-            data, format="PNG"
-        )
+        rendered = ImageOps.invert(image.convert("L")).resize((image.width * 2, image.height * 2))
+        if dense:
+            rendered = rendered.point(lambda value: 255 if value > 145 else 0)
+        rendered.save(data, format="PNG")
         text = subprocess.check_output(
-            ["tesseract", "stdin", "stdout", "--psm", "6"],
+            ["tesseract", "stdin", "stdout", "--psm", "6" if sidebar or dense else "11", "tsv"],
             input=data.getvalue(),
             timeout=10,
+            stderr=subprocess.DEVNULL,
         ).decode()
-        return text.lower()
+        result = []
+        for row in csv.DictReader(io.StringIO(text), delimiter="\t", quoting=csv.QUOTE_NONE):
+            if row["text"]:
+                x = left + (int(row["left"]) + int(row["width"]) // 2) // 2
+                y = (int(row["top"]) + int(row["height"]) // 2) // 2
+                result.append((row["text"].lower().strip("[]():."), x, y))
+        return result
 
     def expect(text):
-        wait_for("desktop: " + text, lambda: text in read(), timeout=10)
+        try:
+            wait_for(
+                "desktop: " + text,
+                lambda: any(text in " ".join(w[0] for w in words(dense=d)) for d in (False, True)),
+                timeout=15,
+            )
+        except AssertionError:
+            print("Synthetic desktop:", [w[0] for w in words(dense=True)], flush=True)
+            raise
+
+    def locate(label, sidebar=False):
+        def find():
+            for dense in (False, True):
+                for name, x, y in words(sidebar, dense):
+                    if name == label:
+                        return x, y
+
+        return wait_for("control: " + label, find, timeout=15)
 
     def open_window():
         window = xdo("search", "--sync", "--onlyvisible", "--name", "^Turul$")
@@ -225,32 +251,45 @@ def desktop():
     with client("turul-desktop", "invalid"):
         open_window()
         expect("403")
+        # The manually selected server must use its saved key, not the invalid environment token.
+        click(*locate("connect"))
+        expect("completed")
 
     with client("turul-desktop", TOKEN):
         open_window()
         expect("completed")
         previous = cli("jobs")[0]["id"]
-        click(30, 64)  # Submit
-        click(230, 104)
-        expect("queued")
+        click(*locate("new", sidebar=True))
+        expect("deterministic")
+        click(*locate("start"))
+        expect("unchanged")
         job = cli("jobs")[0]["id"]
         assert job != previous
         completed(job)
-        click(30, 85)  # Findings
-        click(225, 62)
+        click(*locate("changes", sidebar=True))
+        expect("base revision")
         expect("unchanged")
-        click(30, 128)  # Graph
-        click(225, 62)
-        expect("calls")
-        click(30, 149)  # Search
-        click(275, 63)
+        click(*locate("graph", sidebar=True))
+        expect("relationships")
+        x, y = locate("search")
+        click(x - 100, y)
         xdo("type", "calculate")
-        click(225, 83)
-        expect("function")
-        click(30, 170)  # Impact
-        click(225, 83)
+        click(*locate("search"))
+        expect("search results")
+        expect("calls")
+        click(*locate("impact"))
+        expect("downstream impact")
         expect("checkout")
-        print("Desktop: denial, submit, findings, graph, search and impact passed", flush=True)
+        click(*locate("usage", sidebar=True))
+        expect("no model calls")
+        click(*locate("account", sidebar=True))
+        expect("available profiles")
+        click(*locate("history", sidebar=True))
+        click(*locate("open"))
+        expect("unchanged")
+        print(
+            "Desktop: submit, tracking, diff, graph, search, impact and history passed", flush=True
+        )
 
 
 if __name__ == "__main__":

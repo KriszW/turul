@@ -24,8 +24,10 @@ function with an unchanged caller. It verifies the finding's citations, call
 edge, search and impact against stored results. Both interactive clients check
 denial, load history, submit another regression and inspect findings and graph
 queries. `pyte` reads terminal frames from a PTY. The desktop test clicks the
-native window under Xvfb and reads rendered text with Tesseract; adjust its
-fixed-size coordinates if the layout changes. Final checks cover completed job
+native window under Xvfb and locates controls by rendered text with Tesseract.
+It recovers from a rejected environment token using the saved key, opens a
+review from history and inspects inline annotations, usage and account scope.
+Final checks cover completed job
 count and empty usage. A missing UI or failed check fails the run.
 
 Each run has its own Compose project and ignored fixture directory. Cleanup runs

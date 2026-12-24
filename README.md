@@ -23,7 +23,8 @@ $review = .\target\debug\turul.exe review --base HEAD~1 --head HEAD | ConvertFro
 .\target\debug\turul.exe findings $review.id
 ```
 
-`review` queues a job. Repeat `findings` until it completes. Use `jobs`,
+`review` queues a job. Repeat `findings` until it completes. Use `profiles`, `jobs`,
+`diff <id> --file 0` (zero-based changed file, includes private source),
 `graph <id>`, `search <id> <name>`, `impact <id> <name>`, `usage` and
 `usage --summary` for JSON reports. Run `turul` without arguments in a
 terminal for the TUI (left/right selects pages, Tab changes fields, Enter
@@ -31,6 +32,19 @@ runs, Esc exits). `turul-desktop` starts the native desktop. Both remember
 the current job ID after submission. To use the system keyring instead of
 `TURUL_TOKEN`, pipe the token to `turul login` on stdin, then unset the
 environment variable. A failed login does not replace a working key.
+
+### Desktop workflow
+
+Without `TURUL_URL`, the desktop opens a connection form. Enter a trusted
+server and a session-only token, or leave the token blank to use that server's
+saved key. After connection, choose **New review**, confirm the profile's
+repositories, live sources and model passes, and select two committed revisions.
+The app follows the job until completion. **Review history** reopens a job
+without copying IDs. **Findings** shows evidence, coverage gaps, live context
+and pinned revisions. **Changes** aligns text and attaches findings to the
+corresponding base or head line. **Graph** follows individual relationships,
+searches symbols and traces downstream impact. **Usage** reports model calls
+and units. **Account** lists authorized profiles and disconnects the session.
 
 The default installation binds only to loopback. Bootstrap refuses to
 overwrite `.turul-state`. Protect this directory: it holds private local
