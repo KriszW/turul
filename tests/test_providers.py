@@ -119,3 +119,58 @@ async def test_revision_pinned_files(api, kind, options):
     with pytest.raises(ProviderError):
         await fetch(kind, BASE, {**options, "paths": ["../private"]}, "user:ticket", sha)
     assert len(calls) == (2 if kind == "perforce" else 3)
+
+
+@pytest.mark.parametrize(
+    "kind,options,good,bad",
+    [
+        (
+            "jira",
+            {"issue": "APP-42"},
+            {
+                "key": "APP-42",
+                "fields": {"summary": "ready", "status": {"name": "todo"}, "updated": "now"},
+            },
+            {"key": "APP-43"},
+        ),
+        (
+            "azure-boards",
+            {"project": "Shop", "item": 3},
+            {
+                "id": 3,
+                "fields": {
+                    "System.Title": "ready",
+                    "System.TeamProject": "Shop",
+                    "System.State": "New",
+                    "System.ChangedDate": "now",
+                },
+            },
+            {"id": 4},
+        ),
+        (
+            "notion",
+            {"page": "a" * 32},
+            {
+                "has_more": False,
+                "results": [
+                    {
+                        "id": "b" * 32,
+                        "parent": {"page_id": "a" * 32},
+                        "type": "paragraph",
+                        "paragraph": {"rich_text": [{"plain_text": "ready"}]},
+                        "last_edited_time": "now",
+                    }
+                ],
+            },
+            {"has_more": True},
+        ),
+    ],
+)
+async def test_work_facts_are_scoped(api, kind, options, good, bad):
+    calls, replies = api
+    replies.extend([good, {**good, **bad}])
+    facts = await fetch(kind, BASE, options, TOKEN)
+    assert facts["sensitive"] and "ready" in facts["facts"][0].values()
+    assert calls[0].headers["Authorization"] == "Bearer " + TOKEN
+    with pytest.raises(ProviderError):
+        await fetch(kind, BASE, options, TOKEN)

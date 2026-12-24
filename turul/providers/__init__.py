@@ -1,5 +1,6 @@
 """Read-only engineering context providers."""
 
+from . import knowledge as knowledge
 from . import operations as operations
 from . import runtime as runtime
 from . import source as source

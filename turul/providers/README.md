@@ -39,6 +39,13 @@ Only use mirrors where every granted user is entitled to all revisions.
 See [operations](operations.md) for build, deployment and metric providers,
 and [runtime](runtime.md) for Kubernetes and cloud inventory.
 
+Select work and documentation sources in a profile's `context` list. `jira`
+uses the site's REST v3 base (or the equivalent scoped Atlassian OAuth proxy)
+and `issue: APP-42`. `azure-boards` uses the organization URL, `project` name
+and integer `item`. `notion` uses `https://api.notion.com` and `page` UUID;
+only immediate rich-text blocks are read. All require per-user bearer tokens.
+Text is available to authorized human readers, never to the model.
+
 ## Extending
 
 Implement an async adapter in trusted server code, import its module at startup
