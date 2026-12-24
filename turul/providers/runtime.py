@@ -2,6 +2,7 @@
 
 from typing import Literal
 
+import httpx
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from .sdk import MAX_FACTS, Facts, Options, ProviderError, Reader, register
@@ -85,3 +86,135 @@ async def kubernetes(reader: Reader, options: Kubernetes, revision: str | None):
             }
         )
     return Facts(facts=facts)
+
+
+class _Resource(BaseModel):
+    model_config = ConfigDict(strict=True)
+
+    scope: str
+    id: str = Field(min_length=1)
+    type: str = Field(min_length=1)
+    location: str | None = None
+    state: str | None = None
+
+
+def _inventory(resources: list[_Resource]) -> Facts:
+    if len({res.id for res in resources}) != len(resources):
+        raise ProviderError("Duplicate inventory resource")
+    return Facts(facts=[res.model_dump() for res in resources])
+
+
+class Azure(Options):
+    subscription: str = Field(
+        pattern=r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    )
+    resource_group: str = Field(max_length=90, pattern=r"^[-\w.()]*[-\w()]$")
+
+
+@register("azure", Azure)
+async def azure(reader: Reader, options: Azure, revision: str | None):
+    scope = f"/subscriptions/{options.subscription}/resourceGroups/{options.resource_group}"
+    page = await reader.json(
+        scope + "/resources",
+        params={"api-version": "2021-04-01", "$top": MAX_FACTS, "$expand": "provisioningState"},
+    )
+    resources = []
+    for row in _page(page["value"]):
+        if not row["id"].casefold().startswith(scope.casefold() + "/providers/"):
+            raise ProviderError("Unexpected Azure resource scope")
+        resources.append(
+            _Resource(
+                scope=scope,
+                id=row["id"],
+                type=row["type"],
+                location=row.get("location"),
+                state=row.get("provisioningState"),
+            )
+        )
+    return _inventory(resources)
+
+
+class GCP(Options):
+    project_number: str = Field(pattern=r"^[1-9][0-9]{0,19}$")
+
+
+@register("gcp", GCP)
+async def gcp(reader: Reader, options: GCP, revision: str | None):
+    scope = f"projects/{options.project_number}"
+    page = await reader.json(
+        f"/v1/{scope}:searchAllResources",
+        params={"pageSize": MAX_FACTS, "readMask": "name,assetType,project,location,state"},
+    )
+    resources = []
+    # Protobuf JSON may omit an empty repeated field.
+    for row in _page([] if page == {} else page["results"]):
+        if row["project"] != scope:
+            raise ProviderError("Unexpected GCP resource scope")
+        resources.append(
+            _Resource(
+                scope=scope,
+                id=row["name"],
+                type=row["assetType"],
+                location=row.get("location"),
+                state=row.get("state"),
+            )
+        )
+    return _inventory(resources)
+
+
+class AWS(Options):
+    account_id: str = Field(pattern=r"^[0-9]{12}$")
+    region: str = Field(pattern=r"^[a-z]{2}(-[a-z]+){1,3}-[0-9]+$", max_length=32)
+
+
+class _Session(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    AccessKeyId: str = Field(pattern=r"^[A-Za-z0-9]+$", repr=False)
+    SecretAccessKey: str = Field(pattern=r"^[!-~]+$", repr=False)
+    SessionToken: str = Field(pattern=r"^[!-~]+$", repr=False)
+
+
+@register("aws", AWS)
+async def aws(reader: Reader, options: AWS, revision: str | None):
+    try:
+        from requests_aws4auth import AWS4Auth
+    except ImportError:
+        raise ProviderError("AWS signing dependency not installed") from None
+
+    session = _Session.model_validate_json(reader.token, strict=True)
+    signer = AWS4Auth(
+        session.AccessKeyId,
+        session.SecretAccessKey,
+        options.region,
+        "resource-explorer-2",
+        session_token=session.SessionToken,
+    )
+    query = f"accountid:{options.account_id} region:{options.region}"
+    request = httpx.Request(
+        "POST",
+        reader.endpoint + "/Search",
+        json={"QueryString": query, "MaxResults": MAX_FACTS},
+    )
+    signer(request)
+    page = await reader.json("/Search", auth=dict(request.headers), query_body=request.content)
+    resources = []
+    for row in _page(page["Resources"]):
+        arn, _, _, region, account, _ = row["Arn"].split(":", 5)
+        if (
+            arn != "arn"
+            or row["OwningAccountId"] != options.account_id
+            or row["Region"] != options.region
+            or account not in ("", options.account_id)
+            or region not in ("", options.region)
+        ):
+            raise ProviderError("Unexpected AWS resource scope")
+        resources.append(
+            _Resource(
+                scope=options.account_id,
+                id=row["Arn"],
+                type=row["ResourceType"],
+                location=row["Region"],
+            )
+        )
+    return _inventory(resources)
