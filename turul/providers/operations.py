@@ -1,8 +1,11 @@
 """Sensitive operational observations; never return upstream text or log lines."""
 
+import json
+import math
 import re
 from datetime import UTC, datetime
 from io import BytesIO
+from typing import Annotated, Literal
 
 from pydantic import Field, NonNegativeInt, PositiveInt, TypeAdapter
 
@@ -216,3 +219,101 @@ async def octopus(reader: Reader, options: Octopus, revision: str | None):
             }
         )
     return Facts(facts=facts)
+
+
+_Identifier = Annotated[str, Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")]
+_Selector = Annotated[str, Field(pattern=r"^[A-Za-z0-9_.:/-]{1,128}$")]
+
+
+class AzureDataExplorer(Options):
+    database: str = Field(pattern=r"^[A-Za-z0-9_.-]{1,128}$")
+    table: _Identifier
+    service: _Selector
+    service_column: _Identifier = "Service"
+    time_column: _Identifier = "TimeGenerated"
+    window_minutes: int = Field(default=15, ge=1, le=1440)
+
+
+class Prometheus(Options):
+    metric: str = Field(pattern=r"^[a-zA-Z_:][a-zA-Z0-9_:]{0,127}$")
+    job: _Selector
+    aggregation: Literal["sum", "avg", "min", "max", "count"] = "sum"
+
+
+def _metric(provider: str, scope: dict, aggregation: str, value: float, observed_at: str):
+    return Facts(
+        facts=[
+            {
+                "kind": "metric",
+                "provider": provider,
+                "scope": scope,
+                "aggregation": aggregation,
+                "value": value,
+                "observed_at": observed_at,
+            }
+        ]
+    )
+
+
+@register("adx", AzureDataExplorer)
+async def adx(reader: Reader, options: AzureDataExplorer, revision: str | None):
+    query = (
+        f"table('{options.table}')"
+        f" | where ['{options.time_column}'] between (ago({options.window_minutes}m) .. now())"
+        f" | where ['{options.service_column}'] == '{options.service}'"
+        " | summarize Value=count() | extend ObservedAt=now()"
+    )
+    frames = await reader.json(
+        "/v2/rest/query",
+        headers={"Content-Type": "application/json"},
+        query_body=json.dumps({"db": options.database, "csl": query}).encode(),
+    )
+    # Kusto can report a partial query failure after returning rows with HTTP 200.
+    completion = frames[-1]
+    if (
+        frames[0]["FrameType"] != "DataSetHeader"
+        or frames[0].get("IsProgressive")
+        or completion["FrameType"] != "DataSetCompletion"
+        or completion["HasErrors"] is not False
+        or completion["Cancelled"] is not False
+        or completion.get("OneApiErrors")
+    ):
+        raise ProviderError("Incomplete telemetry query")
+    (table,) = [f for f in frames if f.get("TableKind") == "PrimaryResult"]
+    if table["FrameType"] != "DataTable" or [c["ColumnName"] for c in table["Columns"]] != [
+        "Value",
+        "ObservedAt",
+    ]:
+        raise ProviderError("Unexpected telemetry columns")
+    ((count, stamp),) = table["Rows"]
+    value = _COUNT.validate_python(count, strict=True)
+    return _metric("adx", options.model_dump(), "count", value, _utc(stamp))
+
+
+@register("prometheus", Prometheus)
+async def prometheus(reader: Reader, options: Prometheus, revision: str | None):
+    query = f'{options.aggregation}({{__name__="{options.metric}",job="{options.job}"}})'
+    response = await reader.json("/api/v1/query", params={"query": query, "timeout": "5s"})
+    if response["status"] != "success" or response.get("warnings"):
+        raise ProviderError("Incomplete telemetry query")
+    data = response["data"]
+    samples = data["result"]
+    if data["resultType"] != "vector" or not isinstance(samples, list):
+        raise ProviderError("Unexpected telemetry result")
+    if not samples:
+        return Facts(facts=[])
+    (sample,) = samples
+    if sample["metric"] != {} or not isinstance(sample["value"], list):
+        raise ProviderError("Unexpected telemetry sample")
+    timestamp, raw = sample["value"]
+    if type(timestamp) not in (int, float) or not isinstance(raw, str):
+        raise ProviderError("Invalid telemetry sample")
+    value = float(raw)
+    if not math.isfinite(value) or timestamp < 0:
+        raise ProviderError("Invalid telemetry value or timestamp")
+    try:
+        stamp = datetime.fromtimestamp(timestamp, UTC).isoformat()
+    except (OverflowError, OSError):
+        raise ProviderError("Invalid telemetry timestamp") from None
+    scope = options.model_dump(exclude={"aggregation"})
+    return _metric("prometheus", scope, options.aggregation, value, stamp)

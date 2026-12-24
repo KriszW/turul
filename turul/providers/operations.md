@@ -31,3 +31,26 @@ duplicate IDs or failed reads fail the fetch rather than return partial facts.
 Octopus uses the user's API key in `X-Octopus-ApiKey` instead of bearer auth.
 Deployment facts link `release_id` and `created_at` to the status of the
 corresponding task in the same space. Deployment logs are never requested.
+
+## Telemetry
+
+Both adapters use bearer authentication and generate fixed aggregate queries
+from approved selectors. They accept neither free-form query text nor a
+review-supplied scope. Each `metric` fact has `provider`, `scope`, `aggregation`,
+numeric `value` and a UTC `observed_at` (query evaluation time). A partial
+response or an unexpected result shape fails the fetch.
+
+| Kind | HTTPS base | Example options |
+| --- | --- | --- |
+| `adx` | Azure Data Explorer cluster root | `{database: Ops, table: Events, service: app-one, window_minutes: 30}` |
+| `prometheus` | Prometheus root | `{metric: in_flight, job: app-one, aggregation: max}` |
+
+ADX posts to `/v2/rest/query` only. It counts rows matching `service` exactly
+in the preceding `window_minutes` (1–1440, default 15). `service_column`
+defaults to `Service` and `time_column` to `TimeGenerated`. Table and column
+names must be simple identifiers. No raw events are selected.
+
+Prometheus performs an instant query for one exact metric and job. Supported
+aggregations are `sum` (default), `avg`, `min`, `max` and `count`. The output
+has no labels. An empty vector yields no facts, not a zero measurement.
+Warnings, non-finite samples and unexpected extra series fail the fetch.
