@@ -111,7 +111,7 @@ impl View {
             Page::Findings => Request::Findings {
                 id: self.id.clone(),
             },
-            Page::Usage => Request::Usage,
+            Page::Usage => Request::Usage { summary: true },
             Page::Graph => Request::Graph {
                 id: self.id.clone(),
             },

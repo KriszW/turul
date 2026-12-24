@@ -25,7 +25,10 @@ pub enum Request {
     #[command(visible_alias = "show")]
     Findings { id: String },
     /// Show usage records.
-    Usage,
+    Usage {
+        #[arg(long)]
+        summary: bool,
+    },
     /// Show graph nodes and edges for a review.
     Graph { id: String },
     /// Search a review graph.
@@ -50,7 +53,8 @@ impl Request {
             })?)?,
             Self::Jobs => Value::Array(api.reviews()?),
             Self::Findings { id } => to_value(api.review(&id)?)?,
-            Self::Usage => Value::Array(api.usage()?),
+            Self::Usage { summary: true } => Value::Array(api.usage_summary()?),
+            Self::Usage { summary: false } => Value::Array(api.usage()?),
             Self::Graph { id } => to_value(api.graph(&id)?)?,
             Self::Search { id, query } => Value::Array(api.search(&id, &query)?),
             Self::Impact { id, query } => Value::Array(api.impact(&id, &query)?),

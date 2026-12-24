@@ -12,6 +12,7 @@ from pydantic import Field
 from turul.config import Denied, Name, Strict, settings
 from turul.context import REF, resolve
 from turul.store import Store
+from turul.usage import summarize
 
 
 class Request(Strict):
@@ -76,8 +77,11 @@ def create_app(storage=None, load=settings):
         return visible
 
     @app.get("/v1/usage")
-    def usage(user: Identity):
-        return storage.usage(user[0])
+    def usage(user: Identity, summary: bool = False, review: str | None = None):
+        rows = storage.usage(user[0])
+        if review is not None:
+            rows = [r for r in rows if r["review"] == review]
+        return summarize(rows) if summary else rows
 
     async def authorized(id: str, user: Identity):
         sub, _, config, access = user

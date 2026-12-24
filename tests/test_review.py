@@ -42,3 +42,34 @@ def test_usage_failure_is_passive(caplog):
 
     observer(Offline(), {}, "verify")({})
     assert "sensitive" not in caplog.text
+
+
+def test_passive_report_with_unknown_costs(monkeypatch):
+    from unittest.mock import Mock
+
+    from turul.usage import summarize
+
+    sink = Mock()
+    sample = {
+        "provider": "anthropic",
+        "model": "demo",
+        "input_tokens": 20,
+        "output_tokens": 10,
+        "cache_read": 5,
+        "cache_write": 0,
+    }
+    record = observer(sink, {}, "review")
+    monkeypatch.setenv(
+        "TURUL_USD_PER_MILLION",
+        '{"demo":{"input_tokens":1.0,"output_tokens":2.0,"cache_read":0.5}}',
+    )
+    record(sample)
+    event = sink.record.call_args.args[-1]
+    assert event["estimated_usd"] == pytest.approx(42.5 / 1_000_000)
+    monkeypatch.setenv("TURUL_USD_PER_MILLION", "invalid")
+    record(sample)
+    unknown = sink.record.call_args.args[-1]
+    assert unknown["estimated_usd"] is None
+    (result,) = summarize([{"phase": "review", "data": e} for e in [event, unknown]])
+    assert result["input_tokens"] == 40 and result["estimated_usd"] is None
+    assert result["actual_usd"] is None and result["nano_aiu"] is None

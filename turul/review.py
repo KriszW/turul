@@ -3,9 +3,11 @@
 import hashlib
 import json
 import logging
+import os
 from collections.abc import Callable
 
 from turul.config import Profile
+from turul.usage import Rates
 
 
 def plan(changes):
@@ -72,6 +74,17 @@ def score(predicted: list[str], expected: list[str]) -> dict:
 def observer(store, job, phase):
     def record(event):
         try:
+            if event.get("provider") == "anthropic":
+                try:
+                    table = json.loads(os.environ.get("TURUL_USD_PER_MILLION", "{}"))
+                    rates = Rates.model_validate(table[event["model"]])
+                    event = {
+                        **event,
+                        "estimated_usd": rates.estimate(event),
+                        "usd_per_million": rates.model_dump(),
+                    }
+                except (KeyError, ValueError, TypeError):
+                    event = {**event, "estimated_usd": None}
             store.record(job, phase, event)
         except Exception:  # noqa: BLE001 - observer faults cannot change review execution
             logging.getLogger(__name__).warning("Usage record unavailable")

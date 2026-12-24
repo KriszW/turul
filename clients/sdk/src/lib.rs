@@ -200,6 +200,14 @@ impl Api {
         self.send(self.http.get(self.endpoint("usage", None)?))
     }
 
+    pub fn usage_summary(&self) -> Result<Vec<Value>, Error> {
+        self.send(
+            self.http
+                .get(self.endpoint("usage", None)?)
+                .query(&[("summary", true)]),
+        )
+    }
+
     pub fn graph(&self, id: &str) -> Result<Graph, Error> {
         self.send(self.http.get(self.endpoint("graph", Some(id))?))
     }
