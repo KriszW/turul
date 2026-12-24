@@ -1,0 +1,136 @@
+"""Postgres owns job state. Mongo artifacts are visible only after SQL publication."""
+
+import os
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+import psycopg
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+from pymongo import MongoClient
+
+
+class Store:
+    def __init__(self, dsn: str, uri: str):
+        self.dsn = dsn
+        self.mongo = MongoClient(uri, serverSelectionTimeoutMS=5000)
+        self.docs = self.mongo.get_default_database("turul").artifacts
+
+    @classmethod
+    def connect(cls):
+        return cls(os.environ["TURUL_POSTGRES"], os.environ["TURUL_MONGO"])
+
+    def sql(self):
+        return psycopg.connect(self.dsn, row_factory=dict_row, connect_timeout=5)
+
+    def initialize(self):
+        with self.sql() as db:
+            db.execute("SELECT pg_advisory_xact_lock(761929)")
+            db.execute("""
+              CREATE TABLE IF NOT EXISTS reviews (
+                id text PRIMARY KEY, owner text NOT NULL, profile text NOT NULL,
+                base text NOT NULL, head text NOT NULL, config text NOT NULL, expires bigint,
+                created timestamptz NOT NULL DEFAULT now(), status text NOT NULL DEFAULT 'queued',
+                lease text, deadline timestamptz, result jsonb, error text
+              );
+              CREATE INDEX IF NOT EXISTS review_history ON reviews(owner, created DESC);
+              CREATE INDEX IF NOT EXISTS pending ON reviews(created) WHERE status='queued';
+              CREATE TABLE IF NOT EXISTS usage (
+                review text NOT NULL REFERENCES reviews(id), phase text NOT NULL,
+                event text NOT NULL, data jsonb NOT NULL, created timestamptz NOT NULL DEFAULT now(),
+                PRIMARY KEY(review, event)
+              );
+            """)
+        self.docs.create_index("expires", expireAfterSeconds=0)
+        self.docs.create_index([("owner", 1), ("snapshot", 1), ("kind", 1)])
+
+    def submit(self, sub, profile, base, head, revision, expires):
+        with self.sql() as db:
+            return db.execute(
+                """INSERT INTO reviews(id,owner,profile,base,head,config,expires)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id,status""",
+                (uuid4().hex, sub, profile, base, head, revision, expires),
+            ).fetchone()
+
+    def claim(self):
+        with self.sql() as db:
+            # Don't retry ambiguous paid work automatically after a worker disappears.
+            db.execute("""UPDATE reviews SET status='failed', error='worker timeout'
+                          WHERE status='running' AND deadline < now()""")
+            return db.execute(
+                """UPDATE reviews SET status='running',lease=%s,deadline=now()+interval '30 minutes'
+                   WHERE id=(SELECT id FROM reviews WHERE status='queued'
+                             ORDER BY created FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING *""",
+                (uuid4().hex,),
+            ).fetchone()
+
+    def fail(self, job, error):
+        with self.sql() as db:
+            db.execute(
+                """UPDATE reviews SET status='failed',error=%s
+                          WHERE id=%s AND lease=%s AND status='running'""",
+                (error, job["id"], job["lease"]),
+            )
+
+    def finish(self, job, graph, result):
+        expires = datetime.now(UTC) + timedelta(days=7)
+        for kind in ("nodes", "edges"):
+            items = graph[kind]
+            for i in range(0, len(items), 500):
+                self.docs.insert_many(
+                    [
+                        {
+                            "owner": job["owner"],
+                            "snapshot": job["lease"],
+                            "kind": kind,
+                            "value": item,
+                            "expires": expires,
+                        }
+                        for item in items[i : i + 500]
+                    ]
+                )
+        with self.sql() as db:
+            db.execute(
+                """UPDATE reviews SET status='completed',result=%s
+                          WHERE id=%s AND lease=%s AND status='running' AND deadline > now()""",
+                (Jsonb(result), job["id"], job["lease"]),
+            )
+
+    def get(self, sub, review):
+        with self.sql() as db:
+            return db.execute(
+                "SELECT * FROM reviews WHERE owner=%s AND id=%s", (sub, review)
+            ).fetchone()
+
+    def history(self, sub):
+        with self.sql() as db:
+            return db.execute(
+                """SELECT id,status,profile,created FROM reviews
+                                 WHERE owner=%s ORDER BY created DESC LIMIT 100""",
+                (sub,),
+            ).fetchall()
+
+    def graph(self, job):
+        result = {"nodes": [], "edges": []}
+        for doc in self.docs.find(
+            {"owner": job["owner"], "snapshot": job["lease"], "expires": {"$gt": datetime.now(UTC)}}
+        ):
+            result[doc["kind"]].append(doc["value"])
+        return result
+
+    def record(self, job, phase, event):
+        with self.sql() as db:
+            db.execute(
+                """INSERT INTO usage(review,phase,event,data) VALUES(%s,%s,%s,%s)
+                          ON CONFLICT DO NOTHING""",
+                (job["id"], phase, event["id"], Jsonb(event)),
+            )
+
+    def usage(self, sub):
+        with self.sql() as db:
+            return db.execute(
+                """SELECT u.review,u.phase,u.created,u.data FROM usage u
+                                 JOIN reviews r ON r.id=u.review WHERE r.owner=%s
+                                 ORDER BY u.created DESC""",
+                (sub,),
+            ).fetchall()
