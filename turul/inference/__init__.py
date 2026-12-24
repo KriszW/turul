@@ -14,6 +14,7 @@ from pydantic import Field
 
 from turul.config import Strict
 from turul.privacy import Aliases
+from turul.transport import tls
 
 PROMPTS = {
     "review": "Select credible introduced regressions based on before/after and affected links.",
@@ -27,12 +28,15 @@ class Decision(Strict):
 
 
 async def _anthropic(token, model, prompt, record):
+    url = os.environ.get("TURUL_ANTHROPIC_URL", "https://api.anthropic.com")
+    if not url.startswith("https://"):
+        raise ValueError("Expected HTTPS inference endpoint")
     async with AsyncAnthropic(
         api_key=token,
         max_retries=0,
         timeout=90,
-        base_url="https://api.anthropic.com",
-        http_client=AsyncClient(trust_env=False, follow_redirects=False),
+        base_url=url,
+        http_client=AsyncClient(trust_env=False, follow_redirects=False, verify=tls()),
     ) as client:
         result = await client.messages.create(
             model=model, max_tokens=4096, messages=[{"role": "user", "content": prompt}]

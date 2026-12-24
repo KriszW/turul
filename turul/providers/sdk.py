@@ -9,6 +9,8 @@ from urllib.parse import quote
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 
+from turul.transport import tls
+
 MIB = 1024 * 1024
 MAX_FILES = 256
 MAX_FILE_BYTES = MIB
@@ -134,7 +136,10 @@ async def fetch(
     except ValidationError:
         raise ProviderError("Invalid provider options") from None
     try:
-        async with asyncio.timeout(90), httpx.AsyncHTTPTransport(trust_env=False) as transport:
+        async with (
+            asyncio.timeout(90),
+            httpx.AsyncHTTPTransport(trust_env=False, verify=tls()) as transport,
+        ):
             reader = Reader(transport, endpoint, token)
             result = await adapter(reader, config, revision)
             if not isinstance(result, (Facts, Snapshot)):

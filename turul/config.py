@@ -14,6 +14,8 @@ import jwt
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
+from turul.transport import tls
+
 Name = Annotated[str, Field(pattern=r"^[a-zA-Z][a-zA-Z0-9_-]{0,63}$")]
 
 
@@ -120,6 +122,13 @@ class Access(Strict):
     audience: str | None = None
     jwks: str | None = None
 
+    @model_validator(mode="after")
+    def unique_accounts(self):
+        keys = [g.key_hash for g in self.accounts.values() if g.key_hash]
+        if len(keys) != len(set(keys)):
+            raise ValueError("Each account requires its own key")
+        return self
+
     @classmethod
     def load(cls, file: Path):
         return cls.model_validate_json(file.read_bytes())
@@ -128,7 +137,7 @@ class Access(Strict):
     def keys(self):
         if not self.jwks or not self.jwks.startswith("https://"):
             raise Denied
-        return jwt.PyJWKClient(self.jwks, timeout=5)
+        return jwt.PyJWKClient(self.jwks, timeout=5, ssl_context=tls())
 
     def identify(self, bearer: str) -> tuple[str, int | None]:
         if self.issuer or self.jwks or self.audience:
@@ -146,7 +155,7 @@ class Access(Strict):
                 )
                 if data["sub"] in self.accounts:
                     return data["sub"], int(data["exp"])
-            except (jwt.PyJWTError, ValueError, TypeError, OSError) as exc:
+            except (jwt.PyJWTError, ValueError, TypeError, OSError, KeyError) as exc:
                 raise Denied from exc
         elif bearer:
             digest = hashlib.sha256(bearer.encode()).hexdigest()

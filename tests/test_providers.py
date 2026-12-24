@@ -22,7 +22,7 @@ def api(monkeypatch):
         return reply if isinstance(reply, httpx.Response) else httpx.Response(200, json=reply)
 
     monkeypatch.setattr(
-        httpx, "AsyncHTTPTransport", lambda *, trust_env: httpx.MockTransport(handle)
+        httpx, "AsyncHTTPTransport", lambda *, trust_env, verify: httpx.MockTransport(handle)
     )
     return calls, replies
 
