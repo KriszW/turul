@@ -30,10 +30,10 @@ jobs:
         with:
           python-version: '3.13'
       - run: pip install -e '.[dev]' -r turul/intelligence/requirements.txt -r turul/providers/requirements.txt -r turul/inference/requirements.txt
-      - run: ruff check turul tests
-      - run: ruff format --check turul tests
+      - run: ruff check turul tests e2e
+      - run: ruff format --check turul tests e2e
       - run: python -m pytest -q
-      - run: python -m turul.replay examples/regressions.jsonl
+      - run: python -m turul.replay --check examples/regressions.jsonl
   clients:
     runs-on: ubuntu-latest
     timeout-minutes: 30
