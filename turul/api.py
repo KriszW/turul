@@ -11,9 +11,9 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import Field
 
 from turul.config import Denied, Name, Strict, settings
-from turul.context import REF, resolve
+from turul.context import REF, resolve, source_digest
 from turul.privacy import Aliases
-from turul.store import Store
+from turul.store import GraphUnavailable, Store
 from turul.usage import summarize
 
 
@@ -93,7 +93,12 @@ def create_app(storage=None, load=settings):
         grant = access.authorize(sub, config, job["profile"])
         if job["status"] == "completed":
             try:
-                _, _, _, facts = await resolve(config, grant, job)
+                before, after, _, facts = await resolve(config, grant, job)
+                if (
+                    not job["manifest"]
+                    or source_digest(before, after) != job["manifest"]["sources"]
+                ):
+                    raise Denied
                 latest, active = load()
                 if (
                     (exp is not None and time.time() >= exp)
@@ -121,7 +126,10 @@ def create_app(storage=None, load=settings):
     def graph(job: Annotated[dict, Depends(authorized)]):
         if job["status"] != "completed":
             raise HTTPException(409)
-        return storage.graph(job)
+        try:
+            return storage.graph(job)
+        except GraphUnavailable:
+            raise HTTPException(410, "Review graph unavailable") from None
 
     @app.get("/v1/search/{id}")
     def search(

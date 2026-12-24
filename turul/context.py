@@ -1,6 +1,7 @@
 """Resolve a profile to pinned sources without checking out or running reviewed code."""
 
 import asyncio
+import hashlib
 import os
 import re
 import subprocess
@@ -10,6 +11,19 @@ from turul import providers
 from turul.config import Context, Denied, Grant
 
 REF = r"^[A-Za-z0-9_][A-Za-z0-9_./~-]{0,199}$"
+
+
+def source_digest(before: dict[str, str], after: dict[str, str]) -> str:
+    """A pinned revision alone does not prove the same files are still visible."""
+    digest = hashlib.sha256()
+    for files in (before, after):
+        digest.update(len(files).to_bytes(8))
+        for path in sorted(files):
+            for value in (path, files[path]):
+                data = value.encode()
+                digest.update(len(data).to_bytes(8))
+                digest.update(data)
+    return digest.hexdigest()
 
 
 def local_snapshot(location: str, revision: str) -> dict:

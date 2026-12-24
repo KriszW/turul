@@ -3,7 +3,7 @@ from uuid import uuid4
 
 import pytest
 
-from turul.store import Store
+from turul.store import GraphUnavailable, Store
 
 
 @pytest.fixture
@@ -28,10 +28,25 @@ def test_exclusive_claim_scope_and_usage(store):
     assert len(store.usage(owner)) == 1
     assert not store.usage(owner + "x")
     graph = {"nodes": [{"id": "node"}], "edges": []}
-    store.finish(job, graph, {"findings": []})
-    assert store.get(owner, job["id"])["status"] == "completed"
-    assert store.graph(job) == graph
-    assert not store.graph(dict(job, owner=owner + "x"))["nodes"]
+    store.finish(job, graph, {"findings": []}, "digest")
+    published = store.get(owner, job["id"])
+    assert published["status"] == "completed"
+    assert store.graph(published) == graph
+    with pytest.raises(GraphUnavailable):
+        store.graph(dict(published, owner=owner + "x"))
+
+
+def test_expired_empty_graph_is_not_a_valid_empty_result(store):
+    owner = uuid4().hex
+    store.submit(owner, "dev", "base", "head", "rev", None)
+    job = store.claim()
+    empty = {"nodes": [], "edges": []}
+    store.finish(job, empty, {"findings": []}, "digest")
+    published = store.get(owner, job["id"])
+    assert store.graph(published) == empty
+    published["manifest"]["expires"] = 0
+    with pytest.raises(GraphUnavailable):
+        store.graph(published)
 
 
 def test_crashed_worker_never_publishes_partial_results_or_repeats_charges(store):
@@ -44,7 +59,7 @@ def test_crashed_worker_never_publishes_partial_results_or_repeats_charges(store
             "UPDATE reviews SET deadline=now()-interval '1 minute' WHERE id=%s", (job["id"],)
         )
     assert store.claim() is None
-    store.finish(job, {"nodes": [{"id": "stale"}], "edges": []}, {"findings": []})
+    store.finish(job, {"nodes": [{"id": "stale"}], "edges": []}, {"findings": []}, "digest")
     record = store.get(owner, job["id"])
     assert record["status"] == "failed" and record["result"] is None
     assert len(store.usage(owner)) == 1

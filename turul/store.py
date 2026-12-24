@@ -10,6 +10,10 @@ from psycopg.types.json import Jsonb
 from pymongo import MongoClient
 
 
+class GraphUnavailable(Exception):
+    pass
+
+
 class Store:
     def __init__(self, dsn: str, uri: str):
         self.dsn = dsn
@@ -33,6 +37,7 @@ class Store:
                 created timestamptz NOT NULL DEFAULT now(), status text NOT NULL DEFAULT 'queued',
                 lease text, deadline timestamptz, result jsonb, error text
               );
+              ALTER TABLE reviews ADD COLUMN IF NOT EXISTS manifest jsonb;
               CREATE INDEX IF NOT EXISTS review_history ON reviews(owner, created DESC);
               CREATE INDEX IF NOT EXISTS pending ON reviews(created) WHERE status='queued';
               CREATE TABLE IF NOT EXISTS usage (
@@ -72,8 +77,13 @@ class Store:
                 (error, job["id"], job["lease"]),
             )
 
-    def finish(self, job, graph, result):
+    def finish(self, job, graph, result, source_digest):
         expires = datetime.now(UTC) + timedelta(days=7)
+        manifest = {
+            "sources": source_digest,
+            "expires": expires.timestamp(),
+            "counts": {kind: len(graph[kind]) for kind in ("nodes", "edges")},
+        }
         for kind in ("nodes", "edges"):
             items = graph[kind]
             for i in range(0, len(items), 500):
@@ -91,9 +101,9 @@ class Store:
                 )
         with self.sql() as db:
             db.execute(
-                """UPDATE reviews SET status='completed',result=%s
+                """UPDATE reviews SET status='completed',result=%s,manifest=%s
                           WHERE id=%s AND lease=%s AND status='running' AND deadline > now()""",
-                (Jsonb(result), job["id"], job["lease"]),
+                (Jsonb(result), Jsonb(manifest), job["id"], job["lease"]),
             )
 
     def get(self, sub, review):
@@ -111,11 +121,16 @@ class Store:
             ).fetchall()
 
     def graph(self, job):
+        manifest = job.get("manifest")
+        if not manifest or manifest["expires"] <= datetime.now(UTC).timestamp():
+            raise GraphUnavailable
         result = {"nodes": [], "edges": []}
         for doc in self.docs.find(
             {"owner": job["owner"], "snapshot": job["lease"], "expires": {"$gt": datetime.now(UTC)}}
         ):
             result[doc["kind"]].append(doc["value"])
+        if {kind: len(items) for kind, items in result.items()} != manifest["counts"]:
+            raise GraphUnavailable
         return result
 
     def record(self, job, phase, event):

@@ -79,6 +79,8 @@ def upstream(tmp_path):
                 typ = "int" if parse_qs(path.query)["ref"][0] == "a" * 40 else "string"
                 return self.reply(f"public record Order({typ} Id); // {CANARY}".encode())
             if path.path.endswith("/contents/client.ts"):
+                if state["mode"] == "partial":
+                    return self.reply(b"")
                 return self.reply(b"function show(order: Order) { print(order.Id); }")
             self.reply({}, 404)
 
@@ -300,6 +302,11 @@ def test_delegated_two_repo_review_and_recovery(tmp_path, upstream):
             assert sum(u["input_tokens"] for u in usage) == 144
             assert all(u["estimated_usd"] == pytest.approx(0.000096) for u in usage)
             assert http.get("graph/" + job).json()["edges"]
+            assert "manifest" not in result
+            state["mode"] = "partial"
+            assert http.get("reviews/" + job).status_code == 403
+            assert http.get("evidence/" + job).status_code == 403
+            state["mode"] = "ok"
             evidence = http.get("evidence/" + job).raise_for_status().json()
             assert evidence["candidates"][0]["rule"] == "changed_field_type"
             assert CANARY not in str(evidence) and "client.ts" not in str(evidence)
@@ -333,3 +340,17 @@ def test_delegated_two_repo_review_and_recovery(tmp_path, upstream):
                 assert len(http.get("usage", params={"review": denied}).json()) == allowed_calls
             state["mode"] = "ok"
             assert wait(submit())["result"]["findings"][0]["rule"] == "changed_field_type"
+            from turul.store import Store
+
+            store = Store(env["TURUL_POSTGRES"], env["TURUL_MONGO"])
+            try:
+                snapshot = store.get(subject, job)["lease"]
+                deleted = store.docs.delete_one(
+                    {"owner": subject, "snapshot": snapshot, "kind": "edges"}
+                )
+                assert deleted.deleted_count == 1
+            finally:
+                store.mongo.close()
+            for endpoint in ("graph", "search", "impact"):
+                assert http.get(f"{endpoint}/{job}", params={"q": "Id"}).status_code == 410
+            assert http.get("reviews/" + job).json()["result"]["findings"] == result["findings"]

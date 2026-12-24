@@ -215,6 +215,10 @@ usage. The initial worker queue uses `FOR UPDATE SKIP LOCKED`; a separate
 broker is not required. MongoDB stores heterogeneous, expiring graph artifacts
 under an owner and snapshot key. Write artifacts before publishing the result;
 an interrupted write must not expose a partial graph. Expire orphan artifacts.
+Publish a private manifest in the same transaction as the review. Verify its
+source digest against current pinned reads, and deny reuse of legacy results
+without a manifest. Graph, search and impact return HTTP 410 for expired or
+incomplete artifacts rather than presenting missing data as an empty result.
 Bound the lifetime of claims, and do not silently repeat potentially paid work.
 Do not persist provider credentials alongside job inputs. Mature deployments
 can add relational edge indexes, artifact storage and a broker as needed.
