@@ -103,6 +103,47 @@ limits for measured traffic and enforce per-client limits at your edge.
 Access logging, caching and response buffering are off. Do not enable verbose
 proxy logs or forward authorization headers to monitoring systems.
 
+### Restricted outbound routing
+
+For HTTPS providers on port 443, append `-f compose.egress.yaml` **after**
+the ingress overlay. This removes both application containers from the
+outbound network. A separate TLS pass-through relay with no grants, keys or
+database access routes explicitly mapped server names. It doesn't terminate
+TLS; the SDKs still verify the upstream certificate for the configured name.
+Unknown or missing TLS server names have no destination. Do not use IP
+literals, encrypted client hello or nonstandard client ports with this overlay.
+
+Set `TURUL_EGRESS_HOST` to the first approved hostname, e.g.
+`identity.example.org`. `TURUL_EGRESS_MAP` is the absolute path to a private,
+operator-reviewed nginx map include readable by UID 101. **This is executable
+proxy configuration**, not a context file. Use literal names and fixed
+approved upstream addresses, one per line. These documentation addresses
+must be replaced:
+
+```nginx
+identity.example.org 192.0.2.20:443;
+git.example.org      192.0.2.30:443;
+```
+
+For additional names, append a private Compose override adding aliases:
+
+```yaml
+services:
+  relay:
+    networks:
+      providers:
+        aliases: [git.example.org]
+```
+
+Keep the aliases, routes and `TURUL_ALLOWED_ORIGINS` consistent, including
+JWKS and model hosts. Do not route an alias back to itself. Recreate the
+relay after changing the map. Verify each destination and reject unexpected
+names before rollout. If provider addresses rotate, use managed private
+endpoints or an independently controlled egress gateway. Enforce DNS and
+destination policy at the host/firewall as well: the relay constrains TLS
+routing, not arbitrary protocols, shared-host HTTP paths or DNS traffic.
+It is not a Copilot sandbox.
+
 ## Acceptance and monitoring
 
 - `/health` checks the API process. `/ready` returns 503 if configuration,

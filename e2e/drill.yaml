@@ -2,7 +2,7 @@ x-mock: &mock
   restart: "no"
   environment:
     TURUL_CA_FILE: /trust/ca.pem
-    TURUL_ANTHROPIC_URL: https://simulator:9443
+    TURUL_ANTHROPIC_URL: https://upstream.test
   volumes:
     - trust:/trust:ro
   depends_on:
@@ -14,6 +14,8 @@ services:
     <<: *mock
   worker:
     <<: *mock
+  relay:
+    restart: "no"
   gateway:
     ports: !reset []
     restart: "no"

@@ -9,10 +9,11 @@ from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-ORIGIN = "https://simulator:9443"
+ORIGIN = "https://upstream.test"
 
 
 def definitions(directory):
+    (directory / "routes.map").write_text("upstream.test simulator:9443;\n")
     context = directory / "context"
     context.mkdir()
     providers = {
@@ -60,9 +61,17 @@ def installation(directory):
         TURUL_GRANTS_FILE=str(directory / "grants.json"),
         TURUL_TLS_DIR=str(directory),
         TURUL_ALLOWED_ORIGINS=ORIGIN,
+        TURUL_EGRESS_HOST="upstream.test",
+        TURUL_EGRESS_MAP=str(directory / "routes.map"),
     )
     command = ["docker", "compose", "--progress", "quiet", "-p", project, "--env-file", os.devnull]
-    for name in ("compose", "compose.storage", "compose.production", "compose.ingress"):
+    for name in (
+        "compose",
+        "compose.storage",
+        "compose.production",
+        "compose.ingress",
+        "compose.egress",
+    ):
         command.extend(["-f", ROOT / (name + ".yaml")])
     command.extend(["-f", ROOT / "e2e" / "drill.yaml"])
 
@@ -76,6 +85,9 @@ def installation(directory):
     assert not any(s.get("ports") for s in config["services"].values())
     for name in ("api", "worker"):
         service = config["services"][name]
+        assert set(service["networks"]) == (
+            {"data", "providers", "ingress"} if name == "api" else {"data", "providers"}
+        )
         assert service["read_only"] and all(v["read_only"] for v in service["volumes"])
         assert {v["target"] for v in service["volumes"]} == {
             "/context",
@@ -96,6 +108,7 @@ def installation(directory):
 
 def check(compose, *job):
     compose("up", "-d", "--wait", "--wait-timeout", "150")
+    compose("exec", "-T", "api", "python", "-", data=(ROOT / "e2e" / "relay.py").read_bytes())
     report = compose("exec", "-T", "simulator", "python", "/drill.py", "probe", *job)
     return json.loads(report)["job"]
 

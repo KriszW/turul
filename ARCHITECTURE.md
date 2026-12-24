@@ -51,6 +51,10 @@ splitting business logic into services.
 The optional [TLS gateway](OPERATIONS.md#bundled-tls-gateway) replaces the
 loopback HTTP binding, limits traffic and shares a private network with the
 API only. Upstream network policy and public ingress remain operator-owned.
+The optional [outbound relay](OPERATIONS.md#restricted-outbound-routing)
+removes direct outbound routes from both application containers. It uses a
+separate operator-controlled TLS server-name map; end-to-end certificate
+verification and per-user credentials stay with the application.
 
 ## Identity is part of the data model
 

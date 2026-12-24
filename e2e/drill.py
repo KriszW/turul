@@ -19,7 +19,9 @@ def serve():
     gateway.private_key_pem.write_to_path("/tls/tls.key")
     gateway.cert_chain_pems[0].write_to_path("/tls/tls.crt")
     ca.cert_pem.write_to_path("/tmp/gateway.pem")
-    with simulated_services(Path("/trust"), "simulator", "0.0.0.0", 9443) as (issuer, key, _state):
+    with simulated_services(
+        Path("/trust"), "upstream.test", "0.0.0.0", 9443, "https://upstream.test"
+    ) as (issuer, key, _state):
         now = int(time.time())
         for subject in ("reader", "other"):
             claims = {"iss": issuer, "sub": subject, "aud": "turul", "exp": now + 900, "iat": now}

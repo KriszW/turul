@@ -44,9 +44,12 @@ containers, networks, volumes, images and matching `e2e/.run-<project>` director
 ## Deployment and recovery drill
 
 Run `python e2e/release.py` from the checkout root with the same prerequisites.
-This starts two isolated projects using the production, storage and TLS overlays.
+This starts two isolated projects using the production, storage, TLS and egress overlays.
 The drill overlay supplies only synthetic systems and certificates, closes all
-networks to outbound traffic and removes published ports. The client verifies
+networks to outbound traffic and removes published ports. Both backends reach
+the test authority only via a TLS pass-through relay. The drill verifies an
+approved name reaches the expected certificate and other names are refused
+before certificate exchange. The client verifies
 the gateway certificate, rejected requests, request size and rate limits, then
 checks a signed multi-repository AI review, graph, diff, usage and second-user
 denial. The runner quiesces writes, exports only reviews, usage and artifacts,

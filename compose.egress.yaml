@@ -1,0 +1,35 @@
+# Apply after compose.ingress.yaml. Only the relay joins the outbound network.
+services:
+  api:
+    networks: !override [data, ingress, providers]
+    depends_on:
+      relay:
+        condition: service_started
+  worker:
+    networks: !override [data, providers]
+    depends_on:
+      relay:
+        condition: service_started
+  relay:
+    image: nginx:alpine
+    entrypoint: ["nginx", "-g", "daemon off;"]
+    user: "101:101"
+    restart: unless-stopped
+    networks:
+      outbound:
+      providers:
+        aliases: ["${TURUL_EGRESS_HOST:?declare the approved provider hostname}"]
+    volumes:
+      - ./deploy/relay.conf:/etc/nginx/nginx.conf:ro
+      - ${TURUL_EGRESS_MAP:?mount a reviewed TLS route map}:/etc/nginx/routes.map:ro
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=4m"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 32
+    mem_limit: 128m
+    cpus: 1
+
+networks:
+  providers:
+    internal: true

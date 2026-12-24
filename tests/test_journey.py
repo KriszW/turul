@@ -63,7 +63,7 @@ def upstream(tmp_path):
 
 
 @contextmanager
-def simulated_services(tmp_path, host="127.0.0.1", bind="127.0.0.1", port=0):
+def simulated_services(tmp_path, host="127.0.0.1", bind="127.0.0.1", port=0, origin=None):
     private = generate_private_key(65537, 2048)
     jwk = jwt.algorithms.RSAAlgorithm.to_jwk(private.public_key(), as_dict=True)
     state = {"mode": "ok", "calls": []}
@@ -169,7 +169,7 @@ def simulated_services(tmp_path, host="127.0.0.1", bind="127.0.0.1", port=0):
         thread = Thread(target=service.serve_forever, daemon=True)
         thread.start()
         try:
-            yield f"https://{host}:{service.server_port}", private, state
+            yield origin or f"https://{host}:{service.server_port}", private, state
         finally:
             service.shutdown()
             thread.join()
