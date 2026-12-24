@@ -14,5 +14,7 @@ RUN --mount=type=cache,id=turul-e2e-registry,target=/usr/local/cargo/registry \
     cargo build --locked --workspace --all-features --bins && \
     cp target/debug/turul target/debug/turul-desktop /usr/local/bin/
 
+RUN apt-get update && apt-get install -y --no-install-recommends dbus-daemon gnome-keyring \
+    && rm -rf /var/lib/apt/lists/*
 ENV TURUL_URL=http://127.0.0.1:8000 TERM=xterm-256color LIBGL_ALWAYS_SOFTWARE=1
-CMD ["timeout", "240", "xvfb-run", "-a", "python3", "/journey.py"]
+CMD ["timeout", "240", "dbus-run-session", "--", "xvfb-run", "-a", "python3", "/journey.py"]

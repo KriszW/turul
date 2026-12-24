@@ -11,7 +11,8 @@ published ports and only internal networks. The Linux clients share the API's
 loopback network namespace; they receive only the generated token. The default
 profile uses deterministic review without inference or remote providers.
 
-The CLI checks denied requests, a clean body edit, then a removed Python
+The CLI signs in using a disposable Linux keyring, verifies a rejected login
+does not replace the saved token, and checks denied requests, a clean body edit, then a removed Python
 function with an unchanged caller. It verifies the finding's citations, call
 edge, search and impact against stored results. Both interactive clients check
 denial, load history, submit another regression and inspect findings and graph

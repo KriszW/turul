@@ -55,6 +55,23 @@ def completed(job):
 
 
 def command_line():
+    # Private D-Bus and a fresh keyring in this throwaway client, never the host's.
+    subprocess.run(
+        ["gnome-keyring-daemon", "--unlock", "--components=secrets"],
+        input=os.urandom(24).hex().encode(),
+        check=True,
+        timeout=10,
+        capture_output=True,
+    )
+    for value in (TOKEN, "denied"):
+        login = subprocess.run(
+            ["turul", "login"], input=value, text=True, capture_output=True, timeout=15, check=False
+        )
+        assert TOKEN not in login.stdout + login.stderr
+        assert (login.returncode == 0) == (value == TOKEN), login.stderr
+        saved = subprocess.check_output(["turul", "me"], text=True, timeout=15)
+        assert json.loads(saved)["sub"] == "local"
+    print("Login: keyring round trip and rejected replacement passed", flush=True)
     cli("me", token="invalid", denied=True)
     cli("review", token="invalid", denied=True)
     cli("review", "--profile", "denied", denied=True)
