@@ -3,6 +3,15 @@ name = "turul"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
+default-run = "turul"
+
+[[bin]]
+name = "turul-desktop"
+path = "src/desktop.rs"
+required-features = ["desktop"]
+
+[features]
+desktop = ["dep:eframe"]
 
 [dependencies]
 clap = { version = "4.5", features = ["derive"] }
@@ -10,3 +19,4 @@ crossterm = "0.28"
 ratatui = "0.29"
 serde_json = "1"
 turul-sdk = { path = "../sdk" }
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"], optional = true }
