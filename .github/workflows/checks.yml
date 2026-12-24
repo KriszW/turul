@@ -30,8 +30,8 @@ jobs:
         with:
           python-version: '3.13'
       - run: pip install -e '.[dev]' -r turul/intelligence/requirements.txt -r turul/providers/requirements.txt -r turul/inference/requirements.txt
-      - run: ruff check turul tests e2e
-      - run: ruff format --check turul tests e2e
+      - run: ruff check turul tests e2e lab
+      - run: ruff format --check turul tests e2e lab
       - run: python -m pytest -q
       - run: python -m turul.replay --check examples/regressions.jsonl
   clients:
@@ -54,3 +54,6 @@ jobs:
         with:
           python-version: '3.13'
       - run: python e2e/run.py
+      - run: python lab/run.py check
+      - if: always()
+        run: python lab/run.py down

@@ -234,6 +234,10 @@ can add relational edge indexes, artifact storage and a broker as needed.
 
 ## Validation strategy
 
+The [persistent lab](lab/README.md) is an independent Compose project with
+generated credentials, internal-only provider and inference fixtures and a
+loopback proxy. Its simulated grants are never loaded by the normal deployment.
+
 Each checkpoint extends a repeatable simulated installation. Exercise real
 Turul processes, isolated PostgreSQL and MongoDB, temporary source repositories
 and synthetic accounts. Simulate external identity, provider and inference

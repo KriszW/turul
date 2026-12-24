@@ -5,6 +5,14 @@ Read the [architecture](ARCHITECTURE.md), [decision log](DECISIONS.md)
 and [contributor rules](AGENTS.md). This is an initial implementation, not
 a production security certification.
 
+## Try the simulated environment
+
+Use `python lab\run.py check` for a [standalone demo](lab/README.md) with
+seeded cross-repository reviews, synthetic tickets, CI logs, metrics,
+Kubernetes and simulated inference. No host cloud credentials are needed.
+The lab uses port **18080** and separate storage; the ordinary install below
+uses **8000**. Neither requires access to paid models by default.
+
 ## Try a deterministic review
 
 Use Python 3.12+, Git, Docker Compose 2.24.4+ with Linux containers and a recent
