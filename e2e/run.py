@@ -95,7 +95,10 @@ def run():
 
         print("Running disposable project", project, flush=True)
         try:
-            compose("build", "--quiet", "api", "worker", "journey")
+            compose("build", "--quiet", "api", "worker", "journey", "delegated")
+            compose("up", "-d", "--wait", "--wait-timeout", "120", "pg", "docs")
+            # The signed-identity simulator starts its own worker. Never race the local worker.
+            compose("run", "--rm", "--no-deps", "-T", "delegated")
             compose("up", "-d", "--wait", "--wait-timeout", "120", "api", "worker")
             compose("run", "--rm", "--no-deps", "-T", "journey")
         finally:

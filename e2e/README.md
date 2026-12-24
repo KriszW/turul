@@ -11,6 +11,13 @@ published ports and only internal networks. The Linux clients share the API's
 loopback network namespace; they receive only the generated token. The default
 profile uses deterministic review without inference or remote providers.
 
+Before starting the local worker, a separate test container runs the signed
+identity journey against the same disposable databases with a distinct subject.
+It drives the compiled CLI, the real MCP stdio bridge, API and worker against
+local HTTPS simulations of two repositories, Jira, Prometheus and Anthropic.
+It checks cross-language impact, accounting, privacy, mid-review revocation,
+denied reads and recovery. No production accounts or model calls are required.
+
 The CLI signs in using a disposable Linux keyring, verifies a rejected login
 does not replace the saved token, and checks denied requests, a clean body edit, then a removed Python
 function with an unchanged caller. It verifies the finding's citations, call

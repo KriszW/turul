@@ -1,5 +1,6 @@
 """Real API and worker processes against disposable stores and simulated HTTPS services."""
 
+import asyncio
 import json
 import os
 import socket
@@ -18,6 +19,8 @@ import jwt
 import pytest
 import trustme
 from cryptography.hazmat.primitives.asymmetric.rsa import generate_private_key
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
 
 pytestmark = pytest.mark.skipif(
     not os.getenv("TURUL_TEST_POSTGRES"), reason="disposable databases required"
@@ -138,6 +141,17 @@ def process(env, *command):
             proc.wait(timeout=15)
 
 
+async def agent_evidence(client_env, job, *, denied=False):
+    params = StdioServerParameters(command=sys.executable, args=["-m", "turul.mcp"], env=client_env)
+    async with stdio_client(params) as streams, ClientSession(*streams) as session:
+        await session.initialize()
+        response = await session.call_tool("review_evidence", {"review_id": job})
+        assert response.isError == denied
+        text = response.model_dump_json()
+        assert all(word not in text for word in (CANARY, "client.ts", "order.cs", "fixture-user"))
+        assert ("changed_field_type" in text) != denied
+
+
 def test_delegated_two_repo_review_and_recovery(tmp_path, upstream):
     origin, key, state = upstream
     subject = uuid4().hex
@@ -219,8 +233,31 @@ def test_delegated_two_repo_review_and_recovery(tmp_path, upstream):
             assert http.get("me", headers={"Authorization": wrong}).status_code == 403
         http.headers["Authorization"] = token()
         assert http.get("me").json()["sub"] == subject
+        client_env = {
+            "TURUL_URL": f"http://127.0.0.1:{port}",
+            "TURUL_TOKEN": http.headers["Authorization"].removeprefix("Bearer "),
+        }
+        binary = os.getenv("TURUL_TEST_CLI")
+
+        def cli(*args, denied=False):
+            result = subprocess.run(
+                [binary, *args],
+                env=client_env,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=40,
+            )
+            assert client_env["TURUL_TOKEN"] not in result.stdout + result.stderr
+            if denied:
+                assert result.returncode and "HTTP 403" in result.stderr and not result.stdout
+                return
+            assert result.returncode == 0, result.stderr
+            return json.loads(result.stdout)
 
         def submit():
+            if binary:
+                return cli("review", "--base", "a" * 40, "--head", "b" * 40)["id"]
             return (
                 http.post("reviews", json={"base": "a" * 40, "head": "b" * 40})
                 .raise_for_status()
@@ -266,10 +303,21 @@ def test_delegated_two_repo_review_and_recovery(tmp_path, upstream):
             evidence = http.get("evidence/" + job).raise_for_status().json()
             assert evidence["candidates"][0]["rule"] == "changed_field_type"
             assert CANARY not in str(evidence) and "client.ts" not in str(evidence)
+            asyncio.run(agent_evidence(client_env, job))
+            if binary:
+                assert cli("me")["sub"] == subject
+                assert cli("findings", job)["result"]["findings"] == result["findings"]
+                assert any(n["path"] == "buyer/client.ts" for n in cli("impact", job, "Id"))
+                assert any(u["review"] == job for u in cli("usage"))
+                assert {u["phase"] for u in cli("usage", "--summary")} == {"review", "verify"}
             state["mode"] = "revoked"
             assert http.get("evidence/" + job).status_code == 403
             assert http.get("graph/" + job).status_code == 403
             assert http.get("reviews/" + job).status_code == 403
+            asyncio.run(agent_evidence(client_env, job, denied=True))
+            if binary:
+                cli("findings", job, denied=True)
+                cli("impact", job, "Id", denied=True)
             assert len(state["calls"]) == 5
 
             for mode, allowed_calls in [("lose_after_review", 1), ("lose_after_verify", 2)]:

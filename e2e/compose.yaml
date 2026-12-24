@@ -2,6 +2,19 @@
 services:
   api:
     ports: !reset []
+  delegated:
+    build:
+      context: .
+      dockerfile: e2e/Dockerfile.delegated
+      additional_contexts:
+        backend: service:api
+        native: service:journey
+    environment:
+      TURUL_TEST_POSTGRES: postgresql://turul:${PG_PASSWORD}@pg/turul
+      TURUL_TEST_MONGO: mongodb://turul:${MONGO_PASSWORD}@docs/turul?authSource=admin
+    networks: [data]
+    volumes:
+      - ./tests/test_journey.py:/test_journey.py:ro
   journey:
     init: true
     build:

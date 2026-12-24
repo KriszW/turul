@@ -1,0 +1,7 @@
+FROM backend
+USER root
+RUN pip install --no-cache-dir '.[dev]'
+COPY --from=native /usr/local/bin/turul /usr/local/bin/turul
+USER turul
+ENV TURUL_TEST_CLI=/usr/local/bin/turul
+CMD ["python", "-m", "pytest", "-q", "-c", "/app/pyproject.toml", "-p", "no:cacheprovider", "--tb=short", "/test_journey.py"]
