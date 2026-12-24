@@ -136,7 +136,7 @@ class Store:
     def history(self, sub):
         with self.sql() as db:
             return db.execute(
-                """SELECT id,status,profile,created FROM reviews
+                """SELECT id,status,profile,created,config FROM reviews
                                  WHERE owner=%s ORDER BY created DESC LIMIT 100""",
                 (sub,),
             ).fetchall()
@@ -162,11 +162,12 @@ class Store:
                 (job["id"], phase, event["id"], Jsonb(event)),
             )
 
-    def usage(self, sub):
+    def usage(self, sub, review=None):
         with self.sql() as db:
             return db.execute(
                 """SELECT u.review,u.phase,u.created,u.data FROM usage u
                                  JOIN reviews r ON r.id=u.review WHERE r.owner=%s
+                                   AND (%s::text IS NULL OR u.review=%s)
                                  ORDER BY u.created DESC""",
-                (sub,),
+                (sub, review, review),
             ).fetchall()

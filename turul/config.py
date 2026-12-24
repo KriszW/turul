@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
+import httpx
 import jwt
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
@@ -147,6 +148,33 @@ class Denied(Exception):
     pass
 
 
+class DeploymentError(Exception):
+    """Never include configuration or private provider values in diagnostics."""
+
+
+def origin(value: str) -> str:
+    try:
+        url = httpx.URL(value)
+    except (httpx.InvalidURL, ValueError):
+        raise DeploymentError("Invalid HTTPS origin") from None
+    if (
+        url.scheme != "https"
+        or not url.host
+        or url.userinfo
+        or any(c in value for c in ("?", "#", "\\"))
+        or any(c.isspace() for c in value)
+    ):
+        raise DeploymentError("Expected credential-free HTTPS origin")
+    return str(url.copy_with(path="/")).rstrip("/")
+
+
+def production():
+    mode = os.getenv("TURUL_MODE", "development")
+    if mode not in {"development", "production"}:
+        raise DeploymentError("Unknown deployment mode")
+    return mode == "production"
+
+
 class Grant(Strict):
     profiles: list[Name] = Field(min_length=1)
     providers: dict[Name, SecretStr]
@@ -167,6 +195,17 @@ class Access(Strict):
             raise ValueError("Each account requires its own key")
         return self
 
+    def owner(self, sub: str) -> str:
+        # Identical subjects from different identity domains must never share artifacts.
+        domain = json.dumps([self.issuer, self.audience, sub], separators=(",", ":"))
+        return "v1:" + hashlib.sha256(domain.encode()).hexdigest()
+
+    def authorize_owner(self, owner: str, config: Context, name: str) -> Grant:
+        for sub in self.accounts:
+            if self.owner(sub) == owner:
+                return self.authorize(sub, config, name)
+        raise Denied
+
     @classmethod
     def load(cls, file: Path):
         return cls.model_validate_json(file.read_bytes())
@@ -178,6 +217,8 @@ class Access(Strict):
         return jwt.PyJWKClient(self.jwks, timeout=5, ssl_context=tls())
 
     def identify(self, bearer: str) -> tuple[str, int | None]:
+        if not bearer or len(bearer) > 16384:
+            raise Denied
         if self.issuer or self.jwks or self.audience:
             if not (self.issuer and self.audience and self.jwks):
                 raise Denied
@@ -191,11 +232,11 @@ class Access(Strict):
                     audience=self.audience,
                     options={"require": ["exp", "sub", "iat"]},
                 )
-                if data["sub"] in self.accounts:
+                if data["sub"] in self.accounts and type(data["exp"]) is int:
                     return data["sub"], int(data["exp"])
             except (jwt.PyJWTError, ValueError, TypeError, OSError, KeyError) as exc:
                 raise Denied from exc
-        elif bearer:
+        else:
             digest = hashlib.sha256(bearer.encode()).hexdigest()
             for sub, grant in self.accounts.items():
                 if grant.key_hash and hmac.compare_digest(digest, grant.key_hash):
@@ -220,8 +261,37 @@ class Access(Strict):
         return grant
 
 
+def validate_deployment(config: Context, access: Access):
+    if not access.accounts or not (access.issuer and access.audience and access.jwks):
+        raise DeploymentError("Production requires configured OIDC identities")
+    if any(grant.key_hash for grant in access.accounts.values()):
+        raise DeploymentError("Static credentials are disabled in production")
+    approved = set()
+    for entry in os.getenv("TURUL_ALLOWED_ORIGINS", "").split(","):
+        entry = entry.strip()
+        if not entry or origin(entry) != entry.rstrip("/"):
+            raise DeploymentError("Configure exact allowed HTTPS origins")
+        approved.add(origin(entry))
+    targets = [access.issuer, access.jwks]
+    for source in config.providers.values():
+        if source.kind == "local-git":
+            raise DeploymentError("Production requires delegated remote source access")
+        targets.append(source.endpoint)
+    for model in config.models.values():
+        if model.provider == "anthropic":
+            targets.append(os.environ.get("TURUL_ANTHROPIC_URL", "https://api.anthropic.com"))
+        elif os.getenv("TURUL_ISOLATED_COPILOT") != "1":
+            raise DeploymentError("Copilot requires operator-confirmed runtime isolation")
+    if any(origin(target) not in approved for target in targets):
+        raise DeploymentError("Unapproved outbound origin")
+
+
 def settings():
-    return (
-        Context.load(Path(os.environ["TURUL_CONTEXT"])),
-        Access.load(Path(os.environ["TURUL_GRANTS"])),
-    )
+    try:
+        config = Context.load(Path(os.environ["TURUL_CONTEXT"]))
+        access = Access.load(Path(os.environ["TURUL_GRANTS"]))
+        if production():
+            validate_deployment(config, access)
+        return config, access
+    except (KeyError, ValueError, OSError, TypeError, yaml.YAMLError):
+        raise DeploymentError("Invalid context or account configuration") from None

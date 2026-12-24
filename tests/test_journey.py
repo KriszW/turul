@@ -205,6 +205,8 @@ def test_delegated_two_repo_review_and_recovery(tmp_path, upstream):
         "TURUL_GRANTS": str(grants),
         "TURUL_CA_FILE": str(tmp_path / "ca.pem"),
         "TURUL_ANTHROPIC_URL": origin,
+        "TURUL_MODE": "production",
+        "TURUL_ALLOWED_ORIGINS": origin,
         "TURUL_MONGO": os.environ["TURUL_TEST_MONGO"],
         "TURUL_POSTGRES": os.environ["TURUL_TEST_POSTGRES"],
         "TURUL_USD_PER_MILLION": '{"test":{"input_tokens":1,"output_tokens":2}}',
@@ -240,6 +242,7 @@ def test_delegated_two_repo_review_and_recovery(tmp_path, upstream):
             assert http.get("me", headers={"Authorization": wrong}).status_code == 403
         http.headers["Authorization"] = token()
         assert http.get("me").json()["sub"] == subject
+        assert http.get(http.base_url.join("/openapi.json")).status_code == 404
         profiles = http.get("profiles").raise_for_status()
         assert profiles.json()[0]["related"] == ["buyer"]
         assert "fixture-user" not in profiles.text and origin not in profiles.text
@@ -362,13 +365,15 @@ def test_delegated_two_repo_review_and_recovery(tmp_path, upstream):
                 assert len(http.get("usage", params={"review": denied}).json()) == allowed_calls
             state["mode"] = "ok"
             assert wait(submit())["result"]["findings"][0]["rule"] == "changed_field_type"
+            from turul.config import Access
             from turul.store import Store
 
             store = Store(env["TURUL_POSTGRES"], env["TURUL_MONGO"])
             try:
-                snapshot = store.get(subject, job)["lease"]
+                owner = Access.load(grants).owner(subject)
+                snapshot = store.get(owner, job)["lease"]
                 deleted = store.docs.delete_one(
-                    {"owner": subject, "snapshot": snapshot, "kind": "edges"}
+                    {"owner": owner, "snapshot": snapshot, "kind": "edges"}
                 )
                 assert deleted.deleted_count == 1
             finally:

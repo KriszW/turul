@@ -106,6 +106,10 @@ See [scoped source and knowledge adapters](turul/providers/README.md),
 
 ## Operator controls
 
+For a non-development deployment, read [operations and release gates](OPERATIONS.md)
+before using `compose.production.yaml`. `/health` checks liveness; `/ready`
+also requires both databases and a worker using the current configuration.
+
 - `TURUL_GRANTS_FILE` selects a private JSON file mounted into both services.
   `accounts` maps subject IDs to `profiles` (a list), `providers` and
   `models` (maps from configured names to that user's delegated credentials).

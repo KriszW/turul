@@ -36,3 +36,5 @@ in sync. Do not record credentials, user data or private provider locations.
 | ID | Status | Decision | Why / consequence |
 | --- | --- | --- | --- |
 | D22 | Accepted | Separate process liveness from service readiness | A live API without a compatible worker cannot complete reviews. Probe databases and a short-lived revision-specific heartbeat; do not contact paid or user-scoped endpoints for health checks. |
+| D23 | Accepted | Namespace storage owners by issuer, audience and subject | A bare subject may be reused across identity systems. Pre-namespace rows stay private and require operator reconciliation rather than guessing identities. This includes historical usage. |
+| D24 | Accepted | Require OIDC, delegated remote sources and exact HTTPS origins for production | Local bootstrap credentials and Git mounts are for development only. An isolated Copilot runtime requires explicit operator approval. Independent network controls are still required. |

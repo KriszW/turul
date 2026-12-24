@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import Field
 
-from turul.config import Denied, Name, Strict, settings
+from turul.config import Denied, DeploymentError, Name, Strict, production, settings
 from turul.context import REF, resolve, source_digest
 from turul.diff import Comparison, compare
 from turul.privacy import Aliases
@@ -48,7 +48,9 @@ def create_app(storage=None, load=settings):
         finally:
             storage.mongo.close()
 
-    app = FastAPI(title="Turul", lifespan=lifecycle)
+    app = FastAPI(
+        title="Turul", lifespan=lifecycle, openapi_url=None if production() else "/openapi.json"
+    )
 
     @app.middleware("http")
     async def private_responses(request, call_next):
@@ -60,6 +62,10 @@ def create_app(storage=None, load=settings):
     @app.exception_handler(Denied)
     async def forbidden(request, exc):
         return JSONResponse({"detail": "Access denied"}, status_code=403)
+
+    @app.exception_handler(DeploymentError)
+    async def unavailable(request, exc):
+        return JSONResponse({"detail": "Configuration unavailable"}, status_code=503)
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(request, exc):
@@ -116,14 +122,16 @@ def create_app(storage=None, load=settings):
         sub, exp, config, access = user
         access.authorize(sub, config, request.profile)
         return storage.submit(
-            sub, request.profile, request.base, request.head, config.revision, exp
+            access.owner(sub), request.profile, request.base, request.head, config.revision, exp
         )
 
     @app.get("/v1/reviews")
     def history(user: Identity):
         sub, _, config, access = user
         visible = []
-        for entry in storage.history(sub):
+        for entry in storage.history(access.owner(sub)):
+            if entry.pop("config") != config.revision:
+                continue
             try:
                 access.authorize(sub, config, entry["profile"])
             except Denied:
@@ -133,14 +141,13 @@ def create_app(storage=None, load=settings):
 
     @app.get("/v1/usage")
     def usage(user: Identity, summary: bool = False, review: str | None = None):
-        rows = storage.usage(user[0])
-        if review is not None:
-            rows = [r for r in rows if r["review"] == review]
+        sub, _, _, access = user
+        rows = storage.usage(access.owner(sub), review)
         return summarize(rows) if summary else rows
 
     async def authorized(id: str, user: Identity):
         sub, exp, config, access = user
-        job = storage.get(sub, id)
+        job = storage.get(access.owner(sub), id)
         if not job or config.revision != job["config"]:
             raise HTTPException(404)
         grant = access.authorize(sub, config, job["profile"])
@@ -155,6 +162,7 @@ def create_app(storage=None, load=settings):
                 latest, active = load()
                 if (
                     (exp is not None and time.time() >= exp)
+                    or active.owner(sub) != job["owner"]
                     or latest.revision != config.revision
                     or active.authorize(sub, latest, job["profile"]) != grant
                 ):

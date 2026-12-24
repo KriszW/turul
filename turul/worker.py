@@ -21,7 +21,7 @@ async def run_one(store, load=settings):
         config, access = load()
         if config.revision != job["config"] or (job["expires"] and time.time() >= job["expires"]):
             raise Denied
-        return config, access.authorize(job["owner"], config, job["profile"])
+        return config, access.authorize_owner(job["owner"], config, job["profile"])
 
     try:
         from turul.intelligence import analyze

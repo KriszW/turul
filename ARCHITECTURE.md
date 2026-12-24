@@ -75,6 +75,10 @@ retrieval, embeddings, derived findings, exports and MCP results.
 Private grants and secrets are **not** part of the Git-shareable configuration.
 Static grants for a private installation require operator-managed revocation;
 they are not equivalent to live upstream SSO or resource permission checks.
+Production mode requires OIDC and remote delegated providers. Storage owners
+are scoped by issuer, audience and subject. New jobs cannot claim results from
+a different identity domain or from the legacy unqualified owner format.
+Exact outbound origins are a deployment guard, not a network firewall.
 
 ## Engineering Context as Code
 
