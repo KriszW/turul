@@ -63,6 +63,27 @@ def command_line():
         timeout=10,
         capture_output=True,
     )
+    # Calling Secret Service too soon can auto-start a second, locked daemon.
+    wait_for(
+        "unlocked keyring daemon",
+        lambda: (
+            "boolean true"
+            in subprocess.check_output(
+                [
+                    "dbus-send",
+                    "--session",
+                    "--print-reply",
+                    "--dest=org.freedesktop.DBus",
+                    "/org/freedesktop/DBus",
+                    "org.freedesktop.DBus.NameHasOwner",
+                    "string:org.freedesktop.secrets",
+                ],
+                text=True,
+                timeout=5,
+            )
+        ),
+        timeout=10,
+    )
     for value in (TOKEN, "denied"):
         login = subprocess.run(
             ["turul", "login"], input=value, text=True, capture_output=True, timeout=15, check=False
