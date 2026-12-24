@@ -64,7 +64,13 @@ def test_authenticated_api(store):
 
     config = Context(
         version=1,
-        providers={"app": {"kind": "github", "endpoint": "https://example.org"}},
+        providers={
+            "app": {
+                "kind": "github",
+                "endpoint": "https://example.org",
+                "options": {"owner": "shop", "repo": "app"},
+            }
+        },
         profiles={"default": {"primary": "app"}},
     )
     keys = [uuid4().hex, uuid4().hex]

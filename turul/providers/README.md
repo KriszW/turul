@@ -50,6 +50,9 @@ Text is available to authorized human readers, never to the model.
 
 Implement an async adapter in trusted server code, import its module at startup
 and add mocked HTTP contract tests. No code is imported from provider config.
+The default registration supplies `Facts` for `context`. A repository must
+declare `result=Snapshot` for `primary` and `related`. Turul checks options
+and placement when loading the directory and checks the result on every fetch.
 Use `Reader` for outbound requests. Never accept arbitrary URLs, follow links in
 responses, log context or include upstream text in `ProviderError`.
 

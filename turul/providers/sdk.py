@@ -107,20 +107,35 @@ class Reader:
 
 
 kinds: set[str] = set()
-_adapters: dict[str, tuple[type[Options], Callable]] = {}
+_adapters: dict[str, tuple[type[Options], Callable, type[Snapshot] | type[Facts]]] = {}
 
 
-def register[T: Options](name: str, options: type[T]):
+def register[T: Options](
+    name: str, options: type[T], *, result: type[Snapshot] | type[Facts] = Facts
+):
     """Register a trusted adapter once at application startup."""
 
     def decorator(adapter: Callable[[Reader, T, str | None], Awaitable[Snapshot | Facts]]):
-        if name in _adapters or not re.fullmatch(r"[a-z][a-z0-9_-]*", name):
+        if name in _adapters or name == "local-git" or not re.fullmatch(r"[a-z][a-z0-9_-]*", name):
             raise ValueError("Invalid or duplicate provider kind")
-        _adapters[name] = (options, adapter)
+        if result not in (Snapshot, Facts):
+            raise ValueError("Invalid provider capability")
+        _adapters[name] = (options, adapter, result)
         kinds.add(name)
         return adapter
 
     return decorator
+
+
+def configure(kind: str, options: dict):
+    """Resolve a trusted registration without opening a connection."""
+    if kind not in _adapters:
+        raise ProviderError("Unsupported provider")
+    model, adapter, capability = _adapters[kind]
+    try:
+        return model.model_validate(options), adapter, capability
+    except ValidationError:
+        raise ProviderError("Invalid provider options") from None
 
 
 async def fetch(
@@ -128,13 +143,7 @@ async def fetch(
 ) -> dict:
     if not isinstance(token, str) or not token.strip():
         raise ProviderError("Delegated credential required")
-    if kind not in _adapters:
-        raise ProviderError("Unsupported provider")
-    model, adapter = _adapters[kind]
-    try:
-        config = model.model_validate(options)
-    except ValidationError:
-        raise ProviderError("Invalid provider options") from None
+    config, adapter, capability = configure(kind, options)
     try:
         async with (
             asyncio.timeout(90),
@@ -142,7 +151,7 @@ async def fetch(
         ):
             reader = Reader(transport, endpoint, token)
             result = await adapter(reader, config, revision)
-            if not isinstance(result, (Facts, Snapshot)):
+            if not isinstance(result, capability):
                 raise ProviderError("Invalid provider result")
             payload = result.model_dump(mode="json")
             if len(json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()) > 16 * MIB:

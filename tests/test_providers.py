@@ -53,6 +53,19 @@ async def test_extension_is_scoped_and_defaults_sensitive(api, extension, caplog
     assert TOKEN not in caplog.text and "context-private" not in caplog.text
 
 
+async def test_wrong_extension_result_is_rejected(api, extension):
+    @register("broken", Options, result=sdk.Snapshot)
+    async def broken(reader, options, revision):
+        return Facts(facts=[])
+
+    try:
+        with pytest.raises(ProviderError, match="provider result"):
+            await fetch("broken", BASE, {}, TOKEN)
+        assert not api[0]
+    finally:
+        kinds.remove("broken")
+
+
 async def test_invalid_inputs_never_connect(api, extension):
     calls, _ = api
     for url, token, options in [

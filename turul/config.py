@@ -14,6 +14,7 @@ import jwt
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
+from turul.providers.sdk import Snapshot, configure
 from turul.transport import tls
 
 Name = Annotated[str, Field(pattern=r"^[a-zA-Z][a-zA-Z0-9_-]{0,63}$")]
@@ -99,9 +100,25 @@ class Context(Strict):
 
     @model_validator(mode="after")
     def validate_links(self):
+        repositories = set()
+        for name, provider in self.providers.items():
+            if provider.kind == "local-git":
+                if provider.options:
+                    raise ValueError("Local Git takes no options")
+                repositories.add(name)
+            else:
+                _, _, capability = configure(provider.kind, provider.options)
+                if capability is Snapshot:
+                    repositories.add(name)
         for p in self.profiles.values():
             if len(set(p.sources)) != len(p.sources) or set(p.sources) - self.providers.keys():
                 raise ValueError("Unknown or duplicate context reference")
+            if not repositories.issuperset([p.primary, *p.related]) or repositories.intersection(
+                p.context
+            ):
+                raise ValueError("Wrong provider capability for profile")
+            if len(set(p.reviewers)) != len(p.reviewers):
+                raise ValueError("Duplicate reviewer")
             if set(p.reviewers) - self.models.keys() or (
                 p.verifier and p.verifier not in self.models
             ):

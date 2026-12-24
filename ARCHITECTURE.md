@@ -97,6 +97,9 @@ revision. Reject duplicate or unknown references and ambiguous settings.
 Future workspace, service, policy and playbook overlays may narrow scope but
 must not relax mandatory controls. Never treat the branch under review as
 authority for provider endpoints, executable plugins, policy or permissions.
+Trusted registrations declare either snapshot or fact retrieval. Validate
+configuration against these capabilities before queueing, and enforce each
+adapter's declared return type at runtime.
 
 | Provider family | Target coverage | What it supplies |
 | --- | --- | --- |

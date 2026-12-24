@@ -84,7 +84,7 @@ async def _snapshot(
     return Snapshot(files=files, revision=revision)
 
 
-@register("github", GitHub)
+@register("github", GitHub, result=Snapshot)
 async def github(reader: Reader, options: GitHub, revision: str | None):
     base = f"/repos/{segment(options.owner)}/{segment(options.repo)}"
     params = {"sha": revision or "HEAD", "per_page": 1}
@@ -113,7 +113,7 @@ async def github(reader: Reader, options: GitHub, revision: str | None):
     return await _snapshot(sha, paths, read)
 
 
-@register("gitlab", GitLab)
+@register("gitlab", GitLab, result=Snapshot)
 async def gitlab(reader: Reader, options: GitLab, revision: str | None):
     base = f"/api/v4/projects/{segment(str(options.project))}/repository"
     commit = await reader.json(base + "/commits/" + segment(revision or "HEAD"))
@@ -144,7 +144,7 @@ async def gitlab(reader: Reader, options: GitLab, revision: str | None):
     return await _snapshot(sha, paths, read)
 
 
-@register("azure-repos", AzureRepos)
+@register("azure-repos", AzureRepos, result=Snapshot)
 async def azure_repos(reader: Reader, options: AzureRepos, revision: str | None):
     base = f"/{segment(options.project)}/_apis/git/repositories/{segment(options.repo)}/items"
     version = {"api-version": "7.1"}
@@ -188,7 +188,7 @@ def _swarm_id(path: str):
     return base64.urlsafe_b64encode(path.encode()).decode().rstrip("=")
 
 
-@register("perforce", Perforce)
+@register("perforce", Perforce, result=Snapshot)
 async def perforce(reader: Reader, options: Perforce, revision: str | None):
     # A Swarm ticket is tied to a Perforce user, not to shared operator config.
     user, sep, ticket = reader.token.partition(":")
