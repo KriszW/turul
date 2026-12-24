@@ -76,8 +76,10 @@ Invoke-RestMethod http://127.0.0.1:8000/ready
 
 `config --quiet` checks Compose interpolation, not grants. The API and worker
 load and validate deployment policy at startup and on subsequent requests.
-Production rejects static login, unapproved origins and local Git. Use matching
-configuration revisions on the API and workers. When replacing a bind-mounted
+Production rejects static login, unapproved origins, local Git and schema
+bootstrap. Set `TURUL_SCHEMA=preprovisioned` on both processes if deploying
+without Compose. Run provisioning separately from the production processes.
+Use matching configuration revisions on the API and workers. When replacing a bind-mounted
 credential file or CA bundle, recreate both services to pick up the new files.
 Never rotate by editing a live credential file in place.
 

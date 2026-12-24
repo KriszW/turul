@@ -9,6 +9,8 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from pymongo import MongoClient
 
+from turul.config import DeploymentError, production
+
 
 class GraphUnavailable(Exception):
     pass
@@ -29,6 +31,8 @@ class Store:
 
     def initialize(self):
         mode = os.getenv("TURUL_SCHEMA", "bootstrap")
+        if production() and mode != "preprovisioned":
+            raise DeploymentError("Production requires preprovisioned database roles")
         if mode == "preprovisioned":
             with self.sql() as db:
                 role = db.execute(

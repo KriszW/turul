@@ -245,7 +245,7 @@ def test_delegated_two_repo_review_and_recovery(tmp_path, upstream):
         "TURUL_GRANTS": str(grants),
         "TURUL_CA_FILE": str(tmp_path / "ca.pem"),
         "TURUL_ANTHROPIC_URL": origin,
-        "TURUL_MODE": "production",
+        "TURUL_MODE": "production" if restricted else "development",
         "TURUL_ALLOWED_ORIGINS": origin,
         "TURUL_MONGO": os.environ["TURUL_TEST_MONGO"],
         "TURUL_POSTGRES": os.environ["TURUL_TEST_POSTGRES"],
@@ -282,7 +282,9 @@ def test_delegated_two_repo_review_and_recovery(tmp_path, upstream):
             assert http.get("me", headers={"Authorization": wrong}).status_code == 403
         http.headers["Authorization"] = token()
         assert http.get("me").json()["sub"] == subject
-        assert http.get(http.base_url.join("/openapi.json")).status_code == 404
+        assert http.get(http.base_url.join("/openapi.json")).status_code == (
+            404 if restricted else 200
+        )
         profiles = http.get("profiles").raise_for_status()
         assert profiles.json()[0]["related"] == ["buyer"]
         assert "fixture-user" not in profiles.text and origin not in profiles.text

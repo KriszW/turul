@@ -1,3 +1,5 @@
+from unittest.mock import Mock
+
 import pytest
 
 from turul.config import (
@@ -11,6 +13,7 @@ from turul.config import (
     validate_deployment,
 )
 from turul.provision import passwords
+from turul.store import Store
 
 
 @pytest.fixture
@@ -107,3 +110,17 @@ def test_storage_credentials_are_distinct_and_safe_for_urls(monkeypatch):
             passwords()
     monkeypatch.setenv("APP_PG_PASSWORD", "d" * 64)
     assert passwords() == ["d" * 64, "c" * 64]
+
+
+@pytest.mark.parametrize("mode", [None, "bootstrap", "unknown"])
+def test_production_never_bootstraps_storage(deployment, monkeypatch, mode):
+    if mode is None:
+        monkeypatch.delenv("TURUL_SCHEMA", raising=False)
+    else:
+        monkeypatch.setenv("TURUL_SCHEMA", mode)
+    mongo = Mock()
+    monkeypatch.setattr("turul.store.MongoClient", mongo)
+    store = Store("unused", "unused")
+    with pytest.raises(DeploymentError, match="preprovisioned"):
+        store.initialize()
+    mongo.return_value.admin.command.assert_not_called()
