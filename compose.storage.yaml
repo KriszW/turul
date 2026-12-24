@@ -1,0 +1,31 @@
+x-application: &application
+  environment:
+    TURUL_POSTGRES: postgresql://turul_runtime:${APP_PG_PASSWORD:?provide a separate runtime password}@pg/turul
+    TURUL_MONGO: mongodb://turul_runtime:${APP_MONGO_PASSWORD:?provide a separate runtime password}@docs/turul?authSource=turul
+    TURUL_SCHEMA: preprovisioned
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+
+services:
+  migrate:
+    build: .
+    command: ["python", "-m", "turul.provision"]
+    environment:
+      TURUL_POSTGRES: postgresql://turul:${PG_PASSWORD:?}@pg/turul
+      TURUL_MONGO: mongodb://turul:${MONGO_PASSWORD:?}@docs/turul?authSource=admin
+      APP_PG_PASSWORD: ${APP_PG_PASSWORD:?}
+      APP_MONGO_PASSWORD: ${APP_MONGO_PASSWORD:?}
+    networks: [data]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    depends_on:
+      pg:
+        condition: service_healthy
+      docs:
+        condition: service_healthy
+  api:
+    <<: *application
+  worker:
+    <<: *application

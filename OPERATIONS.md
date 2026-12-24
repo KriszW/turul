@@ -33,14 +33,15 @@ identity domains, databases, networks, keys and volumes separate.
    for requests containing tokens, queries, diffs and live data. Bound
    request bodies, request rate and concurrent connections; permit long
    enough reads for scoped upstream checks. Never publish either database.
-5. Supply high-entropy, independent hex values for `PG_PASSWORD` and
-   `MONGO_PASSWORD` via a protected environment file. Compose's bundled
-   databases use bootstrap administrative users; use a private override
-   with dedicated least-privilege application roles, encrypted connections,
-   volume encryption and managed backups before deploying sensitive data.
-   The SQL role needs schema migration privileges at startup and MongoDB
-   requires collection and TTL-index creation. Restrict Docker daemon access;
-   environment variables are visible to host administrators.
+5. Supply four independent random 64-character hex values for `PG_PASSWORD`,
+   `MONGO_PASSWORD`, `APP_PG_PASSWORD` and `APP_MONGO_PASSWORD` in a protected
+   environment file. The storage overlay runs a one-shot schema and role
+   initializer with the administrator credentials. API and worker receive
+   only runtime credentials. Use a fresh, dedicated database pair. Initialization
+   does not reset existing passwords; coordinate rotations with each database.
+   Require encrypted volumes and managed backups, and configure encrypted
+   database transport when crossing trust boundaries. Restrict Docker daemon
+   access; environment variables are visible to host administrators.
 
 ```json
 {
@@ -66,7 +67,7 @@ and `TURUL_ALLOWED_ORIGINS` (comma-separated, e.g.
 override last to **both** commands. Avoid printing rendered Compose files.
 
 ```powershell
-$stack = @('--env-file', 'C:\private\turul.env', '-f', 'compose.yaml', '-f', 'compose.production.yaml')
+$stack = @('--env-file', 'C:\private\turul.env', '-f', 'compose.yaml', '-f', 'compose.storage.yaml', '-f', 'compose.production.yaml')
 docker compose @stack config --quiet
 docker compose @stack up -d --build --wait --wait-timeout 150
 Invoke-RestMethod http://127.0.0.1:8000/ready

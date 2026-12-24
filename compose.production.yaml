@@ -1,4 +1,7 @@
 x-production: &production
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
   environment:
     TURUL_MODE: production
     TURUL_ALLOWED_ORIGINS: ${TURUL_ALLOWED_ORIGINS:?declare approved HTTPS origins}

@@ -24,7 +24,15 @@ def environment():
         key: value
         for key, value in os.environ.items()
         if not key.upper().startswith(
-            ("TURUL_", "COMPOSE_", "GIT_", "PG_PASSWORD", "MONGO_PASSWORD")
+            (
+                "TURUL_",
+                "COMPOSE_",
+                "GIT_",
+                "PG_PASSWORD",
+                "MONGO_PASSWORD",
+                "APP_PG_PASSWORD",
+                "APP_MONGO_PASSWORD",
+            )
         )
     }
 
@@ -85,6 +93,12 @@ def compose(*args):
         TURUL_GIT_DIR=str(STATE / "shop" / ".git"),
         TURUL_PORT=str(PORT),
     )
+    runtime = STATE / "runtime.env"
+    if not runtime.exists():
+        runtime.touch(mode=0o600, exist_ok=False)
+        runtime.write_text(
+            f"APP_PG_PASSWORD={secrets.token_hex(32)}\nAPP_MONGO_PASSWORD={secrets.token_hex(32)}\n"
+        )
     subprocess.run(
         [
             "docker",
@@ -95,8 +109,12 @@ def compose(*args):
             project,
             "--env-file",
             STATE / "compose.env",
+            "--env-file",
+            runtime,
             "-f",
             ROOT / "compose.yaml",
+            "-f",
+            ROOT / "compose.storage.yaml",
             "-f",
             LAB / "compose.yaml",
             *args,

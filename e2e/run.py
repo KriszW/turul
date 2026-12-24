@@ -49,7 +49,7 @@ def run():
     endpoint = subprocess.check_output(
         ["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"], text=True
     ).strip()
-    if not endpoint.startswith(("unix://", "npipe://")):
+    if not endpoint.startswith(("unix://", "npipe://")) or os.getenv("DOCKER_HOST"):
         raise RuntimeError("Use a local Docker engine for the disposable stack")
     project = "turul-e2e-" + secrets.token_hex(8)
     directory = ROOT / "e2e" / (".run-" + project)
@@ -66,6 +66,8 @@ def run():
             if not k.upper().startswith(("TURUL_", "COMPOSE_", "PG_PASSWORD", "MONGO_PASSWORD"))
         }
         env.update(
+            APP_PG_PASSWORD=secrets.token_hex(32),
+            APP_MONGO_PASSWORD=secrets.token_hex(32),
             RUN_DIR=str(directory),
             TURUL_GRANTS_FILE=str(state / "grants.json"),
             TURUL_GIT_DIR=str(directory / "repo" / ".git"),
@@ -85,6 +87,8 @@ def run():
                     "-f",
                     ROOT / "compose.yaml",
                     "-f",
+                    ROOT / "compose.storage.yaml",
+                    "-f",
                     ROOT / "e2e" / "compose.yaml",
                     *args,
                 ],
@@ -95,8 +99,9 @@ def run():
 
         print("Running disposable project", project, flush=True)
         try:
-            compose("build", "--quiet", "api", "worker", "journey", "delegated")
+            compose("build", "--quiet", "api", "worker", "journey", "delegated", "migrate")
             compose("up", "-d", "--wait", "--wait-timeout", "120", "pg", "docs")
+            compose("run", "--rm", "--no-deps", "-T", "migrate")
             # The signed-identity simulator starts its own worker. Never race the local worker.
             compose("run", "--rm", "--no-deps", "-T", "delegated")
             compose("up", "-d", "--wait", "--wait-timeout", "120", "api", "worker")

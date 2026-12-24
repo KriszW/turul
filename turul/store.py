@@ -28,6 +28,47 @@ class Store:
         return psycopg.connect(self.dsn, row_factory=dict_row, connect_timeout=5)
 
     def initialize(self):
+        mode = os.getenv("TURUL_SCHEMA", "bootstrap")
+        if mode == "preprovisioned":
+            with self.sql() as db:
+                role = db.execute(
+                    """SELECT rolname,
+                              rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication
+                              OR rolbypassrls OR has_database_privilege(current_database(), 'CREATE')
+                              OR has_schema_privilege(current_user, 'public', 'CREATE')
+                              OR has_any_column_privilege('usage', 'UPDATE')
+                              OR has_table_privilege('usage', 'DELETE,TRUNCATE,TRIGGER,REFERENCES')
+                              OR has_table_privilege('reviews', 'DELETE,TRUNCATE,TRIGGER,REFERENCES')
+                              OR EXISTS (SELECT FROM pg_auth_members WHERE member=pg_roles.oid)
+                              AS elevated FROM pg_roles WHERE rolname=current_user"""
+                ).fetchone()
+                if role["rolname"] != "turul_runtime" or role["elevated"]:
+                    raise RuntimeError("Expected restricted SQL runtime role")
+                for table, actions in (
+                    ("reviews", ("SELECT", "INSERT", "UPDATE")),
+                    ("usage", ("SELECT", "INSERT")),
+                    ("worker_presence", ("SELECT", "INSERT", "UPDATE", "DELETE")),
+                ):
+                    if not db.execute(
+                        """SELECT bool_and(has_table_privilege(%s, action)) AS granted
+                           FROM unnest(%s::text[]) AS action""",
+                        (table, list(actions)),
+                    ).fetchone()["granted"]:
+                        raise RuntimeError("Missing SQL runtime grant")
+                db.execute("SELECT manifest FROM reviews LIMIT 0")
+            info = self.mongo.admin.command("connectionStatus", showPrivileges=True)["authInfo"]
+            permissions = info["authenticatedUserPrivileges"]
+            if (
+                len(permissions) != 1
+                or permissions[0]["resource"]
+                != {"db": self.docs.database.name, "collection": self.docs.name}
+                or set(permissions[0]["actions"]) != {"find", "insert"}
+            ):
+                raise RuntimeError("Expected restricted document runtime role")
+            self.docs.find_one({"snapshot": "readiness"}, projection={"_id": 1})
+            return
+        if mode != "bootstrap":
+            raise RuntimeError("Unknown schema mode")
         with self.sql() as db:
             db.execute("SELECT pg_advisory_xact_lock(761929)")
             db.execute("""

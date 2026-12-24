@@ -10,8 +10,9 @@ services:
         backend: service:api
         native: service:journey
     environment:
-      TURUL_TEST_POSTGRES: postgresql://turul:${PG_PASSWORD}@pg/turul
-      TURUL_TEST_MONGO: mongodb://turul:${MONGO_PASSWORD}@docs/turul?authSource=admin
+      TURUL_TEST_POSTGRES: postgresql://turul_runtime:${APP_PG_PASSWORD:?}@pg/turul
+      TURUL_TEST_MONGO: mongodb://turul_runtime:${APP_MONGO_PASSWORD:?}@docs/turul?authSource=turul
+      TURUL_SCHEMA: preprovisioned
     networks: [data]
     volumes:
       - ./tests/test_journey.py:/test_journey.py:ro

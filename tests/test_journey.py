@@ -28,6 +28,34 @@ pytestmark = pytest.mark.skipif(
 CANARY = "private-person@example.invalid"
 
 
+def check_runtime_restrictions():
+    import psycopg
+    from pymongo.errors import OperationFailure
+
+    from turul.store import Store
+
+    db = Store(os.environ["TURUL_TEST_POSTGRES"], os.environ["TURUL_TEST_MONGO"])
+    try:
+        db.initialize()
+        for statement in (
+            "UPDATE usage SET phase=phase WHERE false",
+            "DELETE FROM usage WHERE false",
+            "DELETE FROM reviews WHERE false",
+            "CREATE TABLE public.forbidden (id int)",
+            "CREATE SCHEMA forbidden",
+        ):
+            with pytest.raises(psycopg.errors.InsufficientPrivilege), db.sql() as conn:
+                conn.execute(statement)
+        with pytest.raises(OperationFailure) as denied:
+            db.docs.database.unrelated.find_one({})
+        assert denied.value.code == 13
+        with pytest.raises(OperationFailure) as denied:
+            db.docs.delete_one({"snapshot": "forbidden"})
+        assert denied.value.code == 13
+    finally:
+        db.mongo.close()
+
+
 @pytest.fixture
 def upstream(tmp_path):
     private = generate_private_key(65537, 2048)
@@ -160,6 +188,9 @@ async def agent_evidence(client_env, job, *, denied=False):
 
 
 def test_delegated_two_repo_review_and_recovery(tmp_path, upstream):
+    restricted = os.getenv("TURUL_SCHEMA") == "preprovisioned"
+    if restricted:
+        check_runtime_restrictions()
     origin, key, state = upstream
     subject = uuid4().hex
     sources = {
@@ -372,10 +403,14 @@ def test_delegated_two_repo_review_and_recovery(tmp_path, upstream):
             try:
                 owner = Access.load(grants).owner(subject)
                 snapshot = store.get(owner, job)["lease"]
-                deleted = store.docs.delete_one(
-                    {"owner": owner, "snapshot": snapshot, "kind": "edges"}
-                )
-                assert deleted.deleted_count == 1
+                match = {"owner": owner, "snapshot": snapshot, "kind": "edges"}
+                if restricted:
+                    # Append-only runtime: simulate a duplicate rather than a lost edge.
+                    duplicate = store.docs.find_one(match, projection={"_id": 0})
+                    assert duplicate
+                    store.docs.insert_one(duplicate)
+                else:
+                    assert store.docs.delete_one(match).deleted_count == 1
             finally:
                 store.mongo.close()
             for endpoint in ("graph", "search", "impact"):

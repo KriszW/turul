@@ -10,6 +10,7 @@ from turul.config import (
     production,
     validate_deployment,
 )
+from turul.provision import passwords
 
 
 @pytest.fixture
@@ -94,3 +95,15 @@ def test_inference_requires_explicit_approval(deployment, monkeypatch):
         validate_deployment(config, access)
     monkeypatch.setenv("TURUL_ISOLATED_COPILOT", "1")
     validate_deployment(config, access)
+
+
+def test_storage_credentials_are_distinct_and_safe_for_urls(monkeypatch):
+    monkeypatch.setenv("TURUL_POSTGRES", f"postgresql://turul:{'b' * 64}@pg/turul")
+    monkeypatch.setenv("TURUL_MONGO", f"mongodb://turul:{'a' * 64}@docs/turul")
+    monkeypatch.setenv("APP_MONGO_PASSWORD", "c" * 64)
+    for invalid in ("short", "a" * 64, "b" * 64, "c" * 64, "d" * 64 + "@"):
+        monkeypatch.setenv("APP_PG_PASSWORD", invalid)
+        with pytest.raises(ValueError):
+            passwords()
+    monkeypatch.setenv("APP_PG_PASSWORD", "d" * 64)
+    assert passwords() == ["d" * 64, "c" * 64]

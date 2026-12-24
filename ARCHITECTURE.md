@@ -223,6 +223,13 @@ truncation, quality reduction or interruption. Technical model limits still appl
 
 ## Storage and recovery
 
+The production and lab stacks run a one-shot administrator container to
+initialize dedicated databases, roles and indexes. API and worker start
+only after it succeeds, verify runtime grants and never migrate schemas.
+Their shared role can manage review state and heartbeats, append and read
+usage, and find and insert graph artifacts. MongoDB owns artifact expiry.
+This limits mutation, not cross-user reads; user authorization stays in Turul.
+
 PostgreSQL owns transactional job state, publication, review results and
 usage. The initial worker queue uses `FOR UPDATE SKIP LOCKED`; a separate
 broker is not required. MongoDB stores heterogeneous, expiring graph artifacts

@@ -10,6 +10,12 @@ repository. It starts the real API, worker, PostgreSQL and MongoDB with no
 published ports and only internal networks. The Linux clients share the API's
 loopback network namespace; they receive only the generated token. The default
 profile uses deterministic review without inference or remote providers.
+The storage initializer provisions fresh restricted roles and runs again
+before native startup. Both journeys use those roles. The signed journey
+checks that schema changes, usage mutations, artifact deletion and unrelated
+collection reads are denied, then duplicates one artifact to verify that
+inconsistent graphs are withheld. The standalone pytest journey simulates
+missing artifacts instead on its disposable writable database.
 
 Before starting the local worker, a separate test container runs the signed
 identity journey against the same disposable databases with a distinct subject.
