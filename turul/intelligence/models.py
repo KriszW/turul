@@ -92,6 +92,7 @@ class Change(Location):
 
 
 class Candidate(Location):
+    side: Revision
     rule: Rule
     severity: Literal["high", "medium"]
     title: str

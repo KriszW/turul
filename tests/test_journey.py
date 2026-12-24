@@ -240,6 +240,9 @@ def test_delegated_two_repo_review_and_recovery(tmp_path, upstream):
             assert http.get("me", headers={"Authorization": wrong}).status_code == 403
         http.headers["Authorization"] = token()
         assert http.get("me").json()["sub"] == subject
+        profiles = http.get("profiles").raise_for_status()
+        assert profiles.json()[0]["related"] == ["buyer"]
+        assert "fixture-user" not in profiles.text and origin not in profiles.text
         client_env = {
             "TURUL_URL": f"http://127.0.0.1:{port}",
             "TURUL_TOKEN": http.headers["Authorization"].removeprefix("Bearer "),
@@ -312,6 +315,12 @@ def test_delegated_two_repo_review_and_recovery(tmp_path, upstream):
             assert all(u["estimated_usd"] == pytest.approx(0.000096) for u in usage)
             assert http.get("graph/" + job).json()["edges"]
             assert "manifest" not in result
+            diff = http.get("diff/" + job).raise_for_status()
+            assert diff.headers["cache-control"] == "no-store"
+            row = diff.json()["rows"][0]
+            assert "int Id" in row["left"] and "string Id" in row["right"]
+            assert row["findings"] == [0] and result["findings"][0]["side"] == "head"
+            assert http.get("diff/" + job, params={"file": 1}).status_code == 404
             state["mode"] = "partial"
             assert http.get("reviews/" + job).status_code == 403
             assert http.get("evidence/" + job).status_code == 403
@@ -327,6 +336,7 @@ def test_delegated_two_repo_review_and_recovery(tmp_path, upstream):
                 assert any(u["review"] == job for u in cli("usage"))
                 assert {u["phase"] for u in cli("usage", "--summary")} == {"review", "verify"}
             state["mode"] = "revoked"
+            assert http.get("diff/" + job).status_code == 403
             assert http.get("evidence/" + job).status_code == 403
             assert http.get("graph/" + job).status_code == 403
             assert http.get("reviews/" + job).status_code == 403

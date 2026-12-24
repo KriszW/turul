@@ -83,6 +83,7 @@ def analyze(
             report.candidates.append(
                 Candidate(
                     path=node.path,
+                    side=node.revision,
                     line=node.line,
                     rule=rule,
                     severity="high" if not new else "medium",
@@ -118,6 +119,7 @@ def analyze(
                 report.candidates.append(
                     Candidate(
                         path=location.path,
+                        side=location.revision,
                         line=location.line,
                         rule="missing_producer",
                         severity="medium",

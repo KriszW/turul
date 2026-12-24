@@ -108,10 +108,13 @@ def test_authenticated_api(store):
         pending = api.post("/v1/reviews", json={}).json()
         path = "/v1/reviews/" + pending["id"]
         assert api.get(path).json()["status"] == "queued"
+        assert api.get("/v1/diff/" + pending["id"]).status_code == 409
         job = store.claim()
         store.fail(job, "denied")
         api.headers["Authorization"] = f"Bearer {keys[1]}"
         assert api.get(path).status_code == 404
+        assert api.get("/v1/diff/" + pending["id"]).status_code == 404
         api.headers["Authorization"] = f"Bearer {keys[0]}"
         accounts.accounts["user-0"].providers.clear()
         assert api.get(path).status_code == 403
+        assert api.get("/v1/profiles").json() == []

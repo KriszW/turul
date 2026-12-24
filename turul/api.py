@@ -1,4 +1,4 @@
-"""HTTP contract for native clients. No raw provider payloads in responses."""
+"""Authenticated human review surfaces and a separate projected evidence surface."""
 
 import subprocess
 import time
@@ -12,6 +12,7 @@ from pydantic import Field
 
 from turul.config import Denied, Name, Strict, settings
 from turul.context import REF, resolve, source_digest
+from turul.diff import Comparison, compare
 from turul.privacy import Aliases
 from turul.store import GraphUnavailable, Store
 from turul.usage import summarize
@@ -21,6 +22,16 @@ class Request(Strict):
     profile: Name = "default"
     base: str = Field(default="HEAD~1", pattern=REF)
     head: str = Field(default="HEAD", pattern=REF)
+
+
+class ProfileInfo(Strict):
+    name: Name
+    primary: Name
+    kind: Name
+    related: list[Name]
+    context: list[Name]
+    reviewers: list[Name]
+    verifier: Name | None
 
 
 def create_app(storage=None, load=settings):
@@ -37,6 +48,13 @@ def create_app(storage=None, load=settings):
             storage.mongo.close()
 
     app = FastAPI(title="Turul", lifespan=lifecycle)
+
+    @app.middleware("http")
+    async def private_responses(request, call_next):
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
 
     @app.exception_handler(Denied)
     async def forbidden(request, exc):
@@ -57,6 +75,25 @@ def create_app(storage=None, load=settings):
     def me(user: Identity):
         sub, _, _, access = user
         return {"sub": sub, "profile": access.accounts[sub].profiles[0]}
+
+    @app.get("/v1/profiles")
+    def profiles(user: Identity) -> list[ProfileInfo]:
+        sub, _, config, access = user
+        available = []
+        for name in access.accounts[sub].profiles:
+            try:
+                access.authorize(sub, config, name)
+            except Denied:
+                continue
+            profile = config.profiles[name]
+            available.append(
+                ProfileInfo(
+                    name=name,
+                    kind=config.providers[profile.primary].kind,
+                    **profile.model_dump(),
+                )
+            )
+        return available
 
     @app.post("/v1/reviews", status_code=202)
     def submit(request: Request, user: Identity):
@@ -107,6 +144,7 @@ def create_app(storage=None, load=settings):
                 ):
                     raise Denied
                 job["result"]["live_context"] = facts
+                job["sources"] = (before, after)
             except (ValueError, KeyError, OSError, subprocess.SubprocessError):
                 raise Denied from None
         return job
@@ -114,6 +152,17 @@ def create_app(storage=None, load=settings):
     @app.get("/v1/reviews/{id}")
     def review(job: Annotated[dict, Depends(authorized)]):
         return {k: job[k] for k in ("id", "status", "result", "error")}
+
+    @app.get("/v1/diff/{id}")
+    def diff(
+        job: Annotated[dict, Depends(authorized)], file: Annotated[int, Query(ge=0)] = 0
+    ) -> Comparison:
+        if job["status"] != "completed":
+            raise HTTPException(409)
+        try:
+            return compare(*job["sources"], job["result"]["findings"], file)
+        except IndexError:
+            raise HTTPException(404) from None
 
     @app.get("/v1/evidence/{id}")
     def evidence(job: Annotated[dict, Depends(authorized)]):

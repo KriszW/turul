@@ -121,6 +121,11 @@ the scoped reads at pinned source versions. The worker also repeats the reads
 before each inference pass and publication and checks that pinned file sets
 and contents remain unchanged. This favors current permission checks over
 latency. Neither the model nor MCP receives these human-only fields.
+`/v1/profiles` lists granted profiles without connection settings. For humans,
+`/v1/diff/{id}?file=0` compares one changed text file from the same reauthorized
+snapshots. File indexes select from a sorted list, never a filesystem path.
+Annotations reference the finding index and its base or head line. Source is
+not persisted in the job or graph; API responses forbid caching.
 
 ## Context and engineering intelligence
 
