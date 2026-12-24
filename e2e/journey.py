@@ -97,6 +97,7 @@ def command_line():
     cli("review", token="invalid", denied=True)
     cli("review", "--profile", "denied", denied=True)
     assert cli("me") == {"sub": "local", "profile": "default"}
+    assert cli("profiles")[0]["primary"] == "app"
     assert cli("jobs") == []
 
     clean = cli("review", "--base", "HEAD~2", "--head", "HEAD~1")["id"]
@@ -111,6 +112,10 @@ def command_line():
     (finding,) = regression["findings"]
     assert finding["rule"] == "removed_symbol"
     assert finding["path"] == "app/shop.py" and finding["line"] == 1
+    diff = cli("diff", job)
+    assert diff["files"] == ["app/shop.py"]
+    assert diff["rows"][0]["findings"] == [0] and diff["rows"][0]["head"] is None
+    cli("diff", job, token="invalid", denied=True)
     graph = cli("graph", job)
     cited = {n["id"]: (n["name"], n["revision"]) for n in graph["nodes"]}
     assert {cited[key] for key in finding["evidence"]} == {
@@ -178,6 +183,8 @@ def terminal(previous):
             expect(b"\tcalculate\r", '"name": "calculate"')
             expect(right + b"\r", '"name": "checkout"')
             expect(right + b"\r", '"sub": "local"')
+            expect(right + b"\r", "local-git")
+            expect(right + b"\r", "def calculate")
             os.write(master, b"\x1b")
             assert proc.wait(timeout=5) == 0
             print("TUI: denial, submit, findings, graph, search and impact passed", flush=True)

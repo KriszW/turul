@@ -92,3 +92,39 @@ fn refuses_redirects() {
     assert!(matches!(api.me(), Err(Error::Http(status)) if status.as_u16() == 302));
     request.join().unwrap();
 }
+
+#[test]
+fn loads_typed_profiles_and_an_annotated_diff() {
+    let (api, request) = mock(
+        200,
+        json!([{
+            "name":"dev","primary":"shop","kind":"local-git","related":["orders"],
+            "context":[],"reviewers":[],"verifier":null
+        }]),
+    );
+    assert_eq!(api.profiles().unwrap()[0].related, ["orders"]);
+    assert!(
+        request
+            .join()
+            .unwrap()
+            .0
+            .starts_with("GET /prefix/v1/profiles ")
+    );
+    let (api, request) = mock(
+        200,
+        json!({
+            "files":["app/a","app/b"],"selected":1,"omitted":null,
+            "rows":[{"kind":"delete","base":1,"head":null,"left":"old","right":"","findings":[0]}]
+        }),
+    );
+    let diff = api.diff("job", 1).unwrap();
+    assert_eq!(diff.rows[0].findings, [0]);
+    assert!(diff.rows[0].head.is_none());
+    assert!(
+        request
+            .join()
+            .unwrap()
+            .0
+            .starts_with("GET /prefix/v1/diff/job?file=1 ")
+    );
+}

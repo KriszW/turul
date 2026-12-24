@@ -18,10 +18,12 @@ pub enum Page {
     Search,
     Impact,
     Me,
+    Profiles,
+    Diff,
 }
 
 impl Page {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::Jobs,
         Self::Submit,
         Self::Findings,
@@ -30,6 +32,8 @@ impl Page {
         Self::Search,
         Self::Impact,
         Self::Me,
+        Self::Profiles,
+        Self::Diff,
     ];
 
     pub fn name(self) -> &'static str {
@@ -42,6 +46,8 @@ impl Page {
             Self::Search => "Search",
             Self::Impact => "Impact",
             Self::Me => "Account",
+            Self::Profiles => "Profiles",
+            Self::Diff => "Diff",
         }
     }
 }
@@ -54,6 +60,7 @@ pub struct View {
     review: NewReview,
     id: String,
     query: String,
+    file: String,
     pending: Option<Receiver<Response>>,
     pub output: String,
     pub failed: bool,
@@ -75,7 +82,8 @@ impl View {
             Page::Search | Page::Impact => {
                 vec![("Review ID", &mut self.id), ("Query", &mut self.query)]
             }
-            Page::Me | Page::Jobs | Page::Usage => vec![],
+            Page::Diff => vec![("Review ID", &mut self.id), ("File index", &mut self.file)],
+            Page::Me | Page::Jobs | Page::Usage | Page::Profiles => vec![],
         }
     }
 
@@ -86,6 +94,9 @@ impl View {
     pub fn select(&mut self, index: usize) {
         if !self.busy() && index != self.selected {
             self.selected = index;
+            if self.page() == Page::Diff && self.file.is_empty() {
+                self.file = "0".into();
+            }
             self.output.clear();
             self.failed = false;
         }
@@ -101,6 +112,18 @@ impl View {
             return;
         }
         let request = match self.page() {
+            Page::Profiles => Request::Profiles,
+            Page::Diff => {
+                let Ok(file) = self.file.parse() else {
+                    self.failed = true;
+                    self.output = "Enter a file index starting at 0.".into();
+                    return;
+                };
+                Request::Diff {
+                    id: self.id.clone(),
+                    file,
+                }
+            }
             Page::Me => Request::Me,
             Page::Jobs => Request::Jobs,
             Page::Submit => Request::Submit {
@@ -148,6 +171,7 @@ impl View {
                     && let Some(id) = value["id"].as_str()
                 {
                     self.id = id.to_owned();
+                    self.file.clear();
                 }
                 serde_json::to_string_pretty(&value).unwrap_or_default()
             }

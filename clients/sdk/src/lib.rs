@@ -33,7 +33,7 @@ pub struct User {
     pub profile: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct NewReview {
     pub profile: String,
     pub base: String,
@@ -68,6 +68,35 @@ pub struct Review {
 pub struct Graph {
     pub nodes: Vec<Value>,
     pub edges: Vec<Value>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Profile {
+    pub name: String,
+    pub primary: String,
+    pub kind: String,
+    pub related: Vec<String>,
+    pub context: Vec<String>,
+    pub reviewers: Vec<String>,
+    pub verifier: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Comparison {
+    pub files: Vec<String>,
+    pub selected: Option<usize>,
+    pub rows: Vec<DiffRow>,
+    pub omitted: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct DiffRow {
+    pub kind: String,
+    pub base: Option<usize>,
+    pub head: Option<usize>,
+    pub left: String,
+    pub right: String,
+    pub findings: Vec<usize>,
 }
 
 /// A normalized API root. Credentials are scoped to the URL, including any path prefix.
@@ -116,14 +145,18 @@ impl Server {
     pub fn connect(&self) -> Result<Api, Error> {
         let token = match env::var("TURUL_TOKEN") {
             Ok(token) => token,
-            Err(env::VarError::NotPresent) => {
-                self.entry()?.get_password().map_err(|e| match e {
-                    keyring::Error::NoEntry => Error::InvalidToken,
-                    _ => Error::Keyring(e),
-                })?
-            }
+            Err(env::VarError::NotPresent) => return self.saved(),
             Err(_) => return Err(Error::InvalidToken),
         };
+        self.with_token(&token)
+    }
+
+    /// Never send the environment credential to a manually selected server.
+    pub fn saved(&self) -> Result<Api, Error> {
+        let token = self.entry()?.get_password().map_err(|e| match e {
+            keyring::Error::NoEntry => Error::InvalidToken,
+            _ => Error::Keyring(e),
+        })?;
         self.with_token(&token)
     }
 
@@ -135,7 +168,9 @@ impl Server {
             HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| Error::InvalidToken)?;
         auth.set_sensitive(true);
         let http = Client::builder()
-            .timeout(Duration::from_secs(30))
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(120))
+            .no_proxy()
             .redirect(Policy::none())
             .build()?;
         Ok(Api {
@@ -177,11 +212,23 @@ impl Api {
         if !response.status().is_success() {
             return Err(Error::Http(response.status()));
         }
-        Ok(response.json()?)
+        Ok(response.json().map_err(reqwest::Error::without_url)?)
     }
 
     pub fn me(&self) -> Result<User, Error> {
         self.send(self.http.get(self.endpoint("me", None)?))
+    }
+
+    pub fn profiles(&self) -> Result<Vec<Profile>, Error> {
+        self.send(self.http.get(self.endpoint("profiles", None)?))
+    }
+
+    pub fn diff(&self, id: &str, file: usize) -> Result<Comparison, Error> {
+        self.send(
+            self.http
+                .get(self.endpoint("diff", Some(id))?)
+                .query(&[("file", file)]),
+        )
     }
 
     pub fn submit(&self, review: &NewReview) -> Result<Job, Error> {

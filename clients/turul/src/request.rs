@@ -8,6 +8,14 @@ use crate::Result;
 pub enum Request {
     /// Show the authenticated user and profile.
     Me,
+    /// List the context profiles available to this account.
+    Profiles,
+    /// Compare one changed text file against the pinned base (human-only).
+    Diff {
+        id: String,
+        #[arg(long, default_value_t = 0)]
+        file: usize,
+    },
     /// Queue a review between two Git references.
     #[command(name = "review", visible_alias = "submit")]
     Submit {
@@ -42,6 +50,8 @@ impl Request {
         let api = Server::from_env()?.connect()?;
         Ok(match self {
             Self::Me => to_value(api.me()?)?,
+            Self::Profiles => to_value(api.profiles()?)?,
+            Self::Diff { id, file } => to_value(api.diff(&id, file)?)?,
             Self::Submit {
                 profile,
                 base,
