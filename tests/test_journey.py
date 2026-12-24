@@ -1,0 +1,265 @@
+"""Real API and worker processes against disposable stores and simulated HTTPS services."""
+
+import json
+import os
+import socket
+import ssl
+import subprocess
+import sys
+import time
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
+from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
+
+import httpx
+import jwt
+import pytest
+import trustme
+from cryptography.hazmat.primitives.asymmetric.rsa import generate_private_key
+
+pytestmark = pytest.mark.skipif(
+    not os.getenv("TURUL_TEST_POSTGRES"), reason="disposable databases required"
+)
+CANARY = "private-person@example.invalid"
+
+
+@pytest.fixture
+def upstream(tmp_path):
+    private = generate_private_key(65537, 2048)
+    jwk = jwt.algorithms.RSAAlgorithm.to_jwk(private.public_key(), as_dict=True)
+    state = {"mode": "ok", "calls": []}
+
+    class Handler(BaseHTTPRequestHandler):
+        def reply(self, payload, status=200):
+            body = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            path = urlsplit(self.path)
+            if path.path == "/keys":
+                return self.reply({"keys": [{**jwk, "kid": "test", "use": "sig"}]})
+            if (
+                state["mode"] == "revoked"
+                or self.headers.get("Authorization") != "Bearer fixture-user"
+            ):
+                return self.reply({}, 403)
+            if path.path == "/rest/api/3/issue/AB-12":
+                return self.reply(
+                    {
+                        "key": "AB-12",
+                        "fields": {
+                            "summary": CANARY,
+                            "updated": "today",
+                            "status": {"name": "open"},
+                        },
+                    }
+                )
+            if path.path == "/api/v1/query":
+                return self.reply(
+                    {
+                        "status": "success",
+                        "data": {
+                            "resultType": "vector",
+                            "result": [{"metric": {}, "value": [1700000000, "34"]}],
+                        },
+                    }
+                )
+            if path.path.endswith("/commits"):
+                return self.reply([{"sha": parse_qs(path.query)["sha"][0]}])
+            if path.path.endswith("/contents/order.cs"):
+                typ = "int" if parse_qs(path.query)["ref"][0] == "a" * 40 else "string"
+                return self.reply(f"public record Order({typ} Id); // {CANARY}".encode())
+            if path.path.endswith("/contents/client.ts"):
+                return self.reply(b"function show(order: Order) { print(order.Id); }")
+            self.reply({}, 404)
+
+        def do_POST(self):
+            if (
+                self.path != "/v1/messages"
+                or self.headers.get("Authorization") != "Bearer fixture-model"
+            ):
+                return self.reply({}, 403)
+            data = self.rfile.read(int(self.headers["Content-Length"]))
+            state["calls"].append(data.decode())
+            decision = '{"accepted":[0]}'
+            if state["mode"] == "bad":
+                decision = CANARY
+            if state["mode"] == "reject" and b"Challenge" in data:
+                decision = '{"accepted":[]}'
+            self.reply(
+                {
+                    "id": uuid4().hex,
+                    "type": "message",
+                    "model": "test",
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": decision}],
+                    "stop_reason": "end_turn",
+                    "usage": {
+                        "input_tokens": 72,
+                        "output_tokens": 12,
+                        "cache_read_input_tokens": 0,
+                        "cache_creation_input_tokens": 0,
+                    },
+                }
+            )
+
+    ca = trustme.CA()
+    ca.cert_pem.write_to_path(tmp_path / "ca.pem")
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ca.issue_cert("127.0.0.1").configure_cert(ctx)
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as service:
+        service.socket = ctx.wrap_socket(service.socket, server_side=True)
+        thread = Thread(target=service.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"https://127.0.0.1:{service.server_port}", private, state
+        finally:
+            service.shutdown()
+            thread.join()
+
+
+@contextmanager
+def process(env, *command):
+    with subprocess.Popen([sys.executable, "-m", *command], env=env) as proc:
+        try:
+            yield proc
+        finally:
+            proc.terminate()
+            proc.wait(timeout=15)
+
+
+def test_delegated_two_repo_review_and_recovery(tmp_path, upstream):
+    origin, key, state = upstream
+    subject = uuid4().hex
+    sources = {
+        "orders": ("github", {"owner": "app", "repo": "orders", "paths": ["order.cs"]}),
+        "buyer": ("github", {"owner": "app", "repo": "buyer", "paths": ["client.ts"]}),
+        "work": ("jira", {"issue": "AB-12"}),
+        "metric": ("prometheus", {"job": "orders", "metric": "requests"}),
+    }
+    config = {
+        "version": 1,
+        "providers": {
+            name: {"kind": kind, "options": opts, "endpoint": origin, "revision": "c" * 40}
+            for name, (kind, opts) in sources.items()
+        },
+        "profiles": {
+            "default": {
+                "primary": "orders",
+                "related": ["buyer"],
+                "context": ["work", "metric"],
+                "reviewers": ["model"],
+                "verifier": "model",
+            }
+        },
+        "models": {"model": {"provider": "anthropic", "model": "test"}},
+    }
+    (tmp_path / "turul.yaml").write_text(json.dumps(config))
+    grants = tmp_path / "grants.json"
+    grant = {
+        "profiles": ["default"],
+        "providers": dict.fromkeys(sources, "fixture-user"),
+        "models": {"model": "fixture-model"},
+    }
+    accounts = {
+        "issuer": origin,
+        "audience": "turul",
+        "jwks": origin + "/keys",
+        "accounts": {subject: grant},
+    }
+    grants.write_text(json.dumps(accounts))
+    env = {
+        **os.environ,
+        "TURUL_CONTEXT": str(tmp_path),
+        "TURUL_GRANTS": str(grants),
+        "TURUL_CA_FILE": str(tmp_path / "ca.pem"),
+        "TURUL_ANTHROPIC_URL": origin,
+        "TURUL_MONGO": os.environ["TURUL_TEST_MONGO"],
+        "TURUL_POSTGRES": os.environ["TURUL_TEST_POSTGRES"],
+        "TURUL_USD_PER_MILLION": '{"test":{"input_tokens":1,"output_tokens":2}}',
+    }
+
+    def token(**updates):
+        claims = {
+            "iss": origin,
+            "sub": subject,
+            "aud": "turul",
+            "iat": int(time.time()),
+            "exp": int(time.time()) + 240,
+        }
+        return "Bearer " + jwt.encode(
+            {**claims, **updates}, key, algorithm="RS256", headers={"kid": "test"}
+        )
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    with (
+        process(env, "uvicorn", "turul.api:app", "--port", str(port), "--no-access-log") as api,
+        httpx.Client(base_url=f"http://127.0.0.1:{port}/v1/", trust_env=False, timeout=15) as http,
+    ):
+        for _ in range(200):
+            assert api.poll() is None
+            try:
+                if http.get("me").status_code == 401:
+                    break
+            except httpx.ConnectError:
+                time.sleep(0.1)
+        for wrong in (token(exp=1), token(sub="unknown"), token(aud="other")):
+            assert http.get("me", headers={"Authorization": wrong}).status_code == 403
+        http.headers["Authorization"] = token()
+        assert http.get("me").json()["sub"] == subject
+
+        def submit():
+            return (
+                http.post("reviews", json={"base": "a" * 40, "head": "b" * 40})
+                .raise_for_status()
+                .json()["id"]
+            )
+
+        def wait(job):
+            for _ in range(200):
+                data = http.get("reviews/" + job).raise_for_status().json()
+                if data["status"] in {"failed", "completed"}:
+                    return data
+                time.sleep(0.15)
+            pytest.fail("Worker did not finish")
+
+        queued = submit()
+        state["mode"] = "revoked"
+        with process(env, "turul.worker"):
+            assert wait(queued)["status"] == "failed"
+            assert not state["calls"]
+            state["mode"] = "bad"
+            failed = wait(submit())
+            assert failed["status"] == "failed" and CANARY not in str(failed)
+            assert len(state["calls"]) == 1
+            state["mode"] = "reject"
+            assert not wait(submit())["result"]["findings"]
+            state["mode"] = "ok"
+            job = submit()
+            result = wait(job)["result"]
+            assert result["findings"][0]["rule"] == "changed_field_type"
+            assert result["live_context"]["work"][0]["title"] == CANARY
+            assert result["live_context"]["metric"][0]["value"] == 34
+            assert len(state["calls"]) == 5
+            for data in state["calls"]:
+                assert not any(
+                    word in data
+                    for word in [CANARY, "order.cs", "client.ts", "fixture-user", "Order"]
+                )
+            usage = http.get("usage", params={"review": job, "summary": True}).json()
+            assert {u["phase"] for u in usage} == {"review", "verify"}
+            assert sum(u["input_tokens"] for u in usage) == 144
+            assert all(u["estimated_usd"] == pytest.approx(0.000096) for u in usage)
+            assert http.get("graph/" + job).json()["edges"]
+            state["mode"] = "revoked"
+            assert http.get("graph/" + job).status_code == 403
+            assert http.get("reviews/" + job).status_code == 403
+            assert len(state["calls"]) == 5
