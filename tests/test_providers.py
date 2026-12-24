@@ -87,3 +87,35 @@ async def test_aborts_oversize_stream_before_parsing(api, extension):
     replies.append(httpx.Response(200, stream=Oversize()))
     with pytest.raises(ProviderError, match="too large"):
         await fetch(extension, BASE, {"project": "p"}, TOKEN)
+
+
+@pytest.mark.parametrize(
+    "kind,options",
+    [
+        ("github", {"owner": "org", "repo": "repo"}),
+        ("gitlab", {"project": "org/repo"}),
+        ("azure-repos", {"project": "org", "repo": "repo"}),
+        ("perforce", {"depot": "//depot/main"}),
+    ],
+)
+async def test_revision_pinned_files(api, kind, options):
+    calls, replies = api
+    sha = "a" * 40
+    if kind == "perforce":
+        sha = "42"
+    metadata = {
+        "github": [{"sha": sha}],
+        "gitlab": {"id": sha},
+        "azure-repos": {"commitId": sha},
+        "perforce": {
+            "data": {"filename": "//depot/main/lib.py", "fileRevision": "#3", "changeId": 40}
+        },
+    }
+    replies.extend([metadata[kind], httpx.Response(200, content=b"code")])
+    result = await fetch(kind, BASE, {**options, "paths": ["lib.py"]}, "user:ticket", sha)
+    assert result == {"files": {"lib.py": "code"}, "revision": sha}
+    assert ("v=3" if kind == "perforce" else sha) in str(calls[-1].url)
+    replies.append(metadata[kind])
+    with pytest.raises(ProviderError):
+        await fetch(kind, BASE, {**options, "paths": ["../private"]}, "user:ticket", sha)
+    assert len(calls) == (2 if kind == "perforce" else 3)

@@ -112,7 +112,7 @@ def register[T: Options](name: str, options: type[T]):
     """Register a trusted adapter once at application startup."""
 
     def decorator(adapter: Callable[[Reader, T, str | None], Awaitable[Snapshot | Facts]]):
-        if name in _adapters or not re.fullmatch(r"[a-z][a-z0-9_]*", name):
+        if name in _adapters or not re.fullmatch(r"[a-z][a-z0-9_-]*", name):
             raise ValueError("Invalid or duplicate provider kind")
         _adapters[name] = (options, adapter)
         kinds.add(name)

@@ -7,7 +7,8 @@ COPY pyproject.toml .
 COPY turul/__init__.py turul/
 COPY turul/inference/requirements.txt inference.txt
 COPY turul/intelligence/requirements.txt intelligence.txt
-RUN pip install --no-cache-dir . -r inference.txt -r intelligence.txt && pip check
+COPY turul/providers/requirements.txt providers.txt
+RUN pip install --no-cache-dir . -r inference.txt -r intelligence.txt -r providers.txt && pip check
 COPY turul turul
 USER turul
 CMD ["python", "-m", "uvicorn", "turul.api:app", "--host", "0.0.0.0", "--no-access-log"]

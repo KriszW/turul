@@ -18,6 +18,27 @@ Each fetch has a 90-second deadline, 5-second connect and 10-second read timeout
 limit. Only uncompressed responses are accepted. Facts return a bounded selection
 of at most 100 records, **not** a complete inventory.
 
+## Sources
+
+Use `primary` for the changed repository and `related` for pinned consumers.
+Use explicit `base` and `head` revisions for remote sources (the CLI's
+`HEAD~1` default is a local Git expression). Optional `paths` selects exact
+relative files; absent files fail the read. Prefer discovery for deletions.
+
+| Kind | HTTPS endpoint | Options |
+| --- | --- | --- |
+| `github` | GitHub API root | `owner`, `repo`, optional `paths` |
+| `gitlab` | GitLab root | `project` (ID or path), optional `paths` |
+| `azure-repos` | Azure DevOps organization | `project`, `repo`, optional `paths` |
+| `perforce` | Swarm root | `depot` (`//depot/stream`), `paths`; use submitted changelist numbers and `user:ticket` as the private grant |
+
+For local Git, `local-git` points to a trusted server-side repository root.
+Its grant is full read access to that mirror, not a delegated cloud identity.
+Only use mirrors where every granted user is entitled to all revisions.
+
+See [operations](operations.md) for build, deployment and metric providers,
+and [runtime](runtime.md) for Kubernetes and cloud inventory.
+
 ## Extending
 
 Implement an async adapter in trusted server code, import its module at startup
