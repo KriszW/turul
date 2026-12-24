@@ -209,6 +209,28 @@ Bound the lifetime of claims, and do not silently repeat potentially paid work.
 Do not persist provider credentials alongside job inputs. Mature deployments
 can add relational edge indexes, artifact storage and a broker as needed.
 
+## Validation strategy
+
+Each checkpoint extends a repeatable simulated installation. Exercise real
+Turul processes, isolated PostgreSQL and MongoDB, temporary source repositories
+and synthetic accounts. Simulate external identity, provider and inference
+services at their protocol boundaries. Capture outbound requests, inject
+failures deterministically, and tear down only resources owned by that run.
+
+| Layer | Required behavior |
+| --- | --- |
+| Unit | Positive, negative and boundary cases for parsing, permissions, graph links, privacy and accounting |
+| Integration | Real storage and job transitions, SDK and provider contracts, revocation and partial writes |
+| End to end | Drive each supported user interface through a complete workflow, observe the result and check persisted and outbound effects |
+
+For example, authenticate, select a profile, submit a multi-repository review,
+observe completion, inspect a cited finding and its impact, then check usage.
+Repeat with a clean change. Exercise invalid credentials, access lost while
+queued, unavailable providers, privacy rejection, malformed model responses
+and interrupted workers. Check that denials produce no unauthorized model call
+or disclosure, incomplete graphs remain hidden, and recovery does not double
+charge. A usage observer failure must not change the review.
+
 ## Delivery checkpoints
 
 | # | Scope | Proof to require |

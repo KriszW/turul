@@ -50,6 +50,15 @@ shipped features. Check the implementation and tests before making claims.
 
 ## Checks
 
+- Add and run positive and negative unit tests, integration tests and complete
+  user-flow E2E tests alongside each feature, not as a final roadmap phase.
+  Cover success, failure and recovery. Run affected flows at each checkpoint
+  and the full simulated suite before declaring a milestone complete.
+- Exercise the actual client, API, worker and disposable databases together.
+  Build deterministic simulators or mocks for external systems as needed.
+  Assert the user's result and side effects, including what must **not**
+  happen on failure. See [validation strategy](ARCHITECTURE.md#validation-strategy).
+  A mocked internal call or a skipped flow is not an E2E pass.
 - Run focused pytest cases first, then `python -m pytest -q` for shared
   contracts. Use disposable Postgres and Mongo instances for integration
   tests (`TURUL_TEST_POSTGRES`, `TURUL_TEST_MONGO`), never production.
