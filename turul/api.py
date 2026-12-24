@@ -1,0 +1,133 @@
+"""HTTP contract for native clients. No raw provider payloads in responses."""
+
+import subprocess
+from contextlib import asynccontextmanager
+from typing import Annotated
+
+from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi.responses import JSONResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import Field
+
+from turul.config import Denied, Name, Strict, settings
+from turul.context import REF, resolve
+from turul.store import Store
+
+
+class Request(Strict):
+    profile: Name = "default"
+    base: str = Field(default="HEAD~1", pattern=REF)
+    head: str = Field(default="HEAD", pattern=REF)
+
+
+def create_app(storage=None, load=settings):
+    @asynccontextmanager
+    async def lifecycle(app):
+        nonlocal storage
+        load()
+        if storage is None:
+            storage = Store.connect()
+        storage.initialize()
+        try:
+            yield
+        finally:
+            storage.mongo.close()
+
+    app = FastAPI(title="Turul", lifespan=lifecycle)
+
+    @app.exception_handler(Denied)
+    async def forbidden(request, exc):
+        return JSONResponse({"detail": "Access denied"}, status_code=403)
+
+    def identify(credentials: Annotated[HTTPAuthorizationCredentials, Depends(HTTPBearer())]):
+        config, access = load()
+        sub, exp = access.identify(credentials.credentials)
+        return sub, exp, config, access
+
+    Identity = Annotated[tuple, Depends(identify)]
+
+    @app.get("/health")
+    def health():
+        return {"status": "ok"}
+
+    @app.get("/v1/me")
+    def me(user: Identity):
+        sub, _, _, access = user
+        return {"sub": sub, "profile": access.accounts[sub].profiles[0]}
+
+    @app.post("/v1/reviews", status_code=202)
+    def submit(request: Request, user: Identity):
+        sub, exp, config, access = user
+        access.authorize(sub, config, request.profile)
+        return storage.submit(
+            sub, request.profile, request.base, request.head, config.revision, exp
+        )
+
+    @app.get("/v1/reviews")
+    def history(user: Identity):
+        sub, _, config, access = user
+        visible = []
+        for entry in storage.history(sub):
+            try:
+                access.authorize(sub, config, entry["profile"])
+            except Denied:
+                continue
+            visible.append(entry)
+        return visible
+
+    @app.get("/v1/usage")
+    def usage(user: Identity):
+        return storage.usage(user[0])
+
+    async def authorized(id: str, user: Identity):
+        sub, _, config, access = user
+        job = storage.get(sub, id)
+        if not job or config.revision != job["config"]:
+            raise HTTPException(404)
+        grant = access.authorize(sub, config, job["profile"])
+        if job["status"] == "completed":
+            try:
+                await resolve(config, grant, job)
+            except (ValueError, KeyError, OSError, subprocess.SubprocessError):
+                raise Denied from None
+        return job
+
+    @app.get("/v1/reviews/{id}")
+    def review(job: Annotated[dict, Depends(authorized)]):
+        return {k: job[k] for k in ("id", "status", "result", "error")}
+
+    @app.get("/v1/graph/{id}")
+    def graph(job: Annotated[dict, Depends(authorized)]):
+        if job["status"] != "completed":
+            raise HTTPException(409)
+        return storage.graph(job)
+
+    @app.get("/v1/search/{id}")
+    def search(
+        q: Annotated[str, Query(min_length=1, max_length=200)],
+        snapshot: Annotated[dict, Depends(graph)],
+    ):
+        return [n for n in snapshot["nodes"] if q.casefold() in n["name"].casefold()]
+
+    @app.get("/v1/impact/{id}")
+    def impact(
+        matches: Annotated[list, Depends(search)], snapshot: Annotated[dict, Depends(graph)]
+    ):
+        affected = {n["id"] for n in matches}
+        dependents = {}
+        for edge in snapshot["edges"]:
+            a, b = edge["source"], edge["target"]
+            if edge["kind"] == "delivers":
+                a, b = b, a
+            dependents.setdefault(b, set()).add(a)
+        pending = list(affected)
+        while pending:
+            new = dependents.get(pending.pop(), set()) - affected
+            pending.extend(new)
+            affected.update(new)
+        return [n for n in snapshot["nodes"] if n["id"] in affected and n not in matches]
+
+    return app
+
+
+app = create_app()

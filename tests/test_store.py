@@ -32,3 +32,45 @@ def test_exclusive_claim_scope_and_usage(store):
     assert store.get(owner, job["id"])["status"] == "completed"
     assert store.graph(job) == graph
     assert not store.graph(dict(job, owner=owner + "x"))["nodes"]
+
+
+def test_authenticated_api(store):
+    from hashlib import sha256
+
+    from fastapi.testclient import TestClient
+
+    from turul.api import create_app
+    from turul.config import Access, Context
+
+    config = Context(
+        version=1,
+        providers={"app": {"kind": "github", "endpoint": "https://example.org"}},
+        profiles={"default": {"primary": "app"}},
+    )
+    keys = [uuid4().hex, uuid4().hex]
+    accounts = Access(
+        accounts={
+            f"user-{i}": {
+                "profiles": ["default"],
+                "providers": {"app": "scoped"},
+                "key_hash": sha256(key.encode()).hexdigest(),
+            }
+            for i, key in enumerate(keys)
+        }
+    )
+    with TestClient(create_app(store, lambda: (config, accounts))) as api:
+        assert api.get("/v1/me").status_code == 401
+        api.headers["Authorization"] = f"Bearer {keys[0]}"
+        assert api.get("/v1/me").json()["sub"] == "user-0"
+        assert api.post("/v1/reviews", json={"profile": "other"}).status_code == 403
+        assert api.post("/v1/reviews", json={"base": "--bad"}).status_code == 422
+        pending = api.post("/v1/reviews", json={}).json()
+        path = "/v1/reviews/" + pending["id"]
+        assert api.get(path).json()["status"] == "queued"
+        job = store.claim()
+        store.fail(job, "denied")
+        api.headers["Authorization"] = f"Bearer {keys[1]}"
+        assert api.get(path).status_code == 404
+        api.headers["Authorization"] = f"Bearer {keys[0]}"
+        accounts.accounts["user-0"].providers.clear()
+        assert api.get(path).status_code == 403
