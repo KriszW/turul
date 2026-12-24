@@ -1,0 +1,3 @@
+{"before":{"app/lib.py":"def old(): return 1\ndef call(): return old()"},"after":{"app/lib.py":"def call(): return old()"},"expected":["app/lib.py:1:removed_symbol"]}
+{"before":{"app/lib.py":"def old(): return 1\ndef call(): return old()"},"after":{"app/lib.py":"def call(): return 2"},"expected":[]}
+{"before":{"a/Model.cs":"public record Order(string Id);","b/use.ts":"function show(order: Order) { print(order.Id); }"},"after":{"a/Model.cs":"public record Order(int Id);","b/use.ts":"function show(order: Order) { print(order.Id); }"},"expected":["a/Model.cs:1:changed_field_type"]}
