@@ -87,7 +87,14 @@ def create_app(storage=None, load=settings):
         grant = access.authorize(sub, config, job["profile"])
         if job["status"] == "completed":
             try:
-                await resolve(config, grant, job)
+                _, _, _, facts = await resolve(config, grant, job)
+                latest, active = load()
+                if (
+                    latest.revision != config.revision
+                    or active.authorize(sub, latest, job["profile"]) != grant
+                ):
+                    raise Denied
+                job["result"]["live_context"] = facts
             except (ValueError, KeyError, OSError, subprocess.SubprocessError):
                 raise Denied from None
         return job

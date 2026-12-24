@@ -78,7 +78,7 @@ def local_snapshot(location: str, revision: str) -> dict:
 async def resolve(config: Context, grant: Grant, job: dict):
     profile = config.profiles[job["profile"]]
     expected = (job.get("result") or {}).get("revisions", {})
-    revisions, counts = {}, {}
+    revisions, facts = {}, {}
 
     async def read(name, ref=None):
         src = config.providers[name]
@@ -103,5 +103,25 @@ async def resolve(config: Context, grant: Grant, job: dict):
         after.update(other)
     for name in profile.context:
         # Never put raw provider records into storage, the review prompt or logs.
-        counts[name] = len((await read(name))["facts"])
-    return before, after, revisions, counts
+        facts[name] = (await read(name))["facts"]
+    return before, after, revisions, facts
+
+
+def observations(facts: dict, head: str) -> list[dict]:
+    """Only classify scoped operational signals; do not infer that the PR caused them."""
+    signals = []
+    for source, records in facts.items():
+        for fact in records:
+            if fact.get("kind") == "build" and head in fact["revisions"]:
+                signals.append({"source": source, "signal": "head_build", "status": fact["status"]})
+            elif fact.get("kind") == "deployment":
+                signals.append({"source": source, "signal": "deployment", "status": fact["status"]})
+            elif (
+                "workload" in fact
+                and fact.get("ready") is not None
+                and fact.get("desired") is not None
+            ) and fact["ready"] < fact["desired"]:
+                signals.append(
+                    {"source": source, "signal": "workload", "status": "under_replicated"}
+                )
+    return signals

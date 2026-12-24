@@ -3,7 +3,7 @@ import subprocess
 import pytest
 
 from turul.config import Context, Grant
-from turul.context import local_snapshot, resolve
+from turul.context import local_snapshot, observations, resolve
 
 
 @pytest.fixture
@@ -41,3 +41,18 @@ async def test_immutable_snapshots(repo):
     assert "friend" in after["code/lib.py"]
     with pytest.raises(ValueError):
         local_snapshot(repo, "--help")
+
+
+def test_observations_exclude_unrelated_builds_and_personal_data():
+    facts = {
+        "shop": [
+            {"kind": "build", "revisions": ["old"], "status": "failed"},
+            {"kind": "build", "revisions": ["head"], "status": "succeeded"},
+            {"workload": "a", "desired": 3, "ready": 1},
+            {"kind": "ticket", "description": "customer@example.invalid"},
+        ]
+    }
+    assert observations(facts, "head") == [
+        {"source": "shop", "signal": "head_build", "status": "succeeded"},
+        {"source": "shop", "signal": "workload", "status": "under_replicated"},
+    ]

@@ -5,7 +5,7 @@ import logging
 import time
 
 from turul.config import Denied, settings
-from turul.context import resolve
+from turul.context import observations, resolve
 from turul.privacy import Aliases
 from turul.review import observer, review
 from turul.store import Store
@@ -27,7 +27,7 @@ async def run_one(store, load=settings):
 
         async with asyncio.timeout(1700):
             config, grant = authorize()
-            before, after, revisions, counts = await resolve(config, grant, job)
+            before, after, revisions, facts = await resolve(config, grant, job)
             graph = await asyncio.to_thread(analyze, before, after)
             aliases = Aliases()
 
@@ -53,7 +53,11 @@ async def run_one(store, load=settings):
             _, current = authorize()
             if grant != current:
                 raise Denied
-            result.update(revisions=revisions, context_counts=counts)
+            result.update(
+                revisions=revisions,
+                context_counts={k: len(v) for k, v in facts.items()},
+                observations=observations(facts, revisions["head"]),
+            )
             store.finish(job, graph, result)
     except Denied:
         store.fail(job, "authorization expired or changed")

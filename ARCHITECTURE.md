@@ -112,6 +112,11 @@ default**. Query the authoritative system on demand. Do not ingest whole log
 streams into a vector index. Configuration, tags and annotations can also
 contain sensitive data.
 
+The authenticated human review endpoint presents fresh provider facts as
+`live_context`, separate from the review-time observations. Retrieval repeats
+the scoped reads at pinned source versions. This favors current permission
+checks over latency. Neither the model nor MCP receives these human-only fields.
+
 ## Context and engineering intelligence
 
 Separate retrieval from review. The context platform answers factual queries;
