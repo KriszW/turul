@@ -142,6 +142,10 @@ link wire contracts. Preserve language-specific metadata instead of making
 every language behave like C#. Tree-sitter provides offline syntax; compiler
 adapters (e.g. Roslyn), SCIP and language servers can add semantic resolution.
 An unsupported construct or missing reference is unknown, not proof of absence.
+Trusted analyzers implement `Analyzer.parse` and can be supplied to `analyze`
+by suffix. A parse refusal excludes that file from change claims; an adapter
+exception fails the job. Reports list unparsed paths and count unsupported
+text files by snapshot. These details are not passed to models or MCP.
 
 Compare base and head graphs including deleted entities, changed signatures
 and new or removed edges. Traverse only relevant relationships and attach

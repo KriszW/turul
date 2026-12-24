@@ -56,6 +56,8 @@ async def review(graph, profile: Profile, invoke: Callable):
         "findings": selected,
         "candidate_count": len(candidates),
         "coverage": "Syntax and structural evidence only; inferred links need human confirmation.",
+        "unparsed_files": graph.get("unparsed_files", {}),
+        "unsupported_files": graph.get("unsupported_files", {}),
     }
 
 

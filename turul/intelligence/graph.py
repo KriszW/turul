@@ -29,10 +29,18 @@ class Snapshot:
         self.producers: dict[str, set[str]] = defaultdict(set)
         self.consumers: dict[str, set[str]] = defaultdict(set)
         self.topics: dict[str, Node] = {}
+        self.unparsed: list[str] = []
+        self.unsupported = 0
         for path in sorted(files):
             analyzer = analyzers.get(PurePosixPath(path).suffix.lower())
-            if analyzer:
-                self._index(path, analyzer.language, analyzer.parse(path, files[path]))
+            if not analyzer:
+                self.unsupported += 1
+                continue
+            parsed = analyzer.parse(path, files[path])
+            if parsed is None:
+                self.unparsed.append(path)
+                continue
+            self._index(path, analyzer.language, parsed)
         self._resolve()
 
     def _node(self, path: str, language: str, item: Declaration, symbol_id: str) -> Node:

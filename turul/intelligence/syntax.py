@@ -241,8 +241,10 @@ class SyntaxAnalyzer:
         self.language = language
         self.grammar = grammar
 
-    def parse(self, path: str, text: str) -> Declaration:
+    def parse(self, path: str, text: str) -> Declaration | None:
         root = Parser(self.grammar).parse(text.encode()).root_node
+        if root.has_error:
+            return None
         file = Declaration(PurePosixPath(path).name, "file", 1)
         stack: list[tuple[Node, Declaration, dict[str, str]]] = [(root, file, {})]
         while stack:
@@ -269,12 +271,12 @@ class SyntaxAnalyzer:
 class JsonSchemaAnalyzer:
     language = "json-schema"
 
-    def parse(self, path: str, text: str) -> Declaration:
+    def parse(self, path: str, text: str) -> Declaration | None:
         file = Declaration(PurePosixPath(path).name, "file", 1)
         try:
             data = json.loads(text)
         except (ValueError, RecursionError):
-            return file
+            return None
         if not isinstance(data, dict):
             return file
         name = data.get("title") or PurePosixPath(path).stem.removesuffix(".schema")

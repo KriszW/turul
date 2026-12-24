@@ -1,7 +1,10 @@
 """Compare two scoped snapshots, keeping citations on both sides of a change."""
 
+from collections.abc import Mapping
+
 from .graph import Snapshot
-from .models import Analysis, Candidate, Change, Node
+from .models import Analysis, Analyzer, Candidate, Change, Node
+from .syntax import ANALYZERS
 
 
 def difference(old: Node | None, new: Node | None):
@@ -16,13 +19,21 @@ def difference(old: Node | None, new: Node | None):
     return None
 
 
-def analyze(before: dict[str, str], after: dict[str, str]) -> dict:
-    base, head = Snapshot("base", before), Snapshot("head", after)
+def analyze(
+    before: dict[str, str],
+    after: dict[str, str],
+    *,
+    analyzers: Mapping[str, Analyzer] = ANALYZERS,
+) -> dict:
+    base, head = Snapshot("base", before, analyzers), Snapshot("head", after, analyzers)
+    unknown = set(base.unparsed + head.unparsed)
     report = Analysis(
         nodes=[*base.nodes.values(), *head.nodes.values()],
         edges=base.edges + head.edges,
         changes=[],
         candidates=[],
+        unparsed_files={"base": base.unparsed, "head": head.unparsed},
+        unsupported_files={"base": base.unsupported, "head": head.unsupported},
     )
     for symbol in sorted(base.symbols.keys() | head.symbols.keys()):
         old, new = base.symbols.get(symbol), head.symbols.get(symbol)
@@ -30,6 +41,8 @@ def analyze(before: dict[str, str], after: dict[str, str]) -> dict:
         if not kind:
             continue
         node = new or old
+        if node.path in unknown:
+            continue
         impact = (base.impact(old) if old else []) + (head.impact(new) if new else [])
         change = Change(
             path=node.path,
@@ -72,7 +85,7 @@ def analyze(before: dict[str, str], after: dict[str, str]) -> dict:
                 )
             )
     for topic, senders in base.producers.items():
-        if head.producers.get(topic):
+        if head.producers.get(topic) or any(base.nodes[s].path in unknown for s in senders):
             continue
         for sender in sorted(senders):
             source = base.nodes[sender]

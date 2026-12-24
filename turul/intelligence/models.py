@@ -49,8 +49,8 @@ class Declaration:
 class Analyzer(Protocol):
     language: str
 
-    def parse(self, path: str, text: str) -> Declaration:
-        """Return a file declaration containing local symbols and unresolved references."""
+    def parse(self, path: str, text: str) -> Declaration | None:
+        """Return a file declaration, or None when syntax cannot be reliably indexed."""
         ...
 
 
@@ -104,3 +104,5 @@ class Analysis(BaseModel):
     edges: list[Edge]
     changes: list[Change]
     candidates: list[Candidate]
+    unparsed_files: dict[Revision, list[str]]
+    unsupported_files: dict[Revision, int]

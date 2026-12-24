@@ -76,6 +76,11 @@ def upstream(tmp_path):
             if path.path.endswith("/commits"):
                 return self.reply([{"sha": parse_qs(path.query)["sha"][0]}])
             if path.path.endswith("/contents/order.cs"):
+                if (
+                    state["mode"] == "malformed_source"
+                    and parse_qs(path.query)["ref"][0] == "b" * 40
+                ):
+                    return self.reply(b"public record Order(")
                 typ = "int" if parse_qs(path.query)["ref"][0] == "a" * 40 else "string"
                 return self.reply(f"public record Order({typ} Id); // {CANARY}".encode())
             if path.path.endswith("/contents/client.ts"):
@@ -279,6 +284,10 @@ def test_delegated_two_repo_review_and_recovery(tmp_path, upstream):
         with process(env, "turul.worker"):
             assert wait(queued)["status"] == "failed"
             assert not state["calls"]
+            state["mode"] = "malformed_source"
+            incomplete = wait(submit())["result"]
+            assert incomplete["unparsed_files"]["head"] == ["orders/order.cs"]
+            assert not incomplete["findings"] and not state["calls"]
             state["mode"] = "bad"
             failed = wait(submit())
             assert failed["status"] == "failed" and CANARY not in str(failed)
