@@ -48,6 +48,9 @@ workers and credentials private. Isolate analysis of untrusted repositories
 from the inference runtime. A production deployment should constrain egress
 independently of application checks. Scale worker pools by capability before
 splitting business logic into services.
+The optional [TLS gateway](OPERATIONS.md#bundled-tls-gateway) replaces the
+loopback HTTP binding, limits traffic and shares a private network with the
+API only. Upstream network policy and public ingress remain operator-owned.
 
 ## Identity is part of the data model
 
@@ -251,6 +254,9 @@ can add relational edge indexes, artifact storage and a broker as needed.
 The [persistent lab](lab/README.md) is an independent Compose project with
 generated credentials, internal-only provider and inference fixtures and a
 loopback proxy. Its simulated grants are never loaded by the normal deployment.
+The separate deployment drill exercises the production overlays with signed
+test identities and restores a quiesced database pair into a second isolated
+installation. It checks the original job and owner without replaying inference.
 
 Each checkpoint extends a repeatable simulated installation. Exercise real
 Turul processes, isolated PostgreSQL and MongoDB, temporary source repositories

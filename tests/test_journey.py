@@ -58,11 +58,20 @@ def check_runtime_restrictions():
 
 @pytest.fixture
 def upstream(tmp_path):
+    with simulated_services(tmp_path) as services:
+        yield services
+
+
+@contextmanager
+def simulated_services(tmp_path, host="127.0.0.1", bind="127.0.0.1", port=0):
     private = generate_private_key(65537, 2048)
     jwk = jwt.algorithms.RSAAlgorithm.to_jwk(private.public_key(), as_dict=True)
     state = {"mode": "ok", "calls": []}
 
     class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
         def reply(self, payload, status=200):
             body = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
             self.send_response(status)
@@ -154,13 +163,13 @@ def upstream(tmp_path):
     ca = trustme.CA()
     ca.cert_pem.write_to_path(tmp_path / "ca.pem")
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    ca.issue_cert("127.0.0.1").configure_cert(ctx)
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as service:
+    ca.issue_cert(host).configure_cert(ctx)
+    with ThreadingHTTPServer((bind, port), Handler) as service:
         service.socket = ctx.wrap_socket(service.socket, server_side=True)
         thread = Thread(target=service.serve_forever, daemon=True)
         thread.start()
         try:
-            yield f"https://127.0.0.1:{service.server_port}", private, state
+            yield f"https://{host}:{service.server_port}", private, state
         finally:
             service.shutdown()
             thread.join()

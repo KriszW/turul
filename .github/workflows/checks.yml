@@ -54,6 +54,7 @@ jobs:
         with:
           python-version: '3.13'
       - run: python e2e/run.py
+      - run: python e2e/release.py
       - run: python lab/run.py check
       - if: always()
         run: python lab/run.py down

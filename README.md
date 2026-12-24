@@ -159,6 +159,7 @@ python -m pip install -e '.[dev]' -r turul\providers\requirements.txt -r turul\i
 python -m pytest -q
 python -m turul.replay --check examples\regressions.jsonl
 python e2e\run.py
+python e2e\release.py
 ```
 
 For the **full** pytest suite, set `TURUL_TEST_POSTGRES` and

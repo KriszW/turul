@@ -28,7 +28,8 @@ identity domains, databases, networks, keys and volumes separate.
    an independent runtime isolation and egress review is complete. Without
    this explicit private override the production configuration rejects
    Copilot models. The supplied overlay does not provision a sandbox.
-4. Terminate TLS on a trusted proxy in front of `127.0.0.1:8000`. Require
+4. Terminate TLS on a trusted proxy in front of `127.0.0.1:8000` or use
+   the bundled loopback TLS gateway described below instead. Require
    valid hostnames and certificates. Disable caching and access/body logs
    for requests containing tokens, queries, diffs and live data. Bound
    request bodies, request rate and concurrent connections; permit long
@@ -80,6 +81,28 @@ configuration revisions on the API and workers. When replacing a bind-mounted
 credential file or CA bundle, recreate both services to pick up the new files.
 Never rotate by editing a live credential file in place.
 
+### Bundled TLS gateway
+
+To remove the cleartext host binding, append `-f compose.ingress.yaml`
+after the production overlay before running either Compose command. Set
+`TURUL_TLS_DIR` to an absolute directory containing only the PEM certificate
+chain `tls.crt` and matching private key `tls.key` readable by UID 101.
+Keep the key out of the checkout. Recreate the gateway on rotation.
+The only published socket is now `127.0.0.1:8443` (`TURUL_TLS_PORT` changes
+the port). Check `/ready` over HTTPS using the certificate's DNS name
+resolved to loopback, with a trusted CA; do not disable verification.
+Use a trusted local load balancer for external access and check certificate
+renewal and readiness through the full route. The gateway has no database
+network or grants mount; HTTP on the private gateway-to-API network assumes
+a trusted host. Re-encrypt between hosts.
+
+The gateway refuses bodies over 16 KiB and limits each peer to 16 concurrent
+requests and 10 requests/sec with an immediate burst of 30. It ignores
+forwarded addresses. A shared load balancer counts as one peer; tune these
+limits for measured traffic and enforce per-client limits at your edge.
+Access logging, caching and response buffering are off. Do not enable verbose
+proxy logs or forward authorization headers to monitoring systems.
+
 ## Acceptance and monitoring
 
 - `/health` checks the API process. `/ready` returns 503 if configuration,
@@ -97,6 +120,14 @@ Never rotate by editing a live credential file in place.
   repeated access checks are described in the [provider guide](turul/providers/README.md).
 
 ## Upgrade and recovery
+
+Rehearse the [isolated deployment and recovery drill](e2e/README.md#deployment-and-recovery-drill)
+with `python e2e\release.py`. This checks the same overlays with test
+certificates and synthetic data, not your backup schedule or recovery time.
+The drill restores the `reviews` and `usage` tables and `artifacts` collection
+into preinitialized empty databases. Do not restore stale `worker_presence`
+rows, database users or credentials. Retain the original issuer, audience,
+subjects and approved configuration to verify restored ownership.
 
 Drain submissions before stopping workers. A lost worker claim expires after
 30 minutes and a subsequent claim marks it failed. Never automatically resubmit

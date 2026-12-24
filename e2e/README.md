@@ -40,3 +40,16 @@ Each run has its own Compose project and ignored fixture directory. Cleanup runs
 on success and failure; Docker build caches are reusable. After an ungraceful
 host shutdown, identify the printed project name and remove only that project's
 containers, networks, volumes, images and matching `e2e/.run-<project>` directory.
+
+## Deployment and recovery drill
+
+Run `python e2e/release.py` from the checkout root with the same prerequisites.
+This starts two isolated projects using the production, storage and TLS overlays.
+The drill overlay supplies only synthetic systems and certificates, closes all
+networks to outbound traffic and removes published ports. The client verifies
+the gateway certificate, rejected requests, request size and rate limits, then
+checks a signed multi-repository AI review, graph, diff, usage and second-user
+denial. The runner quiesces writes, exports only reviews, usage and artifacts,
+restores them to fresh volumes with new database credentials, and reopens the
+same review without resubmission. Dumps stay in memory and are small by design.
+Never run this test harness with live data. It is not a backup utility.

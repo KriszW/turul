@@ -1,0 +1,46 @@
+x-mock: &mock
+  restart: "no"
+  environment:
+    TURUL_CA_FILE: /trust/ca.pem
+    TURUL_ANTHROPIC_URL: https://simulator:9443
+  volumes:
+    - trust:/trust:ro
+  depends_on:
+    simulator:
+      condition: service_healthy
+
+services:
+  api:
+    <<: *mock
+  worker:
+    <<: *mock
+  gateway:
+    ports: !reset []
+    restart: "no"
+    volumes:
+      - certificates:/tls:ro
+  simulator:
+    build:
+      context: .
+      dockerfile: e2e/Dockerfile.drill
+      additional_contexts:
+        backend: service:api
+    networks: [outbound, front]
+    volumes:
+      - ./e2e/drill.py:/drill.py:ro
+      - ./tests/test_journey.py:/test_journey.py:ro
+      - trust:/trust
+      - certificates:/tls
+    healthcheck:
+      test: ["CMD", "python", "-c", "import pathlib; assert pathlib.Path('/tmp/ready').exists()"]
+      interval: 2s
+      retries: 15
+
+networks:
+  outbound:
+    internal: true
+  front:
+    internal: true
+volumes:
+  trust:
+  certificates:
