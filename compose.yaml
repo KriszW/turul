@@ -1,0 +1,63 @@
+x-backend: &backend
+  build: .
+  environment:
+    TURUL_POSTGRES: postgresql://turul:${PG_PASSWORD:?generate a random hex password}@pg/turul
+    TURUL_MONGO: mongodb://turul:${MONGO_PASSWORD:?generate a random hex password}@docs/turul?authSource=admin
+    TURUL_CONTEXT: /context
+    TURUL_GRANTS: /private/grants.json
+  volumes:
+    - ${TURUL_CONFIG_DIR:-./examples/context}:/context:ro
+    - ${TURUL_GRANTS_FILE:-./.turul-state/grants.json}:/private/grants.json:ro
+    - ${TURUL_GIT_DIR:-./.git}:/repos/app/.git:ro
+  depends_on:
+    pg:
+      condition: service_healthy
+    docs:
+      condition: service_healthy
+  security_opt:
+    - no-new-privileges:true
+  cap_drop: [ALL]
+  networks: [data, outbound]
+
+services:
+  api:
+    <<: *backend
+    ports: ["127.0.0.1:${TURUL_PORT:-8000}:8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  worker:
+    <<: *backend
+    command: ["python", "-m", "turul.worker"]
+  pg:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: turul
+      POSTGRES_PASSWORD: ${PG_PASSWORD}
+    volumes: ["reviews:/var/lib/postgresql"]
+    networks: [data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "turul"]
+      interval: 4s
+      retries: 15
+  docs:
+    image: mongo:8.0
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: turul
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD}
+    volumes: ["graphs:/data/db"]
+    networks: [data]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 5s
+      retries: 15
+
+networks:
+  data:
+    internal: true
+  outbound:
+volumes:
+  reviews:
+  graphs:
