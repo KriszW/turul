@@ -1,6 +1,7 @@
 """HTTP contract for native clients. No raw provider payloads in responses."""
 
 import subprocess
+import time
 from contextlib import asynccontextmanager
 from typing import Annotated
 
@@ -11,6 +12,7 @@ from pydantic import Field
 
 from turul.config import Denied, Name, Strict, settings
 from turul.context import REF, resolve
+from turul.privacy import Aliases
 from turul.store import Store
 from turul.usage import summarize
 
@@ -84,7 +86,7 @@ def create_app(storage=None, load=settings):
         return summarize(rows) if summary else rows
 
     async def authorized(id: str, user: Identity):
-        sub, _, config, access = user
+        sub, exp, config, access = user
         job = storage.get(sub, id)
         if not job or config.revision != job["config"]:
             raise HTTPException(404)
@@ -94,7 +96,8 @@ def create_app(storage=None, load=settings):
                 _, _, _, facts = await resolve(config, grant, job)
                 latest, active = load()
                 if (
-                    latest.revision != config.revision
+                    (exp is not None and time.time() >= exp)
+                    or latest.revision != config.revision
                     or active.authorize(sub, latest, job["profile"]) != grant
                 ):
                     raise Denied
@@ -106,6 +109,13 @@ def create_app(storage=None, load=settings):
     @app.get("/v1/reviews/{id}")
     def review(job: Annotated[dict, Depends(authorized)]):
         return {k: job[k] for k in ("id", "status", "result", "error")}
+
+    @app.get("/v1/evidence/{id}")
+    def evidence(job: Annotated[dict, Depends(authorized)]):
+        if job["status"] != "completed":
+            raise HTTPException(409)
+        result = job["result"]
+        return Aliases().project(result["changes"], result["findings"])
 
     @app.get("/v1/graph/{id}")
     def graph(job: Annotated[dict, Depends(authorized)]):

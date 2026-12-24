@@ -259,7 +259,11 @@ def test_delegated_two_repo_review_and_recovery(tmp_path, upstream):
             assert sum(u["input_tokens"] for u in usage) == 144
             assert all(u["estimated_usd"] == pytest.approx(0.000096) for u in usage)
             assert http.get("graph/" + job).json()["edges"]
+            evidence = http.get("evidence/" + job).raise_for_status().json()
+            assert evidence["candidates"][0]["rule"] == "changed_field_type"
+            assert CANARY not in str(evidence) and "client.ts" not in str(evidence)
             state["mode"] = "revoked"
+            assert http.get("evidence/" + job).status_code == 403
             assert http.get("graph/" + job).status_code == 403
             assert http.get("reviews/" + job).status_code == 403
             assert len(state["calls"]) == 5
