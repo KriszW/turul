@@ -1,0 +1,24 @@
+# Turul decision log
+
+Append material decisions here with the date, reason and consequence. Accepted
+means a design commitment, not proof of implementation. Supersede old entries
+by ID rather than rewriting history. Keep the [architecture](ARCHITECTURE.md)
+in sync. Do not record credentials, user data or private provider locations.
+
+## 2026-12-24
+
+| ID | Status | Decision | Why / consequence |
+| --- | --- | --- | --- |
+| D01 | Accepted | Self-hosted client/server, not a standalone-first product | Share indexes and policy. Clients need the server; no duplicate local review engine. |
+| D02 | Accepted | Rust CLI and TUI in one binary, separate Rust desktop, shared SDK | Bare `turul` opens the TUI interactively. No `tui` subcommand. Explicit commands remain scriptable. |
+| D03 | Accepted | Python server and workers, Pydantic contracts, pytest, one monorepo | Replaces the early .NET host proposal. Native language tooling remains possible behind adapters. |
+| D04 | Accepted | PostgreSQL for transactions, MongoDB for variable artifacts | Give each record one authority. Publish a snapshot only after its artifacts are written. |
+| D05 | Accepted | Versioned, language-neutral engineering graph plus evidence | Avoid forcing every language into C# semantics. Use graph traversal for dependencies, search for discovery, live queries for runtime state. |
+| D06 | Accepted | Engineering Context Providers composed from versioned, Git-shareable files | Different roles can select different sources. Keep definitions separate from credentials, authorization and executable plugins. |
+| D07 | Accepted | Never exceed the requesting user's effective privileges | Require explicit grants and user-scoped upstream access. Avoid privileged fallback, including caches, jobs and derived evidence. |
+| D08 | Accepted | Treat logs and telemetry as sensitive and deny model inputs by default | Detection alone misses PII. Use approved projections and session aliases, even for local models. Accept reduced context rather than disclosing raw input. |
+| D09 | Accepted | Anthropic and Copilot through Python SDKs first | Supersedes CLI subprocess adapters. A runtime that cannot be isolated must remain disabled. |
+| D10 | Accepted | Passive cost ledger only | Supersedes cost budgets and model routing by price. Record reported units separately from estimates; never trade review quality for spend. |
+| D11 | Accepted | Deterministic evidence before model judgment | Candidates need citations. Verify separately, deduplicate and allow zero findings. Agreement is not correctness. |
+| D12 | Initial implementation | Postgres-backed worker claims rather than adding RabbitMQ immediately | Fewer services for self-hosting, atomic job claims. Revisit if measured contention or specialized worker pools require a broker. |
+| D13 | Initial implementation | Expiring, owner-scoped graph snapshots instead of an unrestricted organization-wide index | Simpler access isolation at the cost of re-analysis. Cross-user reuse requires source-by-source reauthorization. |
