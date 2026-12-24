@@ -92,6 +92,10 @@ def upstream(tmp_path):
                 decision = CANARY
             if state["mode"] == "reject" and b"Challenge" in data:
                 decision = '{"accepted":[]}'
+            if state["mode"] == "lose_after_review" or (
+                state["mode"] == "lose_after_verify" and b"Challenge" in data
+            ):
+                state["mode"] = "revoked"
             self.reply(
                 {
                     "id": uuid4().hex,
@@ -267,3 +271,17 @@ def test_delegated_two_repo_review_and_recovery(tmp_path, upstream):
             assert http.get("graph/" + job).status_code == 403
             assert http.get("reviews/" + job).status_code == 403
             assert len(state["calls"]) == 5
+
+            for mode, allowed_calls in [("lose_after_review", 1), ("lose_after_verify", 2)]:
+                state["mode"] = mode
+                previous = len(state["calls"])
+                denied = submit()
+                record = wait(denied)
+                assert state["mode"] == "revoked"
+                assert record["status"] == "failed" and record["result"] is None
+                assert len(state["calls"]) == previous + allowed_calls
+                assert http.get("graph/" + denied).status_code == 409
+                assert http.get("evidence/" + denied).status_code == 409
+                assert len(http.get("usage", params={"review": denied}).json()) == allowed_calls
+            state["mode"] = "ok"
+            assert wait(submit())["result"]["findings"][0]["rule"] == "changed_field_type"

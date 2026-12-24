@@ -117,8 +117,10 @@ contain sensitive data.
 
 The authenticated human review endpoint presents fresh provider facts as
 `live_context`, separate from the review-time observations. Retrieval repeats
-the scoped reads at pinned source versions. This favors current permission
-checks over latency. Neither the model nor MCP receives these human-only fields.
+the scoped reads at pinned source versions. The worker also repeats the reads
+before each inference pass and publication and checks that pinned file sets
+and contents remain unchanged. This favors current permission checks over
+latency. Neither the model nor MCP receives these human-only fields.
 
 ## Context and engineering intelligence
 

@@ -31,12 +31,18 @@ async def run_one(store, load=settings):
             graph = await asyncio.to_thread(analyze, before, after)
             aliases = Aliases()
 
+            async def recheck():
+                if authorize()[1] != grant:
+                    raise Denied
+                pinned = {**job, "result": {"revisions": revisions}}
+                old, new, _, _ = await resolve(config, grant, pinned)
+                if old != before or new != after or authorize()[1] != grant:
+                    raise Denied
+
             async def invoke(name, candidates, phase):
                 from turul.inference import assess
 
-                _, current = authorize()
-                if grant != current:
-                    raise Denied
+                await recheck()
                 model = config.models[name]
                 return await assess(
                     model.provider,
@@ -50,9 +56,7 @@ async def run_one(store, load=settings):
                 )
 
             result = await review(graph, config.profiles[job["profile"]], invoke)
-            _, current = authorize()
-            if grant != current:
-                raise Denied
+            await recheck()
             result.update(
                 revisions=revisions,
                 context_counts={k: len(v) for k, v in facts.items()},
