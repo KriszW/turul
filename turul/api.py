@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import Field
@@ -60,6 +61,10 @@ def create_app(storage=None, load=settings):
     async def forbidden(request, exc):
         return JSONResponse({"detail": "Access denied"}, status_code=403)
 
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(request, exc):
+        return JSONResponse({"detail": "Invalid request"}, status_code=422)
+
     def identify(credentials: Annotated[HTTPAuthorizationCredentials, Depends(HTTPBearer())]):
         config, access = load()
         sub, exp = access.identify(credentials.credentials)
@@ -70,6 +75,17 @@ def create_app(storage=None, load=settings):
     @app.get("/health")
     def health():
         return {"status": "ok"}
+
+    @app.get("/ready")
+    def ready():
+        try:
+            config, _ = load()
+            available = storage.ready(config.revision)
+        except Exception:  # noqa: BLE001 - never disclose dependency errors on a public probe
+            available = False
+        if not available:
+            raise HTTPException(503, "Not ready")
+        return {"status": "ready"}
 
     @app.get("/v1/me")
     def me(user: Identity):

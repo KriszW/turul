@@ -1,4 +1,5 @@
 x-simulation: &simulation
+  restart: "no"
   environment:
     TURUL_CA_FILE: /trust/ca.pem
     TURUL_ANTHROPIC_URL: https://fixtures:8443
@@ -11,6 +12,10 @@ x-simulation: &simulation
   networks: !override [data]
 
 services:
+  pg:
+    restart: "no"
+  docs:
+    restart: "no"
   api:
     <<: *simulation
     ports: !reset []

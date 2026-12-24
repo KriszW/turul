@@ -30,3 +30,9 @@ in sync. Do not record credentials, user data or private provider locations.
 | D19 | Accepted | Treat syntax recovery as incomplete coverage, not removal | Skip claims on files an analyzer cannot parse and disclose gaps to the human. This sacrifices partial syntax matches rather than sending unsupported regressions for model review. |
 | D20 | Accepted | Reconstruct human diffs on demand from authorized pinned text | Do not retain a second raw source store or extend MCP. Bound inline comparisons to 256,000 characters and 2,000 newline characters across both versions; larger files require direct inspection. |
 | D21 | Accepted | Keep the persistent lab separate from ordinary installations and ephemeral tests | Local-only ingress, synthetic identities and an internal TLS simulator allow repeatable manual exploration. Fake decisions and prices are not evidence of live model quality or cost. |
+
+## 2026-12-25
+
+| ID | Status | Decision | Why / consequence |
+| --- | --- | --- | --- |
+| D22 | Accepted | Separate process liveness from service readiness | A live API without a compatible worker cannot complete reviews. Probe databases and a short-lived revision-specific heartbeat; do not contact paid or user-scoped endpoints for health checks. |

@@ -283,9 +283,12 @@ def test_delegated_two_repo_review_and_recovery(tmp_path, upstream):
             pytest.fail("Worker did not finish")
 
         queued = submit()
+        ready = http.base_url.join("/ready")
+        assert http.get(ready).status_code == 503
         state["mode"] = "revoked"
         with process(env, "turul.worker"):
             assert wait(queued)["status"] == "failed"
+            assert http.get(ready).status_code == 200
             assert not state["calls"]
             state["mode"] = "malformed_source"
             incomplete = wait(submit())["result"]

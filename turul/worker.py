@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import time
+from uuid import uuid4
 
 from turul.config import Denied, settings
 from turul.context import observations, resolve, source_digest
@@ -71,13 +72,24 @@ async def run_one(store, load=settings):
     return True
 
 
+async def presence(store):
+    worker = uuid4().hex
+    while True:
+        config, _ = settings()
+        await asyncio.to_thread(store.heartbeat, worker, config.revision)
+        await asyncio.sleep(10)
+
+
 async def main():
+    settings()
     store = Store.connect()
     store.initialize()
     try:
-        while True:
-            if not await run_one(store):
-                await asyncio.sleep(1)
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(presence(store))
+            while True:
+                if not await run_one(store):
+                    await asyncio.sleep(1)
     finally:
         store.mongo.close()
 

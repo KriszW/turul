@@ -229,6 +229,9 @@ source digest against current pinned reads, and deny reuse of legacy results
 without a manifest. Graph, search and impact return HTTP 410 for expired or
 incomplete artifacts rather than presenting missing data as an empty result.
 Bound the lifetime of claims, and do not silently repeat potentially paid work.
+`/health` is liveness. `/ready` checks both databases and a worker heartbeat
+for the loaded context revision, not external provider availability. Workers
+report every ten seconds; after forty seconds without a match readiness fails.
 Do not persist provider credentials alongside job inputs. Mature deployments
 can add relational edge indexes, artifact storage and a broker as needed.
 

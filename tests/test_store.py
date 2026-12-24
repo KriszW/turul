@@ -100,11 +100,25 @@ def test_authenticated_api(store):
         }
     )
     with TestClient(create_app(store, lambda: (config, accounts))) as api:
+        assert api.get("/health").status_code == 200
+        assert api.get("/ready").status_code == 503
+        worker = uuid4().hex
+        store.heartbeat(worker, "previous")
+        assert api.get("/ready").status_code == 503
+        store.heartbeat(worker, config.revision)
+        assert api.get("/ready").status_code == 200
+        with store.sql() as db:
+            db.execute(
+                "UPDATE worker_presence SET seen=now()-interval '1 minute' WHERE worker=%s",
+                (worker,),
+            )
+        assert api.get("/ready").status_code == 503
         assert api.get("/v1/me").status_code == 401
         api.headers["Authorization"] = f"Bearer {keys[0]}"
         assert api.get("/v1/me").json()["sub"] == "user-0"
         assert api.post("/v1/reviews", json={"profile": "other"}).status_code == 403
-        assert api.post("/v1/reviews", json={"base": "--bad"}).status_code == 422
+        rejected = api.post("/v1/reviews", json={"base": "--bad", "token": "canary"})
+        assert rejected.status_code == 422 and "canary" not in rejected.text
         pending = api.post("/v1/reviews", json={}).json()
         path = "/v1/reviews/" + pending["id"]
         assert api.get(path).json()["status"] == "queued"

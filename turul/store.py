@@ -45,9 +45,30 @@ class Store:
                 event text NOT NULL, data jsonb NOT NULL, created timestamptz NOT NULL DEFAULT now(),
                 PRIMARY KEY(review, event)
               );
+              CREATE TABLE IF NOT EXISTS worker_presence (
+                worker text PRIMARY KEY, config text NOT NULL, seen timestamptz NOT NULL
+              );
             """)
         self.docs.create_index("expires", expireAfterSeconds=0)
         self.docs.create_index([("owner", 1), ("snapshot", 1), ("kind", 1)])
+
+    def heartbeat(self, worker, config):
+        with self.sql() as db:
+            db.execute("DELETE FROM worker_presence WHERE seen < now() - interval '1 day'")
+            db.execute(
+                """INSERT INTO worker_presence VALUES (%s,%s,now())
+                   ON CONFLICT(worker) DO UPDATE SET config=excluded.config,seen=excluded.seen""",
+                (worker, config),
+            )
+
+    def ready(self, config):
+        with self.sql() as db:
+            available = db.execute(
+                """SELECT 1 FROM worker_presence
+                   WHERE config=%s AND seen > now() - interval '40 seconds' LIMIT 1""",
+                (config,),
+            ).fetchone()
+        return bool(available and self.mongo.admin.command("ping").get("ok"))
 
     def submit(self, sub, profile, base, head, revision, expires):
         with self.sql() as db:

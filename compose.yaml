@@ -1,5 +1,10 @@
 x-backend: &backend
   build: .
+  init: true
+  restart: unless-stopped
+  read_only: true
+  tmpfs:
+    - /tmp:rw,nosuid,nodev,size=128m
   environment:
     TURUL_POSTGRES: postgresql://turul:${PG_PASSWORD:?generate a random hex password}@pg/turul
     TURUL_MONGO: mongodb://turul:${MONGO_PASSWORD:?generate a random hex password}@docs/turul?authSource=admin
@@ -25,14 +30,16 @@ services:
     <<: *backend
     ports: ["127.0.0.1:${TURUL_PORT:-8000}:8000"]
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/ready')"]
       interval: 5s
       timeout: 3s
       retries: 10
   worker:
     <<: *backend
     command: ["python", "-m", "turul.worker"]
+    stop_grace_period: 30s
   pg:
+    restart: unless-stopped
     image: postgres:18-alpine
     environment:
       POSTGRES_USER: turul
@@ -44,6 +51,7 @@ services:
       interval: 4s
       retries: 15
   docs:
+    restart: unless-stopped
     image: mongo:8.0
     environment:
       MONGO_INITDB_ROOT_USERNAME: turul
