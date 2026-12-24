@@ -27,6 +27,11 @@ def analyze(
 ) -> dict:
     base, head = Snapshot("base", before, analyzers), Snapshot("head", after, analyzers)
     unknown = set(base.unparsed + head.unparsed)
+    direct = {
+        (edge.source, edge.target)
+        for edge in base.edges
+        if edge.kind in {"calls", "references", "maps"}
+    }
     report = Analysis(
         nodes=[*base.nodes.values(), *head.nodes.values()],
         edges=base.edges + head.edges,
@@ -60,6 +65,9 @@ def analyze(
         if not old or kind not in {"removed", "type", "signature", "mapping"}:
             continue
         for dep in base.dependents.get(old.id, set()):
+            # A subscriber depends on the route, not the publisher's local symbol.
+            if (dep, old.id) not in direct:
+                continue
             caller = base.nodes[dep]
             current = head.symbols.get(caller.symbol_id)
             if not current or current.body != caller.body or current.signature != caller.signature:

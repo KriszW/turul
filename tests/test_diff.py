@@ -39,6 +39,21 @@ def test_topic_survives_last_publisher_removal():
     assert finding["rule"] == "missing_producer"
     assert not cited(analyze(before, {**after, "new/send.ts": publisher}))
     assert not cited(analyze(before, {}))
+    subscriber = {"buyer/read.js": before["buyer/read.js"]}
+    assert not cited(analyze(before, {**subscriber, "new/send.ts": publisher}))
+    assert [f["rule"] for f in cited(analyze(before, subscriber))] == ["missing_producer"]
+
+
+def test_publisher_removal_still_affects_local_callers():
+    caller = "function run() { send(); }"
+    before = {
+        "seller/send.ts": 'function send() { bus.publish("orders", order); }\n' + caller,
+        "buyer/read.js": 'bus.subscribe("orders", receive);',
+    }
+    graph = analyze(before, {**before, "seller/send.ts": caller})
+    findings = cited(graph)
+    assert sorted(f["rule"] for f in findings) == ["missing_producer", "removed_symbol"]
+    assert "run at seller/" in next(f["detail"] for f in findings if f["rule"] == "removed_symbol")
 
 
 @pytest.mark.parametrize(
