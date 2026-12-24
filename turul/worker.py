@@ -6,6 +6,7 @@ import time
 
 from turul.config import Denied, settings
 from turul.context import resolve
+from turul.privacy import Aliases
 from turul.review import observer, review
 from turul.store import Store
 
@@ -28,6 +29,7 @@ async def run_one(store, load=settings):
             config, grant = authorize()
             before, after, revisions, counts = await resolve(config, grant, job)
             graph = await asyncio.to_thread(analyze, before, after)
+            aliases = Aliases()
 
             async def invoke(name, candidates, phase):
                 from turul.inference import assess
@@ -44,6 +46,7 @@ async def run_one(store, load=settings):
                     candidates,
                     phase,
                     observer(store, job, phase),
+                    aliases,
                 )
 
             result = await review(graph, config.profiles[job["profile"]], invoke)
