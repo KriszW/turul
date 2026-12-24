@@ -29,3 +29,13 @@ def test_cross_language_breakage():
     (candidate,) = cited(graph)
     assert candidate["rule"] == "changed_field_type"
     assert "buyer/use.ts" in candidate["detail"]
+
+
+def test_topic_survives_last_publisher_removal():
+    publisher = 'function send() { bus.publish("orders", order); }'
+    before = {"seller/send.ts": publisher, "buyer/read.js": 'bus.subscribe("orders", receive);'}
+    after = {**before, "seller/send.ts": "function send() {}"}
+    (finding,) = cited(analyze(before, after))
+    assert finding["rule"] == "missing_producer"
+    assert not cited(analyze(before, {**after, "new/send.ts": publisher}))
+    assert not cited(analyze(before, {}))

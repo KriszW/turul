@@ -40,6 +40,10 @@ def analyze(before: dict[str, str], after: dict[str, str]) -> dict:
             impact=impact,
         )
         report.changes.append(change)
+        if old and old.kind == "topic":
+            # A topic can survive the deletion of the last publisher because
+            # a subscription still declares it. Compare endpoints separately.
+            continue
         if not old or kind not in {"removed", "type", "signature", "mapping"}:
             continue
         for dep in base.dependents.get(old.id, set()):
@@ -49,9 +53,7 @@ def analyze(before: dict[str, str], after: dict[str, str]) -> dict:
                 continue
             if caller.kind in {"schema", "interface", "class"}:
                 continue
-            if old.kind == "topic":
-                rule = "missing_producer"
-            elif old.kind == "property":
+            if old.kind == "property":
                 rule = "removed_field" if not new else "changed_field_type"
             elif old.kind == "mapping":
                 rule = "removed_mapping" if not new else "changed_mapping"
@@ -69,6 +71,41 @@ def analyze(before: dict[str, str], after: dict[str, str]) -> dict:
                     evidence=[old.id, caller.id, current.id] + ([new.id] if new else []),
                 )
             )
+    for topic, senders in base.producers.items():
+        if head.producers.get(topic):
+            continue
+        for sender in sorted(senders):
+            source = base.nodes[sender]
+            for receiver in sorted(head.consumers.get(topic, ())):
+                consumer = head.nodes[receiver]
+                previous = base.symbols.get(consumer.symbol_id)
+                if not previous or previous.id not in base.consumers.get(topic, ()):
+                    continue
+                current = head.symbols.get(source.symbol_id)
+                location = current or source
+                if not any(c.before == source.id for c in report.changes):
+                    report.changes.append(
+                        Change(
+                            path=location.path,
+                            line=location.line,
+                            kind="body" if current else "removed",
+                            before=source.id,
+                            after=current.id if current else None,
+                            impact=[consumer.id],
+                        )
+                    )
+                report.candidates.append(
+                    Candidate(
+                        path=location.path,
+                        line=location.line,
+                        rule="missing_producer",
+                        severity="medium",
+                        title=f"No remaining indexed publisher for {topic}",
+                        detail=f"{consumer.path}:{consumer.line} still subscribes. "
+                        "Check routing and producers outside the indexed repositories.",
+                        evidence=[source.id, previous.id, consumer.id, base.topics[topic].id],
+                    )
+                )
     report.candidates.sort(key=lambda c: (c.path, c.line, c.rule, c.evidence))
     return report.model_dump(mode="json")
 
