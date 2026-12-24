@@ -1,0 +1,4 @@
+FROM rust:1.93.1-bookworm
+RUN rustup component add rustfmt clippy
+WORKDIR /src
+CMD cargo fmt --check && cargo test -q --locked --workspace --all-features && cargo clippy -q --locked --workspace --all-features --all-targets -- -D warnings

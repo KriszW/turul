@@ -56,8 +56,10 @@ responses, log context or include upstream text in `ProviderError`.
 ```python
 from turul.providers import Facts, Options, Reader, register
 
+
 class Inventory(Options):
     project: str
+
 
 @register("inventory", Inventory)
 async def inventory(reader: Reader, options: Inventory, revision: str | None):
