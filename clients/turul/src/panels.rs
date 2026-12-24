@@ -364,7 +364,7 @@ impl Explorer {
                             };
                             ui.painter().circle_filled(from, 3., ACCENT);
                             ui.painter()
-                                .arrow(from, to - from, egui::Stroke::new(1.5, ACCENT));
+                                .arrow(from, to - from, egui::Stroke::new(1.5_f32, ACCENT));
                             ui.strong(text(&edge["kind"]));
                             if ui.button(symbol(peer)).clicked() {
                                 self.focus = Some(other.to_owned());
