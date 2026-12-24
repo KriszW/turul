@@ -1,0 +1,26 @@
+# Native client journey
+
+From the checkout root, run `python e2e/run.py` with Python 3.12+, Git, and
+Docker Compose 2.24.4+ on a local Linux container engine. No host Rust, display,
+keyring, or Python packages are required. The first build downloads public
+images, compiler dependencies, and packages; allow several minutes.
+
+The runner bootstraps fresh local credentials and a three-commit synthetic Git
+repository. It starts the real API, worker, PostgreSQL and MongoDB with no
+published ports and only internal networks. The Linux clients share the API's
+loopback network namespace; they receive only the generated token. The default
+profile uses deterministic review without inference or remote providers.
+
+The CLI checks denied requests, a clean body edit, then a removed Python
+function with an unchanged caller. It verifies the finding's citations, call
+edge, search and impact against stored results. Both interactive clients check
+denial, load history, submit another regression and inspect findings and graph
+queries. `pyte` reads terminal frames from a PTY. The desktop test clicks the
+native window under Xvfb and reads rendered text with Tesseract; adjust its
+fixed-size coordinates if the layout changes. Final checks cover completed job
+count and empty usage. A missing UI or failed check fails the run.
+
+Each run has its own Compose project and ignored fixture directory. Cleanup runs
+on success and failure; Docker build caches are reusable. After an ungraceful
+host shutdown, identify the printed project name and remove only that project's
+containers, networks, volumes, images and matching `e2e/.run-<project>` directory.

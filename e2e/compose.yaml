@@ -1,0 +1,17 @@
+# Overlay on the repository stack. No published ports or egress, even for the worker.
+services:
+  api:
+    ports: !reset []
+  journey:
+    init: true
+    build:
+      context: ./clients
+      dockerfile: ../e2e/Dockerfile
+    network_mode: service:api
+    volumes:
+      - ./e2e/journey.py:/journey.py:ro
+      - ${RUN_DIR:?}/.turul-state/token:/token:ro
+
+networks:
+  outbound:
+    internal: true
