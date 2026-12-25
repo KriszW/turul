@@ -1,0 +1,7 @@
+# Any mail server with IMAP over TLS. People link their user name and password.
+# Name the folder of sent mail too, or their own answers are missing from conversations.
+kind: imap
+description: Mail with carriers and other suppliers
+options:
+  host: imap.example.com
+  folders: [INBOX, Sent]

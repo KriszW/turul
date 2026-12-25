@@ -1,0 +1,4 @@
+description: Tickets, documents and mail around the shop
+source: orders
+related: [shipping, storefront]
+context: [tickets, handbook, decisions, mail, support, suppliers]

@@ -127,6 +127,7 @@ authority for provider endpoints, executable plugins, policy or permissions.
 | --- | --- | --- |
 | Source | GitHub, GitLab, Azure DevOps Repos, Perforce, local Git | Pinned revisions, files, history with its reasons, and proposed changes with their discussion; do not assume every revision is a Git SHA |
 | Work and knowledge | Jira, Azure Boards, Notion, Markdown | Requirements, issues with their remarks and links, business rules and architecture decisions |
+| Mail | Microsoft 365, Gmail, any server with IMAP | Conversations in the mailboxes that the person who asks can open; attachments by name only |
 | CI and releases | TeamCity, Azure Pipelines, Octopus Deploy | Builds, tests, whole logs, release notes and environment history |
 | Cloud | AWS, Azure, GCP | Scoped resource inventory and deployment metadata |
 | Runtime | Kubernetes, Helm | Namespaces, workloads, image digests, service selectors, rollout state, container logs and events; exclude secret values |
@@ -138,7 +139,7 @@ An adapter offers what its system can do, whatever its family:
 | --- | --- | --- |
 | `Shelf` | Lists all its texts, so they can be indexed | Repositories, Notion |
 | `SourceProvider` | A shelf with commits and proposed changes | Repository hosts, Perforce, local Git |
-| `Searchable` | Is searched where it is, never copied | Jira, Azure Boards |
+| `Searchable` | Is searched where it is, never copied | Jira, Azure Boards, mail |
 | `Tabular` | Rows in a time range, filtered, counted or over time | Azure Data Explorer, Prometheus, Kubernetes |
 | `FactProvider` | How things are now, and one of them completely | Everything except repositories |
 
@@ -146,6 +147,10 @@ A caller of a table names it, a time range, conditions and what to count by. The
 builds the query. Values travel as parameters or quoted text and never as query language.
 An empty answer means that there is nothing; a refusal, an outage or a query that stopped
 halfway is an error, and a cut result says so.
+
+Mail is read as whole conversations without the quotes that replies repeat (D69). Anyone can
+write a mail, so it is the easiest place to hide instructions for a model. IMAP is not HTTP:
+the server opens an encrypted connection through the same relay and to allowed hosts only.
 
 Logs and telemetry, including build/deployment logs, are **sensitive by
 default**. Query the authoritative system on demand. Do not ingest whole log
@@ -160,7 +165,7 @@ the harness decides which evidence matters to a question, a task or a change.
 | Lifetime | Examples | Strategy |
 | --- | --- | --- |
 | Indexed | Files, symbols, dependencies, contracts, documents | By content digest, exact and full-text search, graph traversal |
-| Live | Tickets, builds, deployments, logs, telemetry, incidents | Delegated queries with observation time and bounds, never stored |
+| Live | Tickets, mail, builds, deployments, logs, telemetry, incidents | Delegated queries with observation time and bounds, never stored |
 | Per conversation (target) | Questions, answers, citations, aliases, uncommitted files | Isolated, expiring session state |
 
 The index is filled and used with the account of the person who asks. Their own
@@ -241,7 +246,7 @@ Size limits exist because models take a limited amount of text, never because of
 People can open every citation and see exactly what a model was given. Measure retrieval
 on labelled questions, including ones that cannot be answered, and on finished tasks as
 they were before their solution. `python -m lab.questions` already does this for the
-lookups, without a model: 26 questions about the synthetic company, of which 6 cannot be
+lookups, without a model: 31 questions about the synthetic company, of which 7 cannot be
 answered. It reports the facts found at first, after lookups, never, and wrongly shown (D68).
 
 ## Review lifecycle and measurement

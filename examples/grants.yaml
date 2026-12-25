@@ -10,6 +10,10 @@ grants:
   - group: frontend-engineers
     profiles: [frontend]
     providers: [storefront, orders, boards, pipelines, handbook]
+  - group: employees
+    profiles: [company]
+    providers:
+      [orders, shipping, storefront, tickets, handbook, decisions, mail, support, suppliers]
   - group: operators
     profiles: [operations]
     providers: [orders, shipping, cluster, charts, aws, azure, gcp, logs, metrics]

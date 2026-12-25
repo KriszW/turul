@@ -68,9 +68,30 @@ system's own sign-in. Otherwise people paste a token that they created themselve
 | Kubernetes, Helm | Token for the cluster's API. |
 | Perforce | User name and ticket from `p4 login -p`. |
 | Jira, Notion, TeamCity, Octopus, Prometheus | Personal token or key. |
+| Microsoft 365 mail | Sign-in with Microsoft Entra, with the delegated permission `Mail.Read` for people's own mail and `Mail.Read.Shared` for shared mailboxes. |
+| Gmail | Token with the scope `gmail.readonly`, which ends after an hour. Turul has no sign-in for it yet. |
+| Other mail servers | User name and password over IMAP, or an app password where the server offers them. |
 
 None of these sign-ins has been tested against the real services yet. Try each of them
 with an account that has little access before you invite people.
+
+### Mail
+
+Everybody searches the mailboxes that they can open themselves, and no mail is copied.
+Never grant Turul an application permission that reads all mailboxes.
+
+- **Microsoft 365** offers no IMAP with a password any more. Use `microsoft-mail`. One
+  provider file is for people's own mail, and each shared mailbox needs another one.
+- **Gmail:** Google restricts `gmail.readonly`. An application needs their verification
+  unless only people of your own organization use it.
+- **IMAP** needs TLS from the first byte, normally port 993. Allow it with its port, such
+  as `https://imap.example.com:993`, although it is not a web address. List every folder
+  to search, with the one for sent mail. A folder that somebody does not have is skipped,
+  and `turul accounts check` names it.
+
+Turul reads the text of mails. Attachments are listed by name but not opened, and links and
+pictures are left out. Junk, deleted mail and drafts are not searched; for IMAP this means
+that you do not list those folders.
 
 ### Private certificate authorities
 

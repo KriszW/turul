@@ -19,6 +19,7 @@ builds and releases, the cluster, and what production reports. You run it yourse
 | --- | --- |
 | Code | GitHub, GitLab, Azure Repos, Perforce, uncommitted Git changes |
 | Tickets and documents | Jira, Azure Boards, Notion, Markdown in a repository |
+| Mail | Microsoft 365, Gmail, any server with IMAP |
 | Builds and releases | Azure Pipelines, TeamCity, Octopus Deploy, Helm |
 | Runtime | AWS, Azure, Google Cloud, Kubernetes, Prometheus, Azure Data Explorer |
 | Languages | C#, TypeScript, JavaScript, Python, Go, Java |
