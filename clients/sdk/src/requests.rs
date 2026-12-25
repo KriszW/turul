@@ -11,7 +11,7 @@ use crate::text::{Secret, clean_line};
 
 pub const MAX_PENDING_FILES: usize = 300;
 pub const MAX_PENDING_TEXT: usize = 1_000_000;
-/// The server's limit for all pending files together. The contract file leaves it out.
+/// The server's limit for all pending files together.
 pub const MAX_PENDING_TOTAL: usize = 5_000_000;
 pub const MAX_PATH: usize = 1024;
 pub const MAX_TICKETS: usize = 10;

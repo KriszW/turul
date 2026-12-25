@@ -499,6 +499,7 @@ fn the_limits_this_side_checks_are_the_contracts() {
         "PendingFile.path minLength 1".into(),
         format!("PendingFile.text maxLength {MAX_PENDING_TEXT}"),
         format!("ReviewRequest.pending maxItems {MAX_PENDING_FILES}"),
+        format!("ReviewRequest.pending x-maxTotalLength {MAX_PENDING_TOTAL}"),
         format!("ReviewRequest.related maxProperties {MAX_RELATED}"),
         format!("ReviewRequest.tickets maxItems {MAX_TICKETS}"),
         "Selection.change minimum 1".into(),

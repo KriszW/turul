@@ -135,6 +135,9 @@ class Selection(Contract):
         return self
 
 
+MAX_PENDING = 5_000_000
+
+
 class PendingFile(Contract):
     """An uncommitted file supplied by the client. A null text deletes the path."""
 
@@ -154,7 +157,12 @@ class ReviewRequest(Contract):
     selection: Selection
     related: dict[Slug, Selection] = Field(default_factory=dict, max_length=20)
     tickets: list[TicketKey] = Field(default_factory=list, max_length=10)
-    pending: list[PendingFile] = Field(default_factory=list, max_length=300)
+    pending: list[PendingFile] = Field(
+        default_factory=list,
+        max_length=300,
+        description=f"At most {MAX_PENDING:,} characters in total.",
+        json_schema_extra={"x-maxTotalLength": MAX_PENDING},
+    )
 
     @model_validator(mode="after")
     def _checks(self) -> ReviewRequest:
@@ -163,8 +171,8 @@ class ReviewRequest(Contract):
         paths = [item.path for item in self.pending]
         if len(paths) != len(set(paths)):
             raise ValueError("pending paths must be unique")
-        if sum(len(item.text or "") for item in self.pending) > 5_000_000:
-            raise ValueError("pending files exceed 5,000,000 characters")
+        if sum(len(item.text or "") for item in self.pending) > MAX_PENDING:
+            raise ValueError(f"pending files exceed {MAX_PENDING:,} characters")
         return self
 
 
