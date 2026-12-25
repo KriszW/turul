@@ -353,6 +353,11 @@ answers! {
         attributes: BTreeMap<Text, Value>,
         #[serde(default)]
         text: Option<Text>,
+        /// When it happened. `observed_at` says when Turul read it.
+        #[serde(default)]
+        at: Option<Timestamp>,
+        #[serde(default)]
+        url: Option<Text>,
         #[serde(default)]
         signal: Option<Signal>,
         #[serde(default)]

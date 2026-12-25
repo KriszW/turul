@@ -1338,33 +1338,6 @@
         "title": "ModelSummary",
         "type": "object"
       },
-      "Party": {
-        "additionalProperties": false,
-        "description": "Somebody who has to do with a fact, such as its author.",
-        "properties": {
-          "aliases": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Aliases",
-            "type": "array"
-          },
-          "name": {
-            "title": "Name",
-            "type": "string"
-          },
-          "role": {
-            "title": "Role",
-            "type": "string"
-          }
-        },
-        "required": [
-          "role",
-          "name"
-        ],
-        "title": "Party",
-        "type": "object"
-      },
       "PassReport": {
         "additionalProperties": false,
         "properties": {

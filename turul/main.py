@@ -277,7 +277,15 @@ def _new_key(options: argparse.Namespace) -> None:
 
 
 def _openapi(options: argparse.Namespace) -> None:
-    print(json.dumps(create_app().openapi(), indent=2, sort_keys=True))
+    schema = create_app().openapi()
+    components = schema["components"]["schemas"]
+    # A type that only fields outside every answer use is still described, but nobody needs it.
+    while unused := [
+        name for name in components if f'"#/components/schemas/{name}"' not in json.dumps(schema)
+    ]:
+        for name in unused:
+            del components[name]
+    print(json.dumps(schema, indent=2, sort_keys=True))
 
 
 def parser() -> argparse.ArgumentParser:
