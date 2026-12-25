@@ -31,7 +31,8 @@ from ..contracts import (
     Credential,
     Fact,
 )
-from ..errors import Denied, Invalid, NotFound, TurulError, Unavailable
+from ..errors import Denied, Invalid, NotFound, TooLarge, TurulError, Unavailable
+from ..web import http_client
 
 Family = Literal["source", "work", "delivery", "cloud", "runtime", "operations"]
 CredentialKind = Literal["bearer", "basic", "aws"]
@@ -64,13 +65,7 @@ class Transport:
         self._auth = auth
         self._max = max_bytes
         self._sleep = sleep
-        self._client = client or httpx.Client(
-            trust_env=False,
-            follow_redirects=False,
-            verify=verify,
-            timeout=httpx.Timeout(20, connect=5),
-            limits=httpx.Limits(max_connections=16),
-        )
+        self._client = client or http_client(verify)
 
     def request(
         self,
@@ -107,7 +102,7 @@ class Transport:
                     for chunk in response.iter_bytes():
                         size += len(chunk)
                         if size > limit:
-                            raise Unavailable("a provider response exceeded the size limit")
+                            raise TooLarge("a provider response exceeded the size limit")
                         chunks.append(chunk)
                     return b"".join(chunks), response.headers
             except httpx.HTTPError:

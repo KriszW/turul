@@ -18,6 +18,7 @@ from pydantic import Field, model_validator
 from .contracts import Contract, Slug
 from .errors import Denied, Unauthenticated, Unavailable
 from .settings import Settings
+from .web import http_client
 from .workspace import parse, read_yaml
 
 ALGORITHMS = ("RS256", "RS384", "RS512", "ES256", "ES384", "PS256", "EdDSA")
@@ -106,9 +107,7 @@ class Oidc:
         self._issuer = settings.oidc_issuer
         self._audience = settings.oidc_audience
         self._settings = settings
-        self._client = client or httpx.Client(
-            trust_env=False, follow_redirects=False, verify=verify, timeout=10
-        )
+        self._client = client or http_client(verify, 10)
         self._keys: dict[str, jwt.PyJWK] = {}
         self._fetched = 0.0
         self._lock = threading.Lock()

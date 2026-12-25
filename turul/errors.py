@@ -53,6 +53,10 @@ class Unavailable(TurulError):
     status = 503
 
 
+class TooLarge(Unavailable):
+    code = "too_large"
+
+
 class PrivacyViolation(TurulError):
     code = "privacy_rejected"
     status = 500

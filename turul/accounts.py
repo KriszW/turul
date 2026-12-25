@@ -15,6 +15,7 @@ from .errors import Denied, Invalid, NotFound, Unavailable
 from .identity import Principal
 from .storage import Database
 from .vault import Vault
+from .web import http_client
 from .workspace import Context
 
 EARLY = timedelta(minutes=2)
@@ -32,9 +33,7 @@ class Accounts:
         self._database = database
         self._vault = vault
         self._check_origin = check_origin
-        self._client = client or httpx.Client(
-            trust_env=False, follow_redirects=False, verify=verify, timeout=15
-        )
+        self._client = client or http_client(verify, 15)
 
     def describe(self, principal: Principal, context: Context, names: list[str]) -> list[Account]:
         """The accounts a person needs. ``names`` must already be granted to them."""
