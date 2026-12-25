@@ -19,5 +19,9 @@ uuid.workspace = true
 egui_kittest.workspace = true
 turul-testkit.workspace = true
 
+[[test]]
+name = "lab"
+harness = false
+
 [lints]
 workspace = true

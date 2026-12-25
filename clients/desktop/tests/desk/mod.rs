@@ -34,6 +34,7 @@ impl Desk {
         Self { harness }
     }
 
+    #[allow(dead_code)] // The journeys through the lab need less than the other tests.
     pub fn resize(&mut self, width: f32, height: f32) {
         self.harness.set_size(Vec2::new(width, height));
         self.harness.run_steps(3);
@@ -140,6 +141,7 @@ impl Desk {
     }
 
     /// The name of the control that has the focus.
+    #[allow(dead_code)]
     pub fn focused(&mut self) -> String {
         self.harness.step();
         let mut nodes = self.harness.root().children_recursive();
