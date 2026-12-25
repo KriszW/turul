@@ -466,6 +466,7 @@ fn the_graph_can_be_walked_with_the_keyboard() {
     desk.sees("within 2 steps");
     desk.click("Show all");
     desk.loses("within");
+    desk.sees("3 nodes");
     assert_eq!(last().0, None);
 }
 
