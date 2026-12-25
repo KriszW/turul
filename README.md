@@ -40,8 +40,11 @@ cargo install --locked --path clients/cli
 .venv/bin/python -m lab up
 ```
 
-It prints the two variables to set in another terminal, and what to type where a system
-offers no sign-in. There, sign in as `alice` and ask for a review:
+If `cargo install` reports that `dlltool.exe` was not found, see what the Windows
+toolchains need in [clients/README.md](clients/README.md#install).
+
+The lab prints the two variables to set in another terminal, and what to type where a
+system offers no sign-in. There, sign in as `alice` and ask for a review:
 
 ```sh
 turul login
