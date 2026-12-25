@@ -48,6 +48,11 @@ READY = b"ready"
 _GRAPH = TypeAdapter(FileGraph)
 
 
+def packed(graph: FileGraph) -> bytes:
+    """A parsed file as data that ``thawed`` reads again."""
+    return _GRAPH.dump_json(graph)
+
+
 def _send(stream: IO[bytes], data: bytes) -> None:
     stream.write(len(data).to_bytes(4, "big"))
     stream.write(data)
@@ -97,7 +102,7 @@ def serve() -> None:
             data = _receive(incoming)
         except EOFError:
             return
-        _send(outgoing, _GRAPH.dump_json(parse_file(path, data, settings)))
+        _send(outgoing, packed(parse_file(path, data, settings)))
         outgoing.flush()
 
 

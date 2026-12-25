@@ -232,7 +232,7 @@ def label(entity: Entity) -> str:
         return entity.name
     if entity.kind == "module":
         return entity.path
-    return ".".join(parts[-2:]).replace(".ctor", "constructor")
+    return ".".join(parts[-2:]).replace(".ctor", " constructor")
 
 
 class Comparison:
