@@ -1,5 +1,6 @@
 //! What the client tests share: a scripted server, certificates and scratch space.
 
+pub mod lab;
 pub mod program;
 mod repository;
 mod scratch;
@@ -8,6 +9,7 @@ mod terminal;
 pub mod tls;
 pub mod turul;
 
+pub use lab::Lab;
 pub use program::Program;
 pub use repository::Repository;
 pub use scratch::Scratch;

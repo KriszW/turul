@@ -31,6 +31,14 @@ name = "cli"
 harness = false
 
 [[test]]
+name = "lab"
+harness = false
+
+[[test]]
+name = "lab_terminal"
+harness = false
+
+[[test]]
 name = "mcp"
 harness = false
 

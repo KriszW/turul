@@ -8,8 +8,9 @@ use graviola::signing::ecdsa::{P256, SigningKey};
 use rcgen::{
     BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyIdMethod, PKCS_ECDSA_P256_SHA256,
 };
-use rustls::ServerConfig;
-use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use rustls::{ClientConfig, RootCertStore, ServerConfig};
 
 struct Key {
     signer: SigningKey<P256>,
@@ -96,6 +97,21 @@ impl Authority {
             .expect("the key belongs to the certificate");
         Arc::new(config)
     }
+}
+
+/// Trusts only the certificates in `pem`.
+pub(crate) fn client(pem: &[u8]) -> Arc<ClientConfig> {
+    let mut roots = RootCertStore::empty();
+    for certificate in CertificateDer::pem_slice_iter(pem) {
+        let certificate = certificate.expect("the CA file holds certificates");
+        roots.add(certificate).expect("the certificate is usable");
+    }
+    let config = ClientConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .expect("the provider has the default versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Arc::new(config)
 }
 
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {

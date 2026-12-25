@@ -95,7 +95,11 @@ impl Terminal {
     }
 
     pub fn screen(&self) -> String {
-        lock(&self.seen).parser.screen().contents()
+        let seen = lock(&self.seen);
+        let screen = seen.parser.screen();
+        // `contents` would join rows that are full, as if they were one long line.
+        let rows: Vec<_> = screen.rows(0, screen.size().1.get()).collect();
+        rows.join("\n")
     }
 
     /// Everything the program ever wrote, with the escape sequences of the terminal.

@@ -4,6 +4,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -84,8 +85,8 @@ impl Program {
 
     pub fn start(&self, arguments: &[&str]) -> Running {
         let mut child = self.command(arguments).spawn().expect("the program starts");
-        let out = read(child.stdout.take().expect("the output is a pipe"));
-        let err = read(child.stderr.take().expect("the errors are a pipe"));
+        let out = Output::of(child.stdout.take().expect("the output is a pipe"));
+        let err = Output::of(child.stderr.take().expect("the errors are a pipe"));
         Running { child, out, err }
     }
 
@@ -122,19 +123,78 @@ impl Drop for Program {
 
 pub struct Running {
     pub child: Child,
-    out: JoinHandle<Vec<u8>>,
-    err: JoinHandle<Vec<u8>>,
+    out: Output,
+    err: Output,
 }
 
-fn read(mut pipe: impl Read + Send + 'static) -> JoinHandle<Vec<u8>> {
-    std::thread::spawn(move || {
-        let mut all = Vec::new();
-        let _ = pipe.read_to_end(&mut all);
-        all
-    })
+/// Collects what a program prints while it runs.
+struct Output {
+    text: Arc<Mutex<Vec<u8>>>,
+    reader: JoinHandle<()>,
+}
+
+impl Output {
+    fn of(mut pipe: impl Read + Send + 'static) -> Self {
+        let text = Arc::new(Mutex::new(Vec::new()));
+        let shared = Arc::clone(&text);
+        let reader = std::thread::spawn(move || {
+            let mut chunk = [0; 4096];
+            while let Ok(length @ 1..) = pipe.read(&mut chunk) {
+                let mut text = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                text.extend_from_slice(&chunk[..length]);
+            }
+        });
+        Self { text, reader }
+    }
+
+    fn so_far(&self) -> String {
+        let text = self.text.lock().unwrap_or_else(PoisonError::into_inner);
+        String::from_utf8_lossy(&text).into_owned()
+    }
+
+    fn all(self) -> String {
+        self.reader.join().expect("the output can be read");
+        let text = self.text.lock().unwrap_or_else(PoisonError::into_inner);
+        String::from_utf8(text.clone()).expect("the output is UTF-8")
+    }
 }
 
 impl Running {
+    /// Waits until the program has said `text` on standard error, and returns all of it.
+    #[track_caller]
+    pub fn says(&mut self, text: &str) -> String {
+        let start = Instant::now();
+        loop {
+            let said = self.err.so_far();
+            if said.contains(text) {
+                return said;
+            }
+            let ended = self.child.try_wait().expect("the program can be watched");
+            assert!(
+                ended.is_none() && start.elapsed() < LIMIT,
+                "never {text:?}: {said}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Waits until the program has said `text` this often. There is nothing when it ends before.
+    pub fn says_again(&mut self, text: &str, times: usize) -> Option<String> {
+        let start = Instant::now();
+        while start.elapsed() < LIMIT {
+            let ended = self.child.try_wait().expect("the program can be watched");
+            let said = self.err.so_far();
+            if said.matches(text).count() >= times {
+                return Some(said);
+            }
+            if ended.is_some() {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("never {text:?}: {}", self.err.so_far());
+    }
+
     /// Waits for the end. Whatever was printed must be harmless to a terminal.
     pub fn finish(mut self) -> Ran {
         drop(self.child.stdin.take());
@@ -149,14 +209,10 @@ impl Running {
             }
             std::thread::sleep(Duration::from_millis(10));
         };
-        let text = |thread: JoinHandle<Vec<u8>>| {
-            let bytes = thread.join().expect("the output can be read");
-            String::from_utf8(bytes).expect("the output is UTF-8")
-        };
         let ran = Ran {
             code: status.code().unwrap_or(-1),
-            out: text(self.out),
-            err: text(self.err),
+            out: self.out.all(),
+            err: self.err.all(),
         };
         assert_harmless(&ran.out);
         assert_harmless(&ran.err);
@@ -165,6 +221,14 @@ impl Running {
 }
 
 impl Ran {
+    /// The JSON of a failure.
+    #[track_caller]
+    pub fn error(&self) -> Value {
+        let error: Value = serde_json::from_str(&self.err)
+            .unwrap_or_else(|error| panic!("{error} in {:?}", self.err));
+        error["error"].clone()
+    }
+
     /// Checks the exit code and shows everything when it is another.
     #[track_caller]
     pub fn ends(self, code: i32) -> Self {
