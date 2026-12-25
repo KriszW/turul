@@ -124,6 +124,8 @@ class Simulator:
             for user in USERS:
                 for service in SERVICES:
                     self.sessions[f"sim-{user}-{service}-token"] = Session(user, service, 2**40)
+            # The company's own model key, which belongs to no person.
+            self.sessions["sim-operator-anthropic-token"] = Session("operator", "anthropic", 2**40)
             self.denied: set[tuple[str, str]] = {("bob", "storefront"), ("eve", "*")}
             self.failures: list[dict[str, Any]] = []
             self.requests: list[Request] = []
@@ -151,6 +153,14 @@ class Simulator:
     # --- request handling ---------------------------------------------------
 
     def handle(self, request: Request) -> Response:
+        # A slow system must not make every other system slow.
+        for rule in self.failures:
+            if (
+                rule.get("delay")
+                and rule.get("times") != 0
+                and re.search(rule["path"], request.path)
+            ):
+                time.sleep(rule["delay"])
         with self.lock:
             if not request.path.startswith("/control"):
                 self.requests.append(request)
@@ -176,8 +186,6 @@ class Simulator:
                     if rule["times"] <= 0:
                         continue
                     rule["times"] -= 1
-                if rule.get("delay"):
-                    time.sleep(rule["delay"])
                 if rule.get("status"):
                     return text(rule.get("body", "simulated outage"), rule["status"])
         return None
