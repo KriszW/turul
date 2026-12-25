@@ -184,8 +184,8 @@ to read information is **not** authorization to send it to a model.
 The code as it is now sends models only facts from a closed vocabulary (D38). The target
 sends text that has passed the PII tokenizer (D59):
 
-- Classify structured fields first, then replace known people, recognizable
-  identifiers and likely names. Detection is best effort and is not proof of safety.
+- Remove secrets first, then replace known people, recognizable identifiers,
+  named fields and likely names. Detection is best effort and is not proof of safety.
 - Code, documents, tickets, logs and telemetry may pass as transformed text. A provider
   can be excluded in its context file. Only the tokenizer can produce a payload.
 - Use conversation-scoped opaque aliases to preserve equality where permitted.
@@ -267,7 +267,8 @@ Committed source, tickets, logs and telemetry are not stored. They are read agai
 whoever opens them. Uncommitted files are the exception: they exist nowhere else and
 stay with their review until it expires (D35). The target stores repository files and
 documents in the index (D61), so its database needs the same protection as the
-repositories. Tickets, logs and telemetry stay live.
+repositories. Tickets, logs and telemetry stay live, except
+for the tokenized excerpts that are kept with an answer until it expires (D66).
 
 ## Validation strategy
 
