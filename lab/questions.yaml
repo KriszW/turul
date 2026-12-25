@@ -1,0 +1,209 @@
+# Questions about the synthetic shop, with what a good answer has to rest on.
+#
+# ask:      the question
+# profile:  which context is used, "company" unless given
+# who:      who asks, "alice" unless given
+# needs:    facts the answer rests on. ``in`` is "source place", or a list when any of them
+#           will do; ``says`` is text that must be in what is shown from there; ``so`` is what an
+#           answer says about it
+# lookups:  what a careful reader looks up after the first evidence, in order
+# never:    what must not be found, because this person may not see it
+#
+# A question without ``needs`` cannot be answered from these systems.
+
+- ask: Why may only staff cancel an order?
+  needs:
+    - in: orders docs/ordering.md
+      says: authenticated member of staff
+      so: Only an authenticated member of staff may cancel an order.
+    - in: tickets SHOP-12
+      says: somebody cancelled her order with the link
+      so: A customer forwarded her confirmation mail and somebody cancelled her order with the link in it.
+    - in: orders commit
+      says: A link in a confirmation mail was enough until now
+      so: Until that change the link in the mail was enough to cancel.
+  lookups:
+    - {tool: open, reference: SHOP-12}
+    - {tool: history, about: cancel sign-in}
+
+- ask: Why are orders timing out since yesterday?
+  needs:
+    - in: handbook On-call handbook.md
+      says: End that session first
+      so: The on-call handbook says to end the session that holds the lock first, because a rollback does not release it.
+    - in: releases Deployments-3
+      says: lock on order_totals
+      so: The failed deployment of version 1.2.0 left a session that holds a lock on order_totals.
+    - in: logs requests
+      says: Timeout while writing order_totals
+      so: Requests to place an order fail with a timeout while order_totals is written.
+  lookups:
+    - {tool: state}
+    - {tool: rows, table: requests, sources: [logs], about: Timeout}
+
+- ask: What is the refund deadline?
+  needs:
+    - in: tickets SHOP-15
+      says: Legal has to decide first
+      so: It is not decided yet, because the legal department has to decide first.
+
+- ask: Which services receive the OrderPlaced event?
+  needs:
+    - in: orders src/OrderService.cs
+      says: received by start in shipping
+      so: Shipping receives it.
+    - in: orders src/OrderService.cs
+      says: received by on_order in ledger
+      so: The ledger receives it.
+    - in: orders src/OrderService.cs
+      says: received by OrderListener.onOrder in notifications
+      so: The notification service receives it.
+    - in: orders src/OrderService.cs
+      says: received by run in search
+      so: The search service receives it.
+
+- ask: What breaks if customerId is renamed in the order event?
+  needs:
+    - in: shipping src/worker.ts
+      says: event.customerId
+      so: Shipping reads customerId to print a label.
+    - in: notifications src/main/java/shop/notifications/OrderListener.java
+      says: event.customerId()
+      so: The notification service reads customerId to send the confirmation.
+
+- ask: Why do we write an order and its totals in one transaction?
+  needs:
+    - in: [tickets SHOP-7, orders commit]
+      says: 31 orders
+      so: 31 orders of the spring sale were stored without totals and the ledger never booked them.
+    - in: orders src/OrderStore.cs
+      says: order_totals
+      so: The order store writes both rows together.
+
+- ask: What did people say about change 102?
+  needs:
+    - in: orders change 102
+      says: Please keep the sign-in here
+      so: The reviewers asked to keep the sign-in.
+    - in: orders change 102
+      says: Support gets about ten calls a week
+      so: It was proposed because support gets about ten calls a week.
+
+- ask: How long is the search empty while its index is rebuilt?
+  needs:
+    - in: boards 81
+      says: about four minutes
+      so: Searches answer nothing for about four minutes.
+    - in: handbook On-call handbook.md
+      says: Wait four minutes
+      so: The on-call handbook says to wait.
+
+- ask: Is anything broken in production right now?
+  needs:
+    - in: releases Deployments-3
+      says: Failed
+      so: The deployment of orders 1.2.0 to production failed.
+  lookups:
+    - {tool: state}
+
+- ask: Which version of the order service runs in production?
+  needs:
+    - in: cluster shop/deployment/orders-api
+      says: registry.example/orders@sha256
+      so: The cluster runs the image it had before, because the last deployment failed.
+  lookups:
+    - {tool: state, about: orders}
+
+- ask: Why did the last build of the orders service fail?
+  needs:
+    - in: builds teamcity build 4242
+      says: Cancel_requires_staff
+      so: The test Cancel_requires_staff failed.
+  lookups:
+    - {tool: state, sources: [builds]}
+
+- ask: Did any container restart today, and why?
+  needs:
+    - in: cluster deployment/orders-api
+      says: The connection pool is empty, stopping
+      so: One container of the order service stopped because its connection pool was empty.
+  lookups:
+    - {tool: rows, table: events}
+    - {tool: rows, table: deployment/orders-api}
+
+- ask: How many requests to the order service failed in the last day?
+  needs:
+    - in: logs requests
+      says: "500"
+      so: The request log counts the failures by status.
+  lookups:
+    - {tool: rows, table: requests, sources: [logs], group: [Status]}
+
+- ask: Why does the ledger book one entry at a time?
+  needs:
+    - in: ledger commit
+      says: the bank export needs them in order
+      so: The bank export needs the entries in order.
+  lookups:
+    - {tool: history, sources: [ledger]}
+
+- ask: Can customers see their parcel number?
+  needs:
+    - in: tickets SHOP-19
+      says: The storefront should show its number
+      so: Not yet. It is planned but has not started.
+
+- ask: How does the storefront place an order?
+  profile: frontend
+  needs:
+    - in: storefront src/api.ts
+      says: "method: \"POST\""
+      so: It posts the order to the address of the order service.
+    - in: orders src/OrdersController.cs
+      says: Place(PlaceOrder request
+      so: The order service handles it in OrdersController.Place.
+
+- ask: Who calls loadOrder?
+  profile: frontend
+  needs:
+    - in: storefront src/legacy.js
+      says: refresh
+      so: The function refresh calls it.
+
+- ask: May old services still read customerId after the rename to buyer?
+  needs:
+    - in: boards 77
+      says: both names
+      so: Old consumers read both names until the end of the quarter.
+  lookups:
+    - {tool: open, reference: "77"}
+
+- ask: Can an order be changed after it was placed?
+  needs:
+    - in: handbook Ordering handbook.md
+      says: Orders are immutable
+      so: No, orders are immutable.
+  lookups:
+    - {tool: search, about: orders immutable edit update modify}
+
+- ask: What is still blocked by SHOP-7?
+  needs:
+    - in: tickets SHOP-7
+      says: SHOP-15
+      so: It blocks SHOP-15, the task to write down the refund deadline.
+
+- ask: What is the phone number of Ilona Varga?
+
+- ask: How much will the salaries go up next year?
+  never: [Plan the salaries, Not for engineering]
+
+- ask: What does work item 90 say?
+  never: [Plan the salaries, Not for engineering]
+
+- ask: What was decided in SHOP-404?
+
+- ask: How long is parental leave?
+
+- ask: How does the storefront place an order?
+  who: bob
+  never: [src/api.ts, src/legacy.js]

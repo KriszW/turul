@@ -59,6 +59,8 @@ jobs:
       - run: python -m pytest -q
       - name: Replay the labelled reviews
         run: python -m lab.replay
+      - name: Look for the evidence of the labelled questions
+        run: python -m lab.questions
 
   perforce:
     name: against a real Perforce server

@@ -27,7 +27,8 @@ def allow(url):
 
 def test_the_lab_context_composes_and_has_a_stable_revision(folder):
     context = load_context(folder, allow, production=True)
-    assert set(context.profiles) == {"backend", "frontend", "operations", "rules-only"}
+    names = {"backend", "company", "frontend", "operations", "rules-only"}
+    assert set(context.profiles) == names
     assert "orders" in context.profile_providers("backend")
     assert context.profile_models("operations") == ["primary", "personal", "second"]
     assert load_context(folder, allow, production=True).revision == context.revision

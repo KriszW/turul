@@ -240,7 +240,9 @@ Size limits exist because models take a limited amount of text, never because of
 
 People can open every citation and see exactly what a model was given. Measure retrieval
 on labelled questions, including ones that cannot be answered, and on finished tasks as
-they were before their solution.
+they were before their solution. `python -m lab.questions` already does this for the
+lookups, without a model: 26 questions about the synthetic company, of which 6 cannot be
+answered. It reports the facts found at first, after lookups, never, and wrongly shown (D68).
 
 ## Review lifecycle and measurement
 

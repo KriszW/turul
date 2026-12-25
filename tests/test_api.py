@@ -153,7 +153,7 @@ def test_a_lost_database_is_reported_without_details(api):
 
 def test_people_see_only_what_they_were_granted(api):
     me = api.get("/v1/me").json()
-    assert me["subject"] == "alice" and len(me["profiles"]) == 4
+    assert me["subject"] == "alice" and len(me["profiles"]) == 5
     api.world.grant("alice", profiles=["rules-only", "backend"], without=("metrics",))
     assert api.get("/v1/me").json()["profiles"] == ["rules-only"]
     assert [item["name"] for item in api.get("/v1/profiles").json()] == ["rules-only"]

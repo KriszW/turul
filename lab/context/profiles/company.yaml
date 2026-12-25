@@ -1,0 +1,18 @@
+description: Everything about the shop, for questions of any kind
+source: orders
+related: [shipping, storefront, ledger, notifications, search]
+context:
+  - tickets
+  - boards
+  - handbook
+  - builds
+  - pipelines
+  - releases
+  - cluster
+  - charts
+  - aws
+  - azure
+  - gcp
+  - logs
+  - metrics
+reviewers: [primary]
