@@ -1,0 +1,150 @@
+# Changes to the synthetic shop with the findings a good review reports.
+#
+# change:   numbered fixture changes by source; the first source is the one reviewed
+# edits:    replacements on the main branch, by source and file
+# workload: setting names of a running workload, as a complete list
+# expect:   "rule source:path" for every finding that must be reported
+# may:      acceptable findings that are not required
+#
+# A case without "expect" is clean: anything it reports is a false alarm.
+
+- name: an event field is renamed without its consumers
+  change: {orders: 101}
+  expect:
+    - message_field_missing shipping:src/worker.ts
+    - message_field_missing notifications:src/main/java/shop/notifications/OrderListener.java
+
+- name: one of two consumers follows a renamed event field
+  change: {orders: 101, shipping: 7}
+  expect:
+    - message_field_missing shipping:src/worker.ts
+    - message_field_missing notifications:src/main/java/shop/notifications/OrderListener.java
+
+- name: an endpoint loses its authorization
+  change: {orders: 102}
+  expect: [authorization_removed orders:src/OrdersController.cs]
+
+- name: an endpoint that another repository calls is removed
+  change: {orders: 105}
+  expect: [endpoint_removed storefront:src/api.ts]
+
+- name: a transaction and the tests around it are removed
+  change: {orders: 106}
+  expect:
+    - transaction_removed orders:src/OrderStore.cs
+    - tests_removed orders:tests/OrderServiceTests.cs
+
+- name: a new setting is missing where the service runs
+  change: {orders: 104}
+  workload: {orders: [ORDERS_DB]}
+  expect: [config_missing orders:src/OrderService.cs]
+
+- name: a topic is renamed by its publisher only
+  edits:
+    orders: {src/Topics.cs: [['"orders.placed"', '"orders.accepted"']]}
+  expect:
+    - topic_without_publisher shipping:src/worker.ts
+    - topic_without_publisher ledger:ledger/consumer.py
+    - topic_without_publisher search:main.go
+    - topic_without_publisher notifications:src/main/java/shop/notifications/OrderListener.java
+
+- name: an amount becomes text in an event
+  edits:
+    orders:
+      src/Contracts/OrderPlaced.cs: [["long TotalCents", "string TotalCents"]]
+      src/OrderService.cs:
+        [["request.CustomerId, request.TotalCents));", "request.CustomerId, $\"{request.TotalCents}\"));"]]
+  expect:
+    - message_type_conflict ledger:ledger/consumer.py
+    - message_type_conflict search:index/index.go
+
+- name: a new endpoint has no authorization
+  edits:
+    orders:
+      src/OrdersController.cs:
+        - ["    [HttpGet(\"{id}\")]", "    [HttpGet(\"all\")]\n    public IActionResult All() => Ok();\n\n    [HttpGet(\"{id}\")]"]
+  expect: [endpoint_without_authorization orders:src/OrdersController.cs]
+
+- name: a Python lock is removed
+  edits:
+    ledger:
+      ledger/journal.py: [["    async with _lock:\n        print", "    print"]]
+  expect: [lock_removed ledger:ledger/journal.py]
+
+- name: a Python coroutine is no longer awaited
+  edits:
+    ledger: {ledger/consumer.py: [["await post_entry", "post_entry"]]}
+  expect: [await_removed ledger:ledger/consumer.py]
+
+- name: a Python default is dropped while callers rely on it
+  edits:
+    ledger: {ledger/journal.py: [['currency: str = "EUR"', "currency: str"]]}
+  expect: [call_mismatch ledger:ledger/consumer.py]
+
+- name: a Java method is renamed without its caller
+  edits:
+    notifications: {src/main/java/shop/notifications/Mailer.java: [["void confirm", "void send"]]}
+  expect: [symbol_removed notifications:src/main/java/shop/notifications/OrderListener.java]
+
+- name: a TypeScript function is renamed without its JavaScript caller
+  edits:
+    storefront:
+      src/api.ts: [["function loadOrder", "function fetchOrder"]]
+      src/OrderPage.tsx: [["import { loadOrder }", "import { fetchOrder }"], ["= loadOrder(", "= fetchOrder("]]
+  expect: [symbol_removed storefront:src/legacy.js]
+
+- name: a Go lock is removed
+  edits:
+    search:
+      index/index.go: [["\ti.mu.Lock()\n\tdefer i.mu.Unlock()\n", ""]]
+  expect: [lock_removed search:index/index.go]
+
+- name: a value that other systems may compare is respelled
+  edits:
+    orders: {src/OrderService.cs: [['"cancelled"', '"canceled"']]}
+  may: [behaviour_change_reaches_callers, contract_meaning_changed, change_untested]
+
+# --- clean ------------------------------------------------------------------------
+
+- name: code is tidied without a change in behaviour
+  change: {orders: 103}
+
+- name: a setting is added and the running workload already has it
+  change: {orders: 104}
+  workload: {orders: [ORDERS_DB, PAYMENTS_URL]}
+  # The setting is fine, but the change also calls a payment service without handling failures.
+  may: [failure_unhandled orders:src/OrderService.cs]
+
+- name: an event gains a field
+  edits:
+    orders:
+      src/Contracts/OrderPlaced.cs: [["long TotalCents)", "long TotalCents, string Currency = \"EUR\")"]]
+
+- name: a Python parameter with a default is added
+  edits:
+    ledger: {ledger/journal.py: [['currency: str = "EUR"', 'currency: str = "EUR", note: str = ""']]}
+
+- name: a Java method is renamed together with its caller
+  edits:
+    notifications:
+      src/main/java/shop/notifications/Mailer.java: [["void confirm", "void send"]]
+      src/main/java/shop/notifications/OrderListener.java: [["mailer.confirm", "mailer.send"]]
+
+- name: a private field is renamed
+  edits:
+    orders:
+      src/OrderStore.cs: [["_database", "_connection"]]
+
+- name: only comments are added
+  edits:
+    search: {index/index.go: [["func (i *Index) Add", "// Add stores the newest amount.\nfunc (i *Index) Add"]]}
+
+- name: text on a page changes
+  edits:
+    storefront: {src/OrderPage.tsx: [["{String(order)}", "Order {String(order)}"]]}
+
+- name: a protected endpoint is added
+  edits:
+    orders:
+      src/OrdersController.cs:
+        - ["    [HttpGet(\"{id}\")]", "    [HttpGet(\"all\")]\n    [Authorize]\n    public IActionResult All() => Ok();\n\n    [HttpGet(\"{id}\")]"]
