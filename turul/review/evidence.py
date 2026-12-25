@@ -40,6 +40,7 @@ SIGNALS_FOR = {"deployment", "reliability", "tests"}
 MAX_CALLERS = 20
 MAX_LINKS = 60
 MAX_FACTS = 400
+MAX_WIDER = 200
 
 
 @dataclass(slots=True)
@@ -70,6 +71,7 @@ class Notebook:
         self.candidate_facts: dict[str, list[str]] = {}
         self._tested: dict[str, set[str]] = {}
         self._sites: dict[tuple[str, Side], dict[tuple, Reference]] = {}
+        self._handlers: dict[int, set[tuple[str, str]]] = {}
 
     # --- facts --------------------------------------------------------------------
 
@@ -382,13 +384,9 @@ class Notebook:
             found.append(
                 self.link(site.source, Link(site.reference, resolution, side, "unchanged"))
             )
-        if entity.kind == "endpoint" and entity.handler:
-            hit = world.locate(
-                graph, graph.files[entity.path], entity.container or entity.key, entity.handler
-            )
-            if hit and hit.entity:
-                handler = self.entity(hit.source, side, hit.entity)
-                found += [handler, self._relation("handles", source, side, handler, this)]
+        if entity.kind == "endpoint" and (served := self.handler(world, source, entity)):
+            handler = self.entity(served[0], side, served[1])
+            found += [handler, self._relation("handles", source, side, handler, this)]
         if entity.kind == "type":
             for at, base in world.bases(graph, entity)[0][:MAX_CALLERS]:
                 target = self.entity(at.source, side, base.key)
@@ -397,6 +395,30 @@ class Notebook:
                 origin = self.entity(owner, side, item.key)
                 found.append(self._relation("extends", owner, side, origin, this))
         return [item for item in dict.fromkeys(found) if item]
+
+    def handler(self, world: World, source: str, endpoint: Entity) -> tuple[str, str] | None:
+        """The function that serves an endpoint, which may be declared on it or name it."""
+        graph = world.graphs[source]
+        owner = graph.entities.get(endpoint.container)
+        if endpoint.handler:
+            hit = world.locate(
+                graph,
+                graph.files[endpoint.path],
+                endpoint.container or endpoint.key,
+                endpoint.handler,
+            )
+            return (hit.source, hit.entity) if hit and hit.entity else None
+        return (source, owner.key) if owner and owner.kind == "function" else None
+
+    def handlers(self, world: World) -> set[tuple[str, str]]:
+        if id(world) not in self._handlers:
+            self._handlers[id(world)] = {
+                found
+                for name, graph in world.graphs.items()
+                for entity in graph.entities.values()
+                if entity.kind == "endpoint" and (found := self.handler(world, name, entity))
+            }
+        return self._handlers[id(world)]
 
     def _describe(self, source: str, change: Change) -> list[str]:
         """Everything a reviewer should know about one change."""
@@ -499,12 +521,7 @@ class Notebook:
             yield "compatibility"
         if any(item.reference.kind in ("publish", "subscribe", "request") for item in edited):
             yield "contracts"
-        handler = any(
-            item.kind == "endpoint" and item.container == entity.container and item.handler
-            for item in graph.entities.values()
-            if item.path == entity.path
-        )
-        if moved & {"authorization", "anonymous"} or handler:
+        if moved & {"authorization", "anonymous"} or (source, entity.key) in self.handlers(world):
             yield "security"
         outward = [
             item
@@ -569,8 +586,13 @@ class Notebook:
         ]
 
     def _wider(self, facts: Iterable[str]) -> list[str]:
-        near = [item for fact in facts for item in self._beside(fact)]
-        return near + [item for fact in dict.fromkeys(near) for item in self._beside(fact)]
+        """Everything within two steps, nearest first, up to a technical limit."""
+        found = dict.fromkeys(item for fact in facts for item in self._beside(fact))
+        for alias in self._closure(found):
+            if len(found) >= MAX_WIDER:
+                break
+            found |= dict.fromkeys(self._beside(alias))
+        return list(found)
 
     def _beside(self, alias: str) -> list[str]:
         """Neighbours of the entity behind a fact, including what it calls."""

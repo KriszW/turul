@@ -190,6 +190,18 @@ def test_one_name_is_one_alias_across_repositories():
     assert renamed in topic.read
 
 
+def test_a_changed_handler_is_reviewed_for_security_even_if_its_route_is_not():
+    text = """
+    @app.get("/items/{id}")
+    def item(id, user):
+        if user.owns(id):
+            return load(id)
+    """
+    change = {"a.py": text.replace("if user.owns(id)", "if id")}
+    notebook = Notebook(comparison(api=({"a.py": text}, change)))
+    assert "security" in notebook.plan([])
+
+
 def test_large_changes_use_more_requests_and_lose_nothing(monkeypatch):
     whole, one = payloads(shop("orders", orders=104))
     monkeypatch.setattr(evidence, "MAX_FACTS", 15)
