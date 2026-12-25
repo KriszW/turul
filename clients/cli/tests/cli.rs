@@ -221,6 +221,8 @@ fn every_failure_has_its_exit_code() {
         (422, "invalid", 2),
         (403, "denied", 4),
         (403, "account_not_linked", 4),
+        (403, "account_expired", 4),
+        (403, "account_refused", 4),
         (404, "not_found", 1),
         (409, "conflict", 1),
         (410, "expired", 1),
@@ -231,10 +233,13 @@ fn every_failure_has_its_exit_code() {
         turul.world().answer("GET /v1/reviews", answer);
         let ran = program.run(&["reviews"]).ends(code);
         assert_has(&ran.err, &["error: ", "the reason"]);
-        assert_eq!(
-            ran.err.contains("turul accounts link"),
-            name == "account_not_linked"
-        );
+        let hint = match name {
+            "account_not_linked" | "account_expired" => Some("run \"turul accounts link\""),
+            "account_refused" => Some("run \"turul accounts link NAME\""),
+            _ => None,
+        };
+        assert_eq!(ran.err.contains("turul accounts link"), hint.is_some());
+        assert_has(&ran.err, hint.as_slice());
     }
     turul
         .world()

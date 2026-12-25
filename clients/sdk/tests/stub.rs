@@ -210,6 +210,8 @@ fn every_error_code_has_a_kind_and_keeps_its_harmless_message() {
         (403, "upstream_denied", Kind::Denied),
         (403, "account_not_linked", Kind::Denied),
         (403, "account_expired", Kind::Denied),
+        (403, "account_refused", Kind::Denied),
+        (403, "account_unreadable", Kind::Denied),
         (404, "not_found", Kind::NotFound),
         (405, "method_not_allowed", Kind::Protocol),
         (408, "too_slow", Kind::Unavailable),

@@ -380,7 +380,7 @@ impl App {
             self.leave(error);
         } else if error.kind != Kind::Stopped {
             let hint = match error.remedy() {
-                Some(Remedy::LinkAccounts) => " Link it under Accounts.",
+                Some(Remedy::LinkAccounts | Remedy::LinkAgain) => " Link it under Accounts.",
                 _ => "",
             };
             self.notice = Some(Notice {

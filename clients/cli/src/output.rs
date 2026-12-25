@@ -42,6 +42,7 @@ pub fn failure(error: &Error, json: bool) {
     let hint = match error.remedy() {
         Some(Remedy::SignIn) => Some("run \"turul login\""),
         Some(Remedy::LinkAccounts) => Some("run \"turul accounts link\""),
+        Some(Remedy::LinkAgain) => Some("run \"turul accounts link NAME\""),
         None if error.code == "still_running" => Some("run \"turul show ID --wait\" to go on"),
         None => None,
     };

@@ -401,6 +401,8 @@ pub fn thousands(number: u64) -> String {
 pub enum Remedy {
     SignIn,
     LinkAccounts,
+    /// The account still counts as linked, so it has to be named.
+    LinkAgain,
 }
 
 impl Error {
@@ -419,6 +421,7 @@ impl Error {
     pub fn remedy(&self) -> Option<Remedy> {
         match self.code.as_str() {
             "account_not_linked" | "account_expired" => Some(Remedy::LinkAccounts),
+            "account_refused" | "account_unreadable" => Some(Remedy::LinkAgain),
             _ if self.kind == Kind::NotSignedIn => Some(Remedy::SignIn),
             _ => None,
         }
