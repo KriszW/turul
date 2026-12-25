@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 
 from ..access import Session, named
+from ..contracts import REF
 from ..errors import Invalid, NotFound, TooLarge, TurulError
 from ..providers.sdk import FileEntry, Shelf, SourceProvider, match_any
 from ..storage import Files
@@ -69,6 +70,8 @@ class Extract:
     path: str
     first: int
     last: int
+    # How many lines the document has.
+    total: int
     title: str
     text: str
     score: float = 0.0
@@ -104,8 +107,9 @@ class Library:
         profile: str,
         files: Files,
         alive: Callable[[], None] = lambda: None,
+        names: Collection[str] | None = None,
     ):
-        """``alive`` raises when the work should stop."""
+        """``alive`` raises when the work should stop. ``names`` limits what is listed."""
         self._session = session
         self._context = context
         self._files = files
@@ -115,7 +119,11 @@ class Library:
         self.documents: dict[tuple[str, str], Document] = {}
         self.revisions: dict[str, str] = {}
         self._by_file: dict[int, Document] = {}
-        self._scopes = _scopes(context, profile)
+        self._scopes = {
+            name: paths
+            for name, paths in _scopes(context, profile).items()
+            if names is None or name in names
+        }
         self._refresh()
 
     @property
@@ -149,14 +157,16 @@ class Library:
             return NotFound(f"{name}: your account cannot see it, or {part} is gone")
         except TurulError as error:
             return named(name, error)
+        return revision, [entry for entry in entries if self._offered(name, entry.path)]
+
+    def _offered(self, name: str, path: str) -> bool:
+        """Whether a file may be shown at all, if the person can read it."""
         scope = self._scopes[name]
-        return revision, [
-            entry
-            for entry in entries
-            if not match_any(entry.path, SECRET)
-            and not match_any(entry.path, self._exclude)
-            and (scope is None or match_any(entry.path, scope))
-        ]
+        return (
+            not match_any(path, SECRET)
+            and not match_any(path, self._exclude)
+            and (scope is None or match_any(path, scope))
+        )
 
     def _shelf(self, name: str) -> Shelf:
         found = self._session.provider(name)
@@ -284,11 +294,33 @@ class Library:
                 raise named(source, error) from None
         if text is None:
             raise Invalid("this file is not text or is too large to show")
-        total = len(text.removesuffix("\n").split("\n"))
+        total = _lines(text)
         last = min(last or total, total)
         if not 1 <= first <= last:
             raise Invalid(f"this file has {total} lines")
         return _extract(document, text, first, last)
+
+    def past(self, source: str, path: str, revision: str) -> Extract:
+        """A whole file as it was at another revision."""
+        if source not in self._scopes or not self._offered(source, path):
+            raise NotFound("no such file, or it is not visible to you")
+        if not re.fullmatch(REF, revision):
+            raise Invalid("this is not a revision")
+        self._alive()
+        try:
+            shelf = self._shelf(source)
+            if not isinstance(shelf, SourceProvider):
+                raise Invalid("this source does not keep earlier revisions")
+            pinned = shelf.resolve(revision)
+            entry = next((item for item in shelf.files(pinned) if item.path == path), None)
+            if entry is None:
+                raise NotFound("this file did not exist at that revision")
+            text = self._read(source, pinned, entry)
+        except TurulError as error:
+            raise named(source, error) from None
+        if text is None:
+            raise Invalid("this file is not text or is too large to show")
+        return _extract(Document(source, pinned, entry), text, 1, _lines(text))
 
     def texts(self, documents: Iterable[Document]) -> dict[tuple[str, str], str]:
         """The stored text of documents that have any."""
@@ -313,6 +345,10 @@ def _scopes(context: Context, profile: str) -> dict[str, list[str] | None]:
     return found
 
 
+def _lines(text: str) -> int:
+    return len(text.removesuffix("\n").split("\n"))
+
+
 def _searchable(entry: FileEntry) -> bool:
     name = entry.path.rsplit("/", 1)[-1].lower()
     ending = name.rsplit(".", 1)[-1] if "." in name else ""
@@ -333,6 +369,7 @@ def _extract(
         document.entry.path,
         first,
         last,
+        _lines(text),
         title,
         "\n".join(text.split("\n")[first - 1 : last]),
         score,

@@ -72,11 +72,19 @@ def vector(path: str, title: str, text: str) -> str:
     return " ".join(f"'{word}':{','.join(places)}" for word, places in found.items())
 
 
-def terms(question: str, most: int = 16) -> list[str]:
-    """What to look for, as prefixes, so that a plural also finds the singular."""
+def keywords(question: str, most: int = 16) -> list[str]:
+    """The beginnings of the words to look for, so that a plural also finds the singular."""
     counted = Counter(word for word in words(question) if word not in COMMON and len(word) > 1)
-    found = dict.fromkeys(_stem(word) for word, _ in counted.most_common())
-    return [f"'{word}':*" if len(word) > 2 else f"'{word}'" for word in found][:most]
+    return [*dict.fromkeys(_stem(word) for word, _ in counted.most_common())][:most]
+
+
+def terms(question: str) -> list[str]:
+    """The same words for a PostgreSQL text search."""
+    return [f"'{word}':*" if len(word) > 2 else f"'{word}'" for word in keywords(question)]
+
+
+def is_prose(path: str) -> bool:
+    return path.lower().endswith(_PROSE)
 
 
 def _stem(word: str) -> str:
@@ -92,9 +100,8 @@ def _stem(word: str) -> str:
 
 def split(path: str, text: str) -> list[Passage]:
     lines = text.removesuffix("\n").split("\n")
-    prose = path.lower().endswith(_PROSE)
     found: list[Passage] = []
-    for first, last, title in _sections(lines) if prose else [(0, len(lines), "")]:
+    for first, last, title in _sections(lines) if is_prose(path) else [(0, len(lines), "")]:
         for start, end in _cut(lines, first, last):
             body = "\n".join(lines[start:end])
             if body.strip():

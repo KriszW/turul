@@ -18,7 +18,8 @@ from pydantic import (
 )
 
 Slug = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9-]{0,47}$")]
-Ref = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9@][A-Za-z0-9._/@=+-]{0,199}$")]
+REF = r"^[A-Za-z0-9@][A-Za-z0-9._/@=+-]{0,199}$"
+Ref = Annotated[str, StringConstraints(pattern=REF)]
 TicketKey = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")]
 RepoPath = Annotated[str, StringConstraints(min_length=1, max_length=1024)]
 
@@ -364,6 +365,102 @@ class Fact(Contract):
     observed_at: datetime
     sensitive: bool = False
     redacted: int = 0
+
+
+# --- lookups --------------------------------------------------------------
+
+Tool = Literal["search", "files", "open", "related", "history", "state", "rows"]
+Cell = str | int | float | bool | None
+
+
+class Condition(Contract):
+    """What a column of a row has to be. Numbers are written as text."""
+
+    field: str = Field(max_length=200)
+    op: Literal["is", "not", "has", "over", "under"]
+    value: str = Field(max_length=500)
+
+
+class Lookup(Contract):
+    """One thing to look up. Models, coding agents and people all use this fixed list.
+
+    - ``search``: passages, tickets and similar things about ``about``.
+    - ``files``: files whose path matches ``about``, such as ``*.sql``.
+    - ``open``: the thing named by ``reference``, from line ``first`` to ``last`` or only the
+      parts that have ``about``. ``revision`` opens a file as it was then.
+    - ``related``: what calls, uses, sends or receives the name in ``about``. Without a name,
+      what connects the source with others.
+    - ``history``: commits, by ``about`` or for the path in ``reference``.
+    - ``state``: how builds, deployments, workloads and similar things are now.
+    - ``rows``: rows of ``table`` that match ``filters`` and have ``about``, or their number by
+      ``group``.
+    """
+
+    tool: Tool
+    about: str = Field(default="", max_length=2000)
+    sources: list[str] = Field(default_factory=list, max_length=20)
+    reference: str = Field(default="", max_length=1100)
+    revision: str = Field(default="", max_length=200)
+    first: int = Field(default=0, ge=0)
+    last: int = Field(default=0, ge=0)
+    table: str = Field(default="", max_length=300)
+    since: str = Field(default="", max_length=40, description="ISO 8601, for example 2026-01-31")
+    until: str = Field(default="", max_length=40)
+    filters: list[Condition] = Field(default_factory=list, max_length=10)
+    group: list[str] = Field(default_factory=list, max_length=4)
+
+
+class SourceTable(Contract):
+    name: str
+    title: str
+    fields: list[str]
+    # Whether rows can be chosen by time.
+    timed: bool
+
+
+class Source(Contract):
+    """A system that can be asked, and how."""
+
+    name: Slug
+    kind: str
+    description: str
+    tools: list[Tool]
+    tables: list[SourceTable] = Field(default_factory=list)
+
+
+class Item(Contract):
+    """Something that was found, as the person who asked may see it."""
+
+    kind: str
+    source: Slug
+    title: str
+    # What people call it: a path or a reference such as SHOP-12.
+    place: str
+    details: dict[str, Cell] = Field(default_factory=dict)
+    text: str = ""
+    # Which lines of how many ``text`` has. Zero when it is not cut from anything.
+    first: int = 0
+    last: int = 0
+    total: int = 0
+    columns: list[str] = Field(default_factory=list)
+    rows: list[list[Cell]] = Field(default_factory=list)
+    # There is more than this.
+    cut: bool = False
+    at: datetime | None = None
+    url: str | None = None
+    # Shows it again, as it is then.
+    open: Lookup
+    # For the tokenizer.
+    people: list[Party] = Field(default_factory=list, exclude=True)
+    code: bool = Field(default=False, exclude=True)
+
+
+class Found(Contract):
+    items: list[Item] = Field(default_factory=list)
+    # What could not be read, and why.
+    gaps: list[str] = Field(default_factory=list)
+    # There are more matches than these.
+    cut: bool = False
 
 
 class ContextReport(Contract):

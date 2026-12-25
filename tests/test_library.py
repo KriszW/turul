@@ -4,7 +4,7 @@ import pytest
 
 from tests.conftest import needs_databases
 from tests.world import World
-from turul.errors import Invalid, NotFound
+from turul.errors import Denied, Invalid, NotFound
 from turul.knowledge.library import MAX_FILE, Library, decoded, exact
 from turul.storage import Files
 
@@ -293,3 +293,44 @@ def test_exact_text_in_a_question():
         "api/orders/{id}",
     ]
     assert exact("What does it do?") == [] == exact('"" "a"')
+
+
+def test_an_earlier_revision_is_opened_as_it_was(world, library):
+    repository = world.repository("orders")
+    before = repository.branches["main"]
+    world.commit("orders", {"docs/ordering.md": b"# Ordering\nNew.\n"})
+    found = library()
+    old = found.past("orders", "docs/ordering.md", before)
+    assert old.revision == before and old.text != "# Ordering\nNew."
+    assert found.open("orders", "docs/ordering.md").text == "# Ordering\nNew."
+    with pytest.raises(NotFound):
+        found.past("orders", "docs/never.md", before)
+    for revision in ("no-such-branch", "0" * 40):
+        with pytest.raises(NotFound):
+            found.past("orders", "docs/ordering.md", revision)
+    for revision in ("../main", "main?x=1", "-n"):
+        with pytest.raises(Invalid):
+            found.past("orders", "docs/ordering.md", revision)
+
+
+def test_an_earlier_revision_does_not_show_what_is_hidden_now(world, library):
+    before = world.commit("orders", {".env": b"KEY=zebra\n", "a.txt": b"one\n"})
+    found = library()
+    with pytest.raises(NotFound):
+        found.past("orders", ".env", before)
+    with pytest.raises(NotFound):
+        found.past("nowhere", "a.txt", before)
+    found = library("bob", without=("ledger",))
+    with pytest.raises(Denied, match="link an account"):
+        found.past("ledger", "ledger/accounts.py", "main")
+    with pytest.raises(NotFound):
+        found.past("storefront", "src/api.ts", "main")
+
+
+def test_only_the_named_sources_are_listed(world, database):
+    session = world.gate.session(world.link("alice").owner, world.context)
+    found = Library(session, world.context, "backend", Files(database), names=["orders"])
+    assert set(found.contributors) == {"orders"}
+    assert not any("/shipping" in request.path for request in world.sim.requests)
+    with pytest.raises(NotFound):
+        found.past("shipping", "README.md", "main")
