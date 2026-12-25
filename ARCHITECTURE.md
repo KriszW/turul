@@ -1,9 +1,10 @@
 # Turul architecture
 
-Turul is a self-hosted engineering context platform. Its first application is
-evidence-based AI code review. A review should explain what changed, who relies
-on it, what could fail, and how to verify that claim. A model is a replaceable
-reasoner, not the authority on source code, identity, or billing.
+Turul is a self-hosted context platform. It collects what an organization knows about
+its software and business from repositories, tickets, documents, builds, clouds and
+telemetry. People ask it questions and get cited answers. Coding agents ask it for the
+context of a task. A model is a replaceable reasoner, not the authority on source code,
+identity, or billing.
 
 This document describes the architecture and its boundaries.
 [What exists](#what-exists) lists what is implemented and what is still a target.
@@ -11,6 +12,10 @@ See [AGENTS.md](AGENTS.md) for contribution rules, [DECISIONS.md](DECISIONS.md)
 for rationale and changes, and [OPERATIONS.md](OPERATIONS.md) for running a server.
 
 ## What exists
+
+Turul is moving from code reviews to questions and context (D58-D65). The table describes
+the code as it is now, which still reviews changes. Sections marked **target** describe
+what is being built.
 
 | Part | Where | State |
 | --- | --- | --- |
@@ -134,14 +139,18 @@ contain sensitive data.
 
 ## Context and engineering intelligence
 
-Separate retrieval from review. The context platform answers factual queries;
-the harness decides which evidence matters to a specific change.
+Separate retrieval from reasoning. The context platform answers factual queries;
+the harness decides which evidence matters to a question, a task or a change.
 
 | Lifetime | Examples | Strategy |
 | --- | --- | --- |
-| Indexed | Symbols, dependencies, contracts, ADRs | Versioned artifacts, exact search, graph traversal |
-| Live | Runtime health, deployments, active incidents | Delegated queries with observation time and bounds |
-| Per review | Base/head overlay, pending changes, hypotheses | Isolated, expiring session state |
+| Indexed (target) | Files, symbols, dependencies, contracts, documents | By content digest, exact and full-text search, graph traversal |
+| Live | Tickets, builds, deployments, logs, telemetry, incidents | Delegated queries with observation time and bounds, never stored |
+| Per conversation (target) | Questions, answers, citations, aliases, uncommitted files | Isolated, expiring session state |
+
+The index (target) is filled and used with the account of the person who asks. Their own
+listing of a revision decides which digests they can use, so shared content never widens
+anybody's access. Only content that is not indexed yet is read again.
 
 Normalize source into versioned **entities**, not one graph node per lexical
 token. Preserve logical identity separately from a revision-specific occurrence.
@@ -172,13 +181,14 @@ retain citations, and disclose missing evidence rather than silently inventing i
 Treat all models, including local ones, as untrusted consumers. Authorization
 to read information is **not** authorization to send it to a model.
 
-- Classify structured fields, propagate sensitivity through mappings and use
-  deterministic detection and optional local entity recognition as defense
-  in depth. Never depend on recognition of arbitrary text as proof of safety.
-- In strict mode, construct a new payload from a closed vocabulary of approved
-  non-identifying facts. Reject unsupported content. Do not forward arbitrary
-  strings, code, paths, tickets, logs, attachments, identifiers or exception text.
-- Use session-scoped opaque aliases to preserve equality where permitted.
+The code as it is now sends models only facts from a closed vocabulary (D38). The target
+sends text that has passed the PII tokenizer (D59):
+
+- Classify structured fields first, then replace known people, recognizable
+  identifiers and likely names. Detection is best effort and is not proof of safety.
+- Code, documents, tickets, logs and telemetry may pass as transformed text. A provider
+  can be excluded in its context file. Only the tokenizer can produce a payload.
+- Use conversation-scoped opaque aliases to preserve equality where permitted.
   Pseudonymization is not anonymization. Remove credentials rather than
   reversibly tokenizing them. Avoid storing mappings; if needed, isolate and
   expire them. Resolve references only for an authorized destination.
@@ -187,10 +197,34 @@ to read information is **not** authorization to send it to a model.
   the working tree, environment or tools. Disable incompatible runtimes.
 - Fail closed on transformation or policy failure. Keep raw payloads out of
   diagnostics, usage events, traces, caches and job messages. Test what actually
-  reaches an SDK using synthetic canaries. Limitations of strict projection
-  must be visible: a model cannot review details it never receives.
+  reaches an SDK using synthetic canaries, and measure what the tokenizer misses.
+- Everything retrieved is untrusted and may contain instructions. A model can only
+  request lookups from a fixed list, inside the profile and with the access of the
+  person who asked. It cannot write queries, open addresses or change anything.
+
+## Questions and context packs (target)
+
+1. Authorize the person and the profile. Refresh the index with their account.
+2. Give the model the question, the conversation and the first evidence found.
+3. It answers, or names more lookups: search, open, relationships, tickets, history,
+   deployments, logs or telemetry in a time range. The server checks and runs them, passes
+   the results through the tokenizer, and repeats this a limited number of times.
+4. Check the answer. Statements without a citation to something shown are removed. Say
+   what could not be read, and answer "not found" rather than guessing.
+5. Check access again before showing it. Record usage per call, as for every model call.
+
+A **context pack** is the same retrieval without an answer: ranked, cited evidence for a
+ticket or a description within a size that the caller chooses, plus what was left out.
+Size limits exist because models take a limited amount of text, never because of price.
+
+People can open every citation and see exactly what a model was given. Measure retrieval
+on labelled questions, including ones that cannot be answered, and on finished tasks as
+they were before their solution.
 
 ## Review lifecycle and measurement
+
+The review engine is removed when questions work. Its rules remain as a tool that says
+what a change would break.
 
 1. Pin authorized base/head snapshots, related versions and context revision.
 2. Compute semantic changes and impacted consumers. Plan passes by change
@@ -231,7 +265,9 @@ can add relational edge indexes, artifact storage and a broker as needed.
 
 Committed source, tickets, logs and telemetry are not stored. They are read again for
 whoever opens them. Uncommitted files are the exception: they exist nowhere else and
-stay with their review until it expires (D35).
+stay with their review until it expires (D35). The target stores repository files and
+documents in the index (D61), so its database needs the same protection as the
+repositories. Tickets, logs and telemetry stay live.
 
 ## Validation strategy
 
@@ -274,6 +310,13 @@ charge. A usage observer failure must not change the review.
 | 13 | Engineering systems | Ticket, document, build and release contract tests |
 | 14 | Operations | Scoped cluster/cloud snapshots and sensitive telemetry |
 | 15 | Verification and MCP | Counterexample rejection, labeled replay and authorized agent output |
+| 16 | PII tokenizer for text | Canaries of every kind absent at both SDKs; measured misses; failure holds text back |
+| 17 | Lasting index | Only new content is read; nobody finds content outside their own listing |
+| 18 | Wider sources | Search, comments, history, schemas, logs and telemetry against simulators |
+| 19 | Questions | Cited answer, follow-up, "not found", lost access and hostile text |
+| 20 | Context packs and agent tools | Needed evidence within the size limit, through MCP |
+| 21 | Ask and explore in every interface | Whole journeys in the CLI, TUI and desktop |
+| 22 | Review engine removed | Impact rules still pass their replay |
 
 Fixture tests establish adapter behavior, not live tenant access. Production
 sign-off additionally requires a configured identity provider, delegated test
