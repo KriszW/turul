@@ -4,6 +4,7 @@ pub mod program;
 mod repository;
 mod scratch;
 pub mod stub;
+mod terminal;
 pub mod tls;
 pub mod turul;
 
@@ -11,5 +12,6 @@ pub use program::Program;
 pub use repository::Repository;
 pub use scratch::Scratch;
 pub use stub::{Answer, Request, Stub};
+pub use terminal::Terminal;
 pub use tls::Authority;
 pub use turul::Turul;

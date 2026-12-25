@@ -5161,7 +5161,6 @@ dependencies = [
  "anstyle",
  "clap",
  "jiff",
- "portable-pty",
  "ratatui",
  "rmcp",
  "rpassword",
@@ -5172,7 +5171,6 @@ dependencies = [
  "turul-testkit",
  "unicode-width",
  "uuid",
- "vt100",
 ]
 
 [[package]]
@@ -5210,10 +5208,12 @@ version = "0.2.0"
 dependencies = [
  "graviola",
  "libtest-mimic",
+ "portable-pty",
  "rcgen",
  "rustls",
  "rustls-graviola",
  "serde_json",
+ "vt100",
 ]
 
 [[package]]

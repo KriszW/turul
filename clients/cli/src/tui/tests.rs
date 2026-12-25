@@ -396,7 +396,8 @@ fn the_graph_can_be_centred_on_a_node() {
     }
     desk.sees("within 1 step of");
     desk.press(KeyCode::Char('0'));
-    desk.loses("within");
+    let screen = desk.sees("3 nodes");
+    assert!(!screen.contains("within"), "{screen}");
     assert_eq!(last(&desk).0, None);
 }
 

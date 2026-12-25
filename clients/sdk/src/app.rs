@@ -162,6 +162,26 @@ impl Open {
         }
     }
 
+    /// The place of the file that was asked for among the changed files.
+    pub fn file_index(&self) -> Option<usize> {
+        let diff = self.diff.value.as_ref()?;
+        match &self.file.1 {
+            Some(path) => diff.files.iter().position(|file| file.path == *path),
+            None => diff.selected,
+        }
+    }
+
+    /// True when the lines in `diff` are those of the file that was asked for, and not
+    /// of the one before it.
+    pub fn has_file(&self) -> bool {
+        let Some(diff) = &self.diff.value else {
+            return false;
+        };
+        let is_source = self.file.0.as_ref().is_none_or(|name| diff.source == *name);
+        let is_file = self.file.1.is_none() || self.file_index() == diff.selected;
+        is_source && is_file
+    }
+
     /// True when the review has results that can be looked at.
     pub fn has_result(&self) -> bool {
         let review = self.review.value.as_ref();
@@ -948,7 +968,12 @@ impl App {
                         let source = source.as_ref().map(Text::raw);
                         client.diff(id, source, path.as_ref().map(Text::raw))
                     },
-                    |_| {},
+                    |app| {
+                        // Without an answer there is nothing to show about the new file.
+                        if let Some(open) = app.open.as_mut().filter(|open| !open.has_file()) {
+                            open.diff.value = None;
+                        }
+                    },
                 );
             }
             Section::Graph => {
@@ -985,6 +1010,7 @@ impl App {
         if let Some(open) = &mut self.open {
             open.focus = node;
             open.depth = depth;
+            open.graph.value = None;
             self.refresh(Section::Graph);
         }
     }

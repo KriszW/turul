@@ -62,14 +62,6 @@ fn claims(result: &ReviewResult) -> impl Iterator<Item = (&'static str, &Finding
     findings.chain(signals).chain(refuted)
 }
 
-/// The place of the file that is shown, or was asked for, among the changed files.
-fn file_index(open: &Open, diff: &Diff) -> Option<usize> {
-    let asked = open.file.1.as_ref();
-    asked
-        .and_then(|path| diff.files.iter().position(|file| file.path == *path))
-        .or(diff.selected)
-}
-
 impl Ui {
     // --- keys -------------------------------------------------------------------------
 
@@ -174,7 +166,7 @@ impl Ui {
         }
         let Some(diff) = &open.diff.value else { return };
         let file = |by: usize| {
-            let at = file_index(open, diff)?.min(diff.files.len());
+            let at = open.file_index()?;
             let next = (at + by).checked_rem(diff.files.len())?;
             let path = diff.files[next].path.clone();
             Some((diff.source.clone(), Some(path)))
@@ -490,7 +482,7 @@ fn draw_diff(
     }
 
     let mut head = Line::from(diff.source.line()).bold();
-    if let Some(at) = file_index(open, diff)
+    if let Some(at) = open.file_index()
         && let Some(file) = diff.files.get(at)
     {
         let found = match file.findings {
@@ -539,7 +531,8 @@ fn draw_diff(
     let half = side.width();
     let title = format!(" {}\u{2502}{}", fit("base", half), fit("head", half));
     frame.render_widget(Line::from(title).dim(), names);
-    let shown = diff.rows.iter().skip(look.scroll).take(height);
+    let rows: &[DiffRow] = if open.has_file() { &diff.rows } else { &[] };
+    let shown = rows.iter().skip(look.scroll).take(height);
     let lines: Vec<_> = shown.clone().map(|row| side.line(row)).collect();
     frame.render_widget(Paragraph::new(lines), body);
 

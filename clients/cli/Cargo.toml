@@ -24,9 +24,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
-portable-pty.workspace = true
 turul-testkit.workspace = true
-vt100.workspace = true
 
 [[test]]
 name = "cli"
@@ -34,6 +32,10 @@ harness = false
 
 [[test]]
 name = "mcp"
+harness = false
+
+[[test]]
+name = "terminal"
 harness = false
 
 [lints]

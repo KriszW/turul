@@ -392,6 +392,26 @@ fn an_outage_keeps_what_is_known_and_passes() {
 }
 
 #[test]
+fn an_outage_does_not_show_one_file_as_another() {
+    let mut desk = signed_in();
+    desk.app.show(FINISHED.parse().unwrap());
+    desk.until("the review", finished);
+    desk.app.need(Section::Diff);
+    desk.until("a file", |app| app.open.as_ref().unwrap().has_file());
+    let call = format!("GET /v1/reviews/{FINISHED}/diff");
+    let outage = Answer::error(503, "unavailable", "away");
+    desk.turul.world().answer(&call, outage);
+    let (orders, startup) = (Text::from("orders"), Text::from("src/Startup.cs"));
+    desk.app.show_file(Some(orders), Some(startup));
+    let open = desk.app.open.as_ref().unwrap();
+    assert!(open.file_index() == Some(1) && !open.has_file());
+    desk.until("the failure", |app| {
+        app.open.as_ref().unwrap().diff.error.is_some()
+    });
+    assert!(desk.app.open.as_ref().unwrap().diff.value.is_none());
+}
+
+#[test]
 fn a_late_answer_does_not_replace_a_newer_one() {
     let mut desk = signed_in();
     let call = format!("GET /v1/reviews/{FINISHED}");
