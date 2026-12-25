@@ -28,6 +28,7 @@ from .api import Services, create_app
 from .errors import Invalid, TurulError, Unavailable
 from .identity import Authenticator, Grants, Oidc, Principal
 from .inference import check_models, open_model
+from .intelligence.isolated import hide_memory
 from .logs import configure, failure
 from .providers.sdk import ProviderEnv
 from .settings import Settings, is_loopback, need
@@ -187,6 +188,7 @@ def _api(options: argparse.Namespace) -> None:
 
 def _worker(options: argparse.Namespace) -> None:
     settings = Settings.from_env()
+    hide_memory()
     parts = _open(settings)
     try:
         check_models(settings, parts.context)

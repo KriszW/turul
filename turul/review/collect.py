@@ -19,6 +19,7 @@ from ..access import Session, named
 from ..contracts import Fact, PendingFile, Pin, ReviewRequest, Selection, SourceCoverage
 from ..errors import Invalid, NotFound, TooLarge, TurulError
 from ..intelligence.analyze import Analyzer, Snapshot, supported
+from ..intelligence.isolated import Parsers
 from ..intelligence.rules import Comparison
 from ..providers.sdk import FactProvider, FactQuery, FileEntry, match_any
 from ..workspace import Context, ProfileFile
@@ -152,40 +153,41 @@ class Collector:
 
         pending = {item.path: item for item in request.pending}
         pins, pairs, coverage, changes = [], {}, [], []
-        analyzer = Analyzer()
-        for item in selected:
-            self._alive()
-            primary = item.name == profile.source
-            overlay = pending if primary else {}
-            head = item.head + (f"+{pending_digest(request.pending)}" if overlay else "")
-            before = self._snapshot(profile, item.name, item.base, item.before, read)
-            after = self._snapshot(profile, item.name, item.head, item.after, read)
-            after = self._overlay(profile, after, head, overlay)
-            analyzed = analyzer.pair(item.name, before, after)
-            pairs[item.name] = (analyzed.base, analyzed.head)
-            pins.append(
-                Pin(
-                    source=item.name,
-                    base=item.base,
-                    head=head,
-                    role="primary" if primary else "related",
-                )
-            )
-            changes += _changes(item, overlay)
-            for side, snapshot, unparsed in (
-                ("base", before, analyzed.unparsed[0]),
-                ("head", after, analyzed.unparsed[1]),
-            ):
-                coverage.append(
-                    SourceCoverage(
+        with Parsers(self._alive) as parsers:
+            analyzer = Analyzer(parsers)
+            for item in selected:
+                self._alive()
+                primary = item.name == profile.source
+                overlay = pending if primary else {}
+                head = item.head + (f"+{pending_digest(request.pending)}" if overlay else "")
+                before = self._snapshot(profile, item.name, item.base, item.before, read)
+                after = self._snapshot(profile, item.name, item.head, item.after, read)
+                after = self._overlay(profile, after, head, overlay)
+                analyzed = analyzer.pair(item.name, before, after)
+                pairs[item.name] = (analyzed.base, analyzed.head)
+                pins.append(
+                    Pin(
                         source=item.name,
-                        side=side,  # type: ignore[arg-type]
-                        analyzed=len(snapshot.files) - len(unparsed),
-                        unsupported=snapshot.unsupported,
-                        unparsed=unparsed,
-                        oversized=sorted(snapshot.oversized),
+                        base=item.base,
+                        head=head,
+                        role="primary" if primary else "related",
                     )
                 )
+                changes += _changes(item, overlay)
+                for side, snapshot, unparsed in (
+                    ("base", before, analyzed.unparsed[0]),
+                    ("head", after, analyzed.unparsed[1]),
+                ):
+                    coverage.append(
+                        SourceCoverage(
+                            source=item.name,
+                            side=side,  # type: ignore[arg-type]
+                            analyzed=len(snapshot.files) - len(unparsed),
+                            unsupported=snapshot.unsupported,
+                            unparsed=unparsed,
+                            oversized=sorted(snapshot.oversized),
+                        )
+                    )
         return Material(
             title=selected[0].title,
             pins=pins,
