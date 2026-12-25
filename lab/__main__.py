@@ -13,6 +13,7 @@ from pathlib import Path
 
 from .environment import PORT, ROOT, STATE, WINDOWS, Environment, LabError
 from .people import Person
+from .simulator.core import MODES
 
 INTRODUCTION = """
 The lab is ready. Everything in it is synthetic.
@@ -30,6 +31,20 @@ In another terminal, from the repository:
   turul review 102 --profile backend
 
 Changes to try in 'backend': 101 to 106. 'python -m lab check' does all of this for you.
+"""
+
+CONTROLS = """
+fail path=^/jira status=503     let the paths that match answer with an error;
+                                delay=4 makes them slow, times=3 ends it by itself
+recover                         end every failure
+deny user=alice resource=orders take a repository or a system away from a person
+sign-out user=alice             end the sign-ins at the providers; with renewable=true
+                                they can still be renewed
+model mode=refuse               let the model misbehave. The modes are
+                                {modes}
+live token_lifetime=60          give new sign-ins fewer seconds
+requests path=^/anthropic       print what the systems were asked
+reset                           go back to the start, which also ends every sign-in
 """
 
 
@@ -182,10 +197,15 @@ def main() -> int:
         ("check", _check, "sign in, link accounts and review three changes"),
     ):
         commands.add_parser(name, help=text).set_defaults(run=run)
-    control = commands.add_parser("control", help="change how the simulated systems behave")
+    control = commands.add_parser(
+        "control",
+        help="change how the simulated systems behave",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=CONTROLS.format(modes=", ".join(MODES)).strip(),
+    )
     control.add_argument(
         "action",
-        choices=["requests", "reset", "deny", "sign-out", "fail", "recover", "model", "live"],
+        choices=["fail", "recover", "deny", "sign-out", "model", "live", "requests", "reset"],
     )
     control.add_argument("values", nargs="*", metavar="name=value")
     control.set_defaults(run=_control)

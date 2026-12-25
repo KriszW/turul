@@ -292,12 +292,16 @@ class Environment:
 
     def control(self, action: str, **body: Any) -> Any:
         """Change how the simulated systems behave, or read what they were asked."""
-        with httpx.Client(verify=self.verify, trust_env=False, timeout=30) as client:
-            url = f"{self.simulator}/control/{action}"
-            read = action in ("requests", "health")
-            answer = client.get(url) if read else client.post(url, json=body)
-            answer.raise_for_status()
-            return answer.json()
+        url = f"{self.simulator}/control/{action}"
+        try:
+            with httpx.Client(verify=self.verify, trust_env=False, timeout=30) as client:
+                read = action in ("requests", "health")
+                answer = client.get(url, params=body) if read else client.post(url, json=body)
+                if answer.status_code == 400:
+                    raise LabError(answer.json()["message"])
+                return answer.raise_for_status().json()
+        except httpx.HTTPError as error:
+            raise LabError(f"the simulator does not answer: {error}") from None
 
     def __enter__(self) -> Environment:
         try:

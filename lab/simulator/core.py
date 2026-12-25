@@ -108,6 +108,17 @@ SERVICES = (
     "prometheus",
     "anthropic",
 )
+MODES = (
+    "careful",
+    "dissent",
+    "unsure",
+    "refute",
+    "uncited",
+    "ungrounded",
+    "malformed",
+    "refuse",
+    "cut-off",
+)
 
 
 class Simulator:
@@ -154,8 +165,10 @@ class Simulator:
     # --- request handling ---------------------------------------------------
 
     def handle(self, request: Request) -> Response:
+        # The controls must work whatever is broken, or nothing could be repaired.
+        control = request.path.startswith("/control/")
         # A slow system must not make every other system slow.
-        for rule in self.failures:
+        for rule in [] if control else self.failures:
             if (
                 rule.get("delay")
                 and rule.get("times") != 0
@@ -163,10 +176,10 @@ class Simulator:
             ):
                 time.sleep(rule["delay"])
         with self.lock:
-            if not request.path.startswith("/control"):
+            if not control:
                 self.requests.append(request)
             try:
-                if failure := self._failure(request):
+                if not control and (failure := self._failure(request)):
                     return failure
                 for method, pattern, service, handler in ROUTES:
                     match = pattern.match(request.path)
@@ -224,6 +237,10 @@ class Simulator:
         return found
 
 
+def _wrong(message: str) -> Response:
+    return reply({"message": message}, 400)
+
+
 @route("GET", r"/control/requests")
 def _requests(sim: Simulator, request: Request) -> Response:
     wanted = request.one("path")
@@ -250,6 +267,10 @@ def _reset(sim: Simulator, request: Request) -> Response:
 @route("POST", r"/control/deny")
 def _deny(sim: Simulator, request: Request) -> Response:
     body = request.json()
+    if body.get("user") not in USERS:
+        return _wrong(f"user must be one of {', '.join(USERS)}")
+    if body.get("resource") not in (resources := [*sim.shop, *SERVICES, "*"]):
+        return _wrong(f"resource must be one of {', '.join(resources)}")
     sim.denied.add((body["user"], body["resource"]))
     return reply({})
 
@@ -258,6 +279,8 @@ def _deny(sim: Simulator, request: Request) -> Response:
 def _sign_out(sim: Simulator, request: Request) -> Response:
     """End a person's provider sign-ins early, for good unless they are ``renewable``."""
     body = request.json()
+    if body.get("user") not in USERS:
+        return _wrong(f"user must be one of {', '.join(USERS)}")
     for refresh, held in list(sim.renewals.items()):
         if held["user"] == body["user"] and held["service"] != "oidc":
             sim.sessions.pop(held["token"], None)
@@ -268,7 +291,16 @@ def _sign_out(sim: Simulator, request: Request) -> Response:
 
 @route("POST", r"/control/fail")
 def _fail(sim: Simulator, request: Request) -> Response:
-    sim.failures.append(request.json())
+    rule = request.json()
+    try:
+        re.compile(rule.get("path") or 0)
+    except (TypeError, re.error):
+        return _wrong("path must be a regular expression, such as ^/jira")
+    if not all(isinstance(rule.get(name, 0), int | float) for name in ("status", "delay", "times")):
+        return _wrong("status, delay and times must be numbers")
+    if not rule.get("status") and not rule.get("delay"):
+        return _wrong("a failure needs a status, such as 503, or a delay in seconds")
+    sim.failures.append(rule)
     return reply({})
 
 
@@ -280,7 +312,10 @@ def _recover(sim: Simulator, request: Request) -> Response:
 
 @route("POST", r"/control/model")
 def _model(sim: Simulator, request: Request) -> Response:
-    sim.model = request.json()
+    body = request.json()
+    if body.get("mode") not in MODES:
+        return _wrong(f"mode must be one of {', '.join(MODES)}")
+    sim.model = body
     return reply({})
 
 
