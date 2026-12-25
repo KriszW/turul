@@ -444,6 +444,17 @@ class Database:
                where reviews.id = review_id and state not in ('queued', 'running')"""
         )
         self._run("delete from heartbeats where seen_at < now() - interval '1 day'")
+        self._run(
+            """delete from accounts
+               where not renewable and expires_at < now() - interval '1 day'"""
+        )
+
+    def forget(self, owner: str) -> tuple[int, int]:
+        """Remove a person's accounts and reviews. Usage stays, without who it was."""
+        with self._connection() as connection:
+            accounts = connection.execute("delete from accounts where owner = %s", (owner,))
+            reviews = connection.execute("delete from reviews where owner = %s", (owner,))
+            return accounts.rowcount, reviews.rowcount
 
     # --- accounts -------------------------------------------------------------
 

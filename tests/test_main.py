@@ -11,9 +11,11 @@ import yaml
 
 from tests.conftest import needs_databases
 from tests.world import copy_context
-from turul.contracts import BearerCredential
+from turul.contracts import BearerCredential, ReviewRequest, Selection
 from turul.errors import Denied
+from turul.identity import Principal
 from turul.main import main
+from turul.storage import Database
 from turul.vault import Vault, new_key
 
 
@@ -199,6 +201,29 @@ class TestDatabases:
         )
         with psycopg.connect(runtime) as connection:
             assert connection.execute("select count(*) from reviews").fetchone() == (0,)
+
+    def test_a_person_who_left_is_forgotten_and_nobody_else(self, server, empty_postgres, mongo):
+        assert server("migrate", POSTGRES=empty_postgres, MONGO=mongo)[0] == 0
+        assert "TURUL_OIDC_ISSUER is not set" in server("forget", "alice")[2]
+        identity = {"issuer": "https://login.example", "audience": "turul", "method": "oidc"}
+        owners = {name: Principal(subject=name, **identity).owner for name in ("alice", "bob")}
+        database = Database(empty_postgres).open()
+        try:
+            for owner in owners.values():
+                database.put_account(owner, "orders", b"sealed", None, False)
+                request = ReviewRequest(profile="backend", selection=Selection(change=1))
+                review = database.submit(owner, {}, request, "", "revision")
+                database.start_call(review, owner, review, "review", "anthropic", "model")
+            sign_in = {"OIDC_ISSUER": identity["issuer"], "OIDC_AUDIENCE": "turul"}
+            code, out, err = server("forget", "alice", **sign_in)
+            assert code == 0 and "removed 1 linked accounts and 1 reviews" in out, err
+            assert not database.accounts(owners["alice"])
+            assert not database.list(owners["alice"], 10)
+            assert len(database.usage(owners["alice"], None, 10)) == 1
+            assert database.accounts(owners["bob"]) and database.list(owners["bob"], 10)
+            assert "removed 0 linked accounts and 0 reviews" in server("forget", "alice")[1]
+        finally:
+            database.close()
 
     def test_an_unprepared_database_is_not_used(self, server, empty_postgres, mongo):
         code, _, err = server("worker", POSTGRES=empty_postgres, MONGO=mongo)

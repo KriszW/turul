@@ -172,6 +172,19 @@ def test_the_requesters_identity_is_dropped_once_it_is_no_longer_needed(database
     assert rows == [(waiting,)]
 
 
+def test_accounts_that_can_never_work_again_are_removed(database):
+    now = datetime.now(UTC)
+    for name, expires, renewable in (
+        ("lasting", None, False),
+        ("expired-today", now - timedelta(hours=1), False),
+        ("renewable", now - timedelta(days=9), True),
+        ("useless", now - timedelta(days=2), False),
+    ):
+        database.put_account("alice", name, b"sealed", expires, renewable)
+    database.purge()
+    assert database.accounts("alice").keys() == {"lasting", "expired-today", "renewable"}
+
+
 def test_a_review_that_keeps_crashing_workers_is_given_up(database):
     review = submit(database)
     for _ in range(3):

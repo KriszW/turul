@@ -26,7 +26,7 @@ from .access import Gate
 from .accounts import Accounts
 from .api import Services, create_app
 from .errors import Invalid, TurulError, Unavailable
-from .identity import Authenticator, Grants, Oidc
+from .identity import Authenticator, Grants, Oidc, Principal
 from .inference import check_models, open_model
 from .logs import configure, failure
 from .providers.sdk import ProviderEnv
@@ -238,6 +238,26 @@ def _check(options: argparse.Namespace) -> None:
     print("the configuration is valid")
 
 
+def _forget(options: argparse.Namespace) -> None:
+    settings = Settings.from_env()
+    if not (settings.oidc_issuer and settings.oidc_audience):
+        raise Invalid("TURUL_OIDC_ISSUER is not set, so nobody can be identified")
+    person = Principal(
+        issuer=settings.oidc_issuer,
+        audience=settings.oidc_audience,
+        subject=options.subject,
+        method="oidc",
+    )
+    database = Database(settings.postgres.get_secret_value())
+    try:
+        database.open()
+        database.check()
+        accounts, reviews = database.forget(person.owner)
+    finally:
+        database.close()
+    print(f"removed {accounts} linked accounts and {reviews} reviews")
+
+
 def _new_key(options: argparse.Namespace) -> None:
     """Create a vault key file, or put a new key in front of the ones it has."""
     path: Path = options.file
@@ -277,6 +297,9 @@ def parser() -> argparse.ArgumentParser:
     prepare.set_defaults(run=_migrate)
     check = commands.add_parser("check", help="check the configuration without using it")
     check.set_defaults(run=_check)
+    forget = commands.add_parser("forget", help="remove a person's linked accounts and reviews")
+    forget.add_argument("subject", help="the person's subject, as in the grants")
+    forget.set_defaults(run=_forget)
     key = commands.add_parser("new-key", help="create or rotate the key for linked accounts")
     key.add_argument("file", type=Path)
     key.set_defaults(run=_new_key)
