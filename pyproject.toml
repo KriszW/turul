@@ -43,6 +43,7 @@ testpaths = ["tests"]
 addopts = "-ra"
 markers = [
   "integration: needs disposable PostgreSQL and MongoDB",
+  "e2e: starts the whole lab, which needs Docker",
   "runtime: needs the downloaded Copilot runtime",
 ]
 
