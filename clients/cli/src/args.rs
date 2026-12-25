@@ -138,6 +138,8 @@ pub enum Command {
         #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(u16).range(1..=1000))]
         limit: u16,
     },
+    /// Serve review evidence to a coding agent over standard input and output.
+    Mcp,
 }
 
 #[derive(Debug, Args)]

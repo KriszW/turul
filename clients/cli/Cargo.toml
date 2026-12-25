@@ -33,5 +33,9 @@ vt100.workspace = true
 name = "cli"
 harness = false
 
+[[test]]
+name = "mcp"
+harness = false
+
 [lints]
 workspace = true

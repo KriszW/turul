@@ -69,16 +69,21 @@ impl Program {
         self.state.path()
     }
 
-    pub fn start(&self, arguments: &[&str]) -> Running {
-        let mut child = Command::new(&self.file)
+    /// The program with everything around it, for tests that talk to it while it runs.
+    pub fn command(&self, arguments: &[&str]) -> Command {
+        let mut command = Command::new(&self.file);
+        command
             .args(arguments)
             .envs(self.variables.iter().map(|(name, value)| (name, value)))
             .current_dir(&self.directory)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("the program starts");
+            .stderr(Stdio::piped());
+        command
+    }
+
+    pub fn start(&self, arguments: &[&str]) -> Running {
+        let mut child = self.command(arguments).spawn().expect("the program starts");
         let out = read(child.stdout.take().expect("the output is a pipe"));
         let err = read(child.stderr.take().expect("the errors are a pipe"));
         Running { child, out, err }
