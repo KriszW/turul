@@ -107,6 +107,21 @@ def test_the_best_ticket_is_found_with_its_remarks(world, desk):
     assert "everywhere" in item.text and "both names" not in item.text
 
 
+def test_accents_make_no_difference(world, desk):
+    text = "A törlést csak munkatárs végezheti.\n"
+    world.sim.company["tickets"]["SHOP-19"]["text"] = text
+    written = "# Szabály\n" + "más sor\n" * 40 + text
+    world.commit("orders", {"docs/torles.md": written.encode()})
+    found = desk()
+    for asked in ("Ki végezheti a törlést?", "ki vegezheti a torlest"):
+        hits = places(look(found, "search", about=asked))
+        assert ("orders", "docs/torles.md") in hits
+        # Jira itself has to be asked with the accents.
+        assert (("tickets", "SHOP-19") in hits) == ("ö" in asked)
+        shown = look(found, "open", reference="docs/torles.md", about=asked)
+        assert text.strip() in shown.items[0].text and shown.items[0].first > 30
+
+
 def test_whatever_was_found_can_be_opened_again(desk):
     found = desk()
     for item in look(found, "search", about="cancel an order").items:

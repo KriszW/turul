@@ -2,7 +2,16 @@
 
 import pytest
 
-from turul.knowledge.passages import CHARACTERS, LINES, keywords, split, terms, vector, words
+from turul.knowledge.passages import (
+    CHARACTERS,
+    LINES,
+    keywords,
+    split,
+    spoken,
+    terms,
+    vector,
+    words,
+)
 
 
 def test_names_are_found_whole_and_by_their_parts():
@@ -74,3 +83,18 @@ def test_other_forms_of_a_word_are_found(asked, written):
 
 def test_short_words_keep_their_last_letters():
     assert keywords("billing passes") == ["bill", "pass"]
+
+
+def test_the_whole_words_behind_a_keyword_are_kept_as_they_were_written():
+    asked = "Why was a Törlés cancelled, or its cancellation of OrderPlaced?"
+    assert spoken(asked) == {
+        "torl": ("törlés",),
+        "cancel": ("cancelled", "cancellation"),
+        "orderplac": ("orderplaced",),
+        "order": ("order",),
+        "plac": ("placed",),
+    }
+    assert {*spoken(asked)} == {*keywords(asked)}
+    # An accent can also be written as a character of its own.
+    assert spoken("to\u0308rle\u0301s") == {"torl": ("törlés",)}
+    assert spoken("is it the") == {} == spoken("")

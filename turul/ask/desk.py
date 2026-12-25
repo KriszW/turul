@@ -21,7 +21,7 @@ from ..access import Session, named
 from ..contracts import Cell, Fact, Found, Item, Lookup, Source, SourceTable, Tool
 from ..errors import Invalid, NotFound, TurulError
 from ..knowledge.library import Document, Extract, Library, exact
-from ..knowledge.passages import is_prose, keywords, split
+from ..knowledge.passages import is_prose, keywords, plain, split, spoken
 from ..knowledge.relations import End, Link, Relations
 from ..providers.sdk import (
     FactProvider,
@@ -261,7 +261,7 @@ class Desk:
         since, until = self._range(lookup)
         shelves = self._able(lookup, Shelf)
         passages = self.library.search(lookup.about, shelves, PASSAGES + 1) if shelves else []
-        query = Search(tuple(words[:8]), since, until, MATCHES + 1)
+        query = Search(tuple(words[:8]), since, until, MATCHES + 1, spoken(lookup.about))
         live = self._able(lookup, Searchable)
         answers = self._each(live, lambda name: self._matches(name, query))
         items = [self._extract(found) for found in passages[:PASSAGES]]
@@ -704,7 +704,7 @@ def _around(lines: list[str], start: int, stop: int, about: str, most: int) -> P
     numbers = [n for n in range(start, stop + 1) if wanted in lines[n - 1].casefold()]
     if not numbers and (words := keywords(about)):
         begins = _beginning(words)
-        numbers = [n for n in range(start, stop + 1) if begins.search(lines[n - 1])]
+        numbers = [n for n in range(start, stop + 1) if begins.search(plain(lines[n - 1]))]
     if not numbers:
         raise NotFound("it was opened, but nothing in it matches")
     shown: list[int] = []
@@ -731,7 +731,7 @@ def passage(text: str, words: Sequence[str], most: int = EXCERPT) -> Page:
     begins = _beginning(words)
 
     def score(part: Any) -> int:
-        return len({match.group().casefold() for match in begins.finditer(part.text)})
+        return len({match.group().casefold() for match in begins.finditer(plain(part.text))})
 
     part = max(split("", text), key=lambda item: (score(item), -item.first))
     return paged(text, part.first, part.last, most=most)
@@ -749,9 +749,9 @@ def _about(facts: Iterable[Fact], words: Sequence[str], most: int) -> list[Fact]
             fact
             for fact in facts
             if begins.search(
-                " ".join([fact.title, fact.reference, *map(str, fact.attributes.values())])
+                plain(" ".join([fact.title, fact.reference, *map(str, fact.attributes.values())]))
             )
-            or begins.search(fact.text or "")
+            or begins.search(plain(fact.text or ""))
         ),
         Search(tuple(words), most=most),
     )

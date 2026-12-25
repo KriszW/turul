@@ -43,6 +43,8 @@ class Passage:
 
 def plain(text: str) -> str:
     """The same text without accents."""
+    if text.isascii():
+        return text
     found = unicodedata.normalize("NFKD", text)
     return "".join(char for char in found if not unicodedata.combining(char))
 
@@ -76,6 +78,18 @@ def keywords(question: str, most: int = 16) -> list[str]:
     """The beginnings of the words to look for, so that a plural also finds the singular."""
     counted = Counter(word for word in words(question) if word not in COMMON and len(word) > 1)
     return [*dict.fromkeys(_stem(word) for word, _ in counted.most_common())][:most]
+
+
+def spoken(question: str) -> dict[str, tuple[str, ...]]:
+    """The whole words behind each keyword, for systems that do not know beginnings or accents."""
+    found: dict[str, dict[str, None]] = {}
+    for match in _WORD.finditer(unicodedata.normalize("NFC", question)):
+        whole = match.group().lower().strip("_")
+        for word in words(match.group()):
+            if word not in COMMON and len(word) > 1:
+                said = whole if plain(whole).casefold() == word else word
+                found.setdefault(_stem(word), {})[said] = None
+    return {word: tuple(said) for word, said in found.items()}
 
 
 def terms(question: str) -> list[str]:

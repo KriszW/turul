@@ -43,6 +43,7 @@ from ..contracts import (
     Party,
 )
 from ..errors import Denied, Invalid, NotFound, Refused, TooLarge, TurulError, Unavailable
+from ..knowledge.passages import plain
 from ..web import http_client
 
 Family = Literal["source", "work", "delivery", "cloud", "runtime", "operations"]
@@ -224,10 +225,18 @@ class Search:
     since: datetime | None = None
     until: datetime | None = None
     most: int = 10
+    # The whole words, with their accents, that a person wrote for each of these beginnings.
+    said: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        if not all(re.fullmatch(r"\w+", word) for word in self.words):
+        said = [word for words in self.said.values() for word in words]
+        if not all(re.fullmatch(r"\w+", word) for word in (*self.words, *said)):
             raise Invalid("a search can only have plain words")
+
+    def forms(self, word: str, whole: bool = False) -> list[str]:
+        """How to ask a system for a word. ``whole`` is for one that does not know beginnings."""
+        said = [form for form in self.said.get(word, ()) if form != word]
+        return [word, *(form for form in said if whole or not form.startswith(word))]
 
 
 @dataclass(frozen=True)
@@ -635,9 +644,9 @@ def _body(fact: Fact) -> str:
 def best(facts: Iterable[Fact], query: Search) -> list[Fact]:
     """The facts with the rarest words of a search first, and the newest of equal ones."""
     found = [*facts]
-    texts = [(fact.title.casefold(), _body(fact).casefold()) for fact in found]
+    texts = [(plain(fact.title).casefold(), plain(_body(fact)).casefold()) for fact in found]
     total = [0.0] * len(found)
-    for word in {word.casefold() for word in query.words}:
+    for word in {plain(word).casefold() for word in query.words}:
         begins = re.compile(rf"(?<![^\W_]){re.escape(word)}")
         hits = [2 * bool(begins.search(t)) + bool(begins.search(b)) for t, b in texts]
         weight = math.log(1 + len(found) / max(1, sum(map(bool, hits))))

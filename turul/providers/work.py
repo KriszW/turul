@@ -116,6 +116,10 @@ def tickets(query: Search, find: Callable[[str], Iterable[Fact]]) -> list[Fact]:
     )
 
 
+def _joined(words: Iterable[str], joiner: str) -> str:
+    return f" {joiner} ".join(f"({word})" if " OR " in word else word for word in words)
+
+
 class JiraOptions(HttpOptions):
     projects: list[str] = Field(min_length=1, max_length=50)
 
@@ -150,8 +154,11 @@ class Jira(FactProvider, Searchable):
         def find(joiner: str) -> list[Fact]:
             parts = [f"project in ({projects})"]
             if query.words:
-                words = f" {joiner} ".join(f'text ~ "{word}*"' for word in query.words)
-                parts.append(f"({words})")
+                words = [
+                    " OR ".join(f'text ~ "{form}*"' for form in query.forms(word))
+                    for word in query.words
+                ]
+                parts.append(f"({_joined(words, joiner)})")
             # Jira reads times in the time zone of the person, so ask for a day more.
             if query.since:
                 parts.append(f'updated >= "{query.since - DAY:%Y-%m-%d}"')
@@ -305,12 +312,15 @@ class AzureBoards(FactProvider, Searchable):
         def find(joiner: str) -> list[Fact]:
             parts = ["[System.TeamProject] = @project"]
             if query.words:
-                words = f" {joiner} ".join(
-                    f"([System.Title] CONTAINS WORDS '{word}*' "
-                    f"OR [System.Description] CONTAINS WORDS '{word}*')"
+                words = [
+                    " OR ".join(
+                        f"[System.{field}] CONTAINS WORDS '{form}*'"
+                        for form in query.forms(word)
+                        for field in ("Title", "Description")
+                    )
                     for word in query.words
-                )
-                parts.append(f"({words})")
+                ]
+                parts.append(f"({_joined(words, joiner)})")
             if query.since:
                 parts.append(f"[System.ChangedDate] >= '{iso(query.since)}'")
             if query.until:

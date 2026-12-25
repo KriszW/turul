@@ -11,18 +11,26 @@ from .company import Human, begins
 from .core import Request, Response, Simulator, Stop, reply, route
 
 
-def _fits(words: list[str], some: bool, texts: Any) -> bool:
-    """Whether texts have words that begin like these, all of them or only some."""
-    found = [begins(texts, word) for word in words]
+def _fits(query: str, texts: Any) -> bool:
+    """Whether texts have words that begin like these, all of them or only some.
+
+    A word can be asked for in several forms, which are then in brackets of their own.
+    """
+    some = " OR " in re.sub(r"\([^()]*\)", "", query)
+    found = [
+        any(begins(texts, form) for form in re.findall(r"(\w+)\*", word.group()))
+        for word in re.finditer(r"\([^()]*\)|\w+\*", query)
+    ]
     return any(found) if some else all(found)
 
 
 # --- Jira -------------------------------------------------------------------
 
 _TERM = r'text ~ "\w+\*"'
+_ANY = rf"(?:{_TERM}|\({_TERM}(?: OR {_TERM})+\))"
 JQL = re.compile(
     r'project in \((?P<projects>"[^"]+"(?:, "[^"]+")*)\)'
-    rf"(?: AND \((?P<words>{_TERM}(?: AND {_TERM})*|{_TERM}(?: OR {_TERM})*)\))?"
+    rf"(?: AND \((?P<words>{_ANY}(?: AND {_ANY})*|{_ANY}(?: OR {_ANY})*)\))?"
     r'(?: AND updated >= "(?P<since>\d{4}-\d\d-\d\d)")?'
     r'(?: AND updated <= "(?P<until>\d{4}-\d\d-\d\d)")?'
     r" ORDER BY updated DESC"
@@ -98,14 +106,12 @@ def jira_search(sim: Simulator, request: Request) -> Response:
     asked = JQL.fullmatch(body["jql"])
     if not asked or asked["projects"] != '"SHOP"' or not 1 <= body["maxResults"] <= 5000:
         raise Stop(400)
-    query = asked["words"] or ""
-    words, some = re.findall(r'"(\w+)\*"', query), " OR " in query
     found = []
     for key, ticket in sim.company["tickets"].items():
         day = f"{sim.at(ticket['ago']):%Y-%m-%d}"
         said = [comment["text"] for comment in ticket["comments"]]
         inside = (asked["since"] or "") <= day <= (asked["until"] or "9999")
-        if inside and _fits(words, some, [ticket["title"], ticket["text"], said]):
+        if inside and _fits(asked["words"] or "", [ticket["title"], ticket["text"], said]):
             found.append((ticket["ago"], key))
     rows = [_issue(sim, key, body["fields"]) for _, key in sorted(found)[: body["maxResults"]]]
     return reply({"issues": rows, "isLast": len(rows) == len(found)})
@@ -135,10 +141,11 @@ def jira_comments(sim: Simulator, request: Request, key: str) -> Response:
 
 # --- Azure Boards -------------------------------------------------------------
 
-_WORD = (
-    r"\(\[System\.Title\] CONTAINS WORDS '\w+\*' "
-    r"OR \[System\.Description\] CONTAINS WORDS '\w+\*'\)"
+_BOTH = (
+    r"\[System\.Title\] CONTAINS WORDS '\w+\*' "
+    r"OR \[System\.Description\] CONTAINS WORDS '\w+\*'"
 )
+_WORD = rf"\({_BOTH}(?: OR {_BOTH})*\)"
 _TIME = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"
 WIQL = re.compile(
     r"SELECT \[System\.Id\] FROM WorkItems WHERE \[System\.TeamProject\] = @project"  # noqa: S608
@@ -199,14 +206,12 @@ def boards_search(sim: Simulator, request: Request) -> Response:
         raise Stop(400)
     since = datetime.fromisoformat(asked["since"] or "0001-01-01T00:00:00Z")
     until = datetime.fromisoformat(asked["until"] or "9999-01-01T00:00:00Z")
-    query = asked["words"] or ""
-    words, some = re.findall(r"Title\] CONTAINS WORDS '(\w+)\*'", query), ") OR (" in query
     found = [
         (item["ago"], number)
         for number, item in sim.company["items"].items()
         if "project" not in item
         and since <= sim.at(item["ago"]) <= until
-        and _fits(words, some, [item["title"], item["text"]])
+        and _fits(asked["words"] or "", [item["title"], item["text"]])
     ]
     rows = [{"id": number} for _, number in sorted(found)[: int(request.one("$top"))]]
     return reply({"workItems": rows})

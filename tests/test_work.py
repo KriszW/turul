@@ -7,6 +7,7 @@ import pytest
 from lab.simulator.systems import CANARIES
 from tests.test_context_providers import CASES
 from turul.errors import Denied, Invalid, NotFound, Unavailable
+from turul.knowledge.passages import keywords, spoken
 from turul.providers.sdk import Search
 
 PAGES = CASES["notion"] | {"pages": ["page-ordering", "page-oncall"]}
@@ -54,6 +55,27 @@ def test_tickets_are_limited_by_when_they_changed(jira, sim):
 def test_text_cannot_become_part_of_a_query(word):
     with pytest.raises(Invalid):
         Search((word,))
+    with pytest.raises(Invalid):
+        Search(("fine",), said={"fine": (word,)})
+
+
+@pytest.mark.parametrize(
+    ("kind", "part", "key"), [("jira", "tickets", "SHOP-19"), ("azure-boards", "items", 81)]
+)
+def test_words_with_accents_are_found_whichever_way_they_are_written(connect, sim, kind, part, key):
+    sim.company[part][key]["text"] = "A törlést csak munkatárs végezheti."
+    provider = connect(kind, CASES[kind])
+    asked = "Ki végezheti a törlés műveletét?"
+    words = tuple(keywords(asked))
+    assert keys(provider.search(Search(words, said=spoken(asked)))) == [str(key)]
+    # Without the words as they were written, this system does not find them.
+    assert provider.search(Search(words)) == []
+    # The text with more of the words comes first, although it is the oldest one.
+    sim.company[part][key]["ago"] = 500
+    asked += " The order, the search, the customer?"
+    query = Search(tuple(keywords(asked)), said=spoken(asked))
+    found = keys(provider.search(query))
+    assert found[0] == str(key) and len(found) > 1
 
 
 def test_a_ticket_is_opened_with_its_links_and_remarks(jira):
