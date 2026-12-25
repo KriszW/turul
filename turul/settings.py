@@ -94,8 +94,10 @@ class Settings(Contract):
         """Return the origin if Turul may call it. This is a guard, not a firewall."""
         value = origin(url)
         if self.production:
-            if not value.startswith("https://") or value not in self.allowed_origins:
-                raise Invalid("an endpoint origin is not in TURUL_ALLOWED_ORIGINS")
+            if not value.startswith("https://"):
+                raise Invalid(f"{value} is not HTTPS, which TURUL_ALLOWED_ORIGINS requires")
+            if value not in self.allowed_origins:
+                raise Invalid(f"{value} is not in TURUL_ALLOWED_ORIGINS")
         elif value.startswith("http://") and not is_loopback(value):
             raise Invalid("plain HTTP endpoints are limited to loopback")
         return value

@@ -98,6 +98,24 @@ def test_every_part_of_the_configuration_is_checked(server):
     fails("TURUL_LOG_LEVEL", LOG_LEVEL="loud")
 
 
+def test_the_default_address_of_a_model_needs_permission_too(server):
+    folder = server.folder / "context"
+    for path in [*folder.glob("providers/*.yaml"), *folder.glob("models/*.yaml")]:
+        path.write_text(path.read_text("utf-8").replace("http://", "https://"), "utf-8")
+    found = yaml.safe_load((folder / "providers" / "orders.yaml").read_text("utf-8"))
+    host = "https://" + found["options"]["endpoint"].split("/")[2]
+    production = {
+        "MODE": "production",
+        "OIDC_ISSUER": "https://login.example",
+        "OIDC_AUDIENCE": "turul",
+        "ALLOWED_ORIGINS": f"https://login.example,{host}",
+    }
+    assert server("check", **production)[0] == 0
+    (folder / "models" / "primary.yaml").write_text("sdk: anthropic\nmodel: claude-x\n", "utf-8")
+    code, _, err = server("check")
+    assert code == 1 and "https://api.anthropic.com is not in TURUL_ALLOWED_ORIGINS" in err
+
+
 def test_production_does_not_serve_tokens_unencrypted(server):
     production = {
         "MODE": "production",

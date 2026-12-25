@@ -166,6 +166,14 @@ def load_context(root: Path, check_origin: Callable[[str], str], production: boo
     }
     workspace = parse(Workspace, head, "turul.yaml")
 
+    refused: dict[str, str] = {}
+
+    def allow(where: str, url: str) -> None:
+        try:
+            check_origin(url)
+        except Invalid as error:
+            refused.setdefault(error.message, where)
+
     kinds = provider_kinds()
     providers: dict[str, ProviderDefinition] = {}
     for name, data in raw["providers"].items():
@@ -178,10 +186,10 @@ def load_context(root: Path, check_origin: Callable[[str], str], production: boo
             raise Invalid(f"{where}: '{item.kind}' is for development only")
         options = parse(adapter.options_model, item.options, where)
         for url in adapter.endpoints(options):
-            check_origin(url)
+            allow(where, url)
         if item.sign_in:
-            check_origin(item.sign_in.device_url)
-            check_origin(item.sign_in.token_url)
+            allow(where, item.sign_in.device_url)
+            allow(where, item.sign_in.token_url)
         providers[name] = ProviderDefinition(
             name=name,
             kind=item.kind,
@@ -195,7 +203,9 @@ def load_context(root: Path, check_origin: Callable[[str], str], production: boo
         if name in providers:
             raise Invalid(f"'{name}' names both a provider and a model")
         if model.endpoint:
-            check_origin(model.endpoint)
+            allow(f"models/{name}", model.endpoint)
+    if refused:
+        raise Invalid("\n  ".join(f"{where}: {message}" for message, where in refused.items()))
 
     profiles = {n: parse(ProfileFile, d, f"profiles/{n}") for n, d in raw["profiles"].items()}
     for name, profile in profiles.items():

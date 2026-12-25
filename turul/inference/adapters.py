@@ -6,7 +6,7 @@ from ..contracts import BearerCredential, Credential
 from ..errors import Denied, Invalid
 from ..settings import Settings
 from ..workspace import Context, ModelFile
-from .claude import ClaudeAdapter
+from .claude import ENDPOINT, ClaudeAdapter
 from .copilot import CopilotAdapter
 from .types import ModelAdapter
 
@@ -44,6 +44,8 @@ def check_models(settings: Settings, context: Context) -> None:
     for name, model in context.models.items():
         if model.credential == "operator":
             operator_key(settings, name)
+        if model.sdk == "anthropic" and not model.endpoint:
+            settings.check_origin(ENDPOINT)
         if model.sdk == "copilot" and settings.production and not settings.copilot_isolated:
             raise Invalid(
                 f"model '{name}' starts the Copilot runtime. Isolate the worker's network "
