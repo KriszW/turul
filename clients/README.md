@@ -1,0 +1,224 @@
+# Turul clients
+
+| Program | For |
+| --- | --- |
+| `turul` | The command line, the terminal interface and the MCP server for coding agents |
+| `turul-desktop` | The same in a window |
+
+Both use one library, `sdk`, which is the only code that talks to the server.
+
+## Install
+
+```sh
+cargo install --locked --path clients/cli
+cargo install --locked --path clients/desktop
+```
+
+This needs Rust 1.93 or later and, depending on the system:
+
+- **Windows:** the MSVC toolchain works as it is. The `windows-gnu` toolchain also needs
+  the GNU `dlltool` and `as` on `PATH`, for example from MSYS2 or WinLibs. Programs that
+  were linked with the `dlltool` of LLVM crash when they start.
+- **Linux:** a running keyring that offers the Secret Service, such as GNOME Keyring or
+  KWallet. The desktop application also needs OpenGL and X11 or Wayland.
+
+## Configure
+
+| Variable | Option | Meaning |
+| --- | --- | --- |
+| `TURUL_SERVER` | `--server` | The address of the server, such as `https://turul.example.com` |
+| `TURUL_CA_FILE` | `--ca-file` | A PEM file with your own certificate authorities. Only these are then accepted for the server |
+| `TURUL_KEYRING_SERVICE` | | Another name for the entries in the keyring, to keep two sign-ins for one server apart |
+
+The address must be HTTPS. Plain HTTP works only for this computer. Redirects are never
+followed, and a token is only sent to the address it was made for.
+
+`turul-desktop` asks for the address when none is given and remembers it. Sign-ins are
+kept in the keyring of the system and nowhere else.
+
+## Start
+
+```sh
+turul login                              # shows an address and a code; --open opens the page
+turul accounts link                      # links every account you have not linked yet
+turul review 102 --profile backend
+```
+
+Accounts that share a sign-in page need only one sign-in. The other accounts need a
+credential that you type. It is not shown, and it is never an argument:
+
+```sh
+turul accounts link personal
+aws configure export-credentials | turul accounts link aws
+echo "$TOKEN" | turul accounts link personal --kind bearer
+```
+
+Without a terminal, name one such account and give one value per line.
+
+## Commands
+
+| Command | Does |
+| --- | --- |
+| `turul` | Opens the terminal interface. Without a terminal it prints the help |
+| `login`, `logout`, `whoami`, `status` | Sign in and out, show who you are, check the server |
+| `profiles` | Lists the profiles you may use |
+| `accounts`, `accounts link\|unlink\|check [NAMES]` | Lists, links, unlinks and tests accounts |
+| `review [CHANGE]` | Asks for a review and waits for it |
+| `reviews` | Lists your reviews |
+| `show [REVIEW]` | Shows findings and what was not covered |
+| `context [REVIEW]` | Shows tickets, builds, releases and telemetry |
+| `diff [REVIEW] [PATH]` | Shows the compared files |
+| `graph [REVIEW]` | Shows what the change is related to |
+| `evidence [REVIEW]` | Prints what coding agents may see |
+| `usage [REVIEW]` | Shows models and estimated costs, for information |
+| `cancel REVIEW` | Stops a review |
+| `mcp` | Serves evidence to a coding agent |
+
+`turul COMMAND --help` lists all options. A review is named by its ID, by the first
+characters of it, or by `latest`, which is the default.
+
+### Ask for a review
+
+```sh
+turul review 102 --profile backend --ticket SHOP-12
+turul review --base main --head my-branch
+turul review main..my-branch --related shipping=57
+turul review --uncommitted
+turul review 102 --no-wait
+turul review 102 --fail-on high --timeout 10m
+```
+
+When the waiting ends, with Ctrl-C or `--timeout`, the review goes on. Use `cancel` to
+stop it, and `show --wait` to wait again. `--submission-key` names a request, so that a
+script can repeat it without starting a second review.
+
+### Work that is not pushed
+
+`--uncommitted` compares your files with the newest commit of the branch that a remote
+has. So commits you have not pushed are included, and new files unless Git ignores them.
+The files are listed before they are sent.
+
+Binary files, symbolic links, submodules and files over 1,000,000 bytes are not sent. The
+list names them with the reason. At most 300 files with 5,000,000 characters in total can
+be sent.
+
+### Read the result
+
+- A **finding** was checked against the code. A **signal** was not, and says so.
+- A **gap** is something the review should have read and could not. A result with gaps
+  is never shown as clean.
+- A review is **withheld** when you no longer have access to everything it was made
+  from. The list then shows only that it exists.
+
+### Use it in scripts
+
+Every command that reads takes `--json`. Results go to standard output. Notes, progress and
+errors go to standard error, where `--json` makes an error look like this:
+
+```json
+{"error": {"kind": "not_signed_in", "code": "unauthenticated", "message": "...", "hint": "..."}}
+```
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | It worked |
+| 1 | Something else went wrong, such as an unknown review |
+| 2 | The command or its values are wrong |
+| 3 | You are not signed in |
+| 4 | You may not do this, an account is not linked, or `--fail-on` met a withheld result |
+| 5 | The server cannot be reached, or waiting took too long |
+| 6 | The review failed, was interrupted or was cancelled |
+| 7 | The review has findings of the severity of `--fail-on` or worse |
+
+These numbers do not change. Without `--fail-on`, findings do not change the exit code.
+
+## Terminal interface
+
+Everything works with the keyboard, from 80 columns and 24 rows. The last line shows the
+most important keys and `?` shows all of them. `Ctrl-C` always quits.
+
+| Where | Keys |
+| --- | --- |
+| Lists | `↑ ↓` or `j k`, `PgUp PgDn`, `Enter` opens |
+| Reviews | `n` new review, `a` accounts, `x` stop, `r` refresh, `o` sign out, `q` quit |
+| Accounts | `l` link, `m` link all missing, `t` type a credential, `c` check, `C` check all, `u` unlink, `Esc` back |
+| New review | `Tab` next field, `← →` profile, `Space` uncommitted work, `Enter` send, `Ctrl-L` link what the profile needs, `Ctrl-R` read the files again, `Ctrl-U` clear, `Esc` back |
+| Review | `1`-`7` or `Tab` for its parts, `r` refresh, `x` stop, `Esc` back |
+| Findings | `Enter` shows the code |
+| Diff | `n p` file, `f` next finding, `s` repository, `← →` sideways |
+| Graph | `Enter` centres a node, `0` shows all, `+ -` depth |
+| Typed credential | `Tab` next field, `Ctrl-T` other kind, `Esc` back |
+
+## Desktop application
+
+`turul-desktop` takes the same variables and options. It works with the mouse, or with the
+keyboard alone:
+
+| Where | Keys |
+| --- | --- |
+| Everywhere | `Ctrl+1 2 3` reviews, new review, accounts; `Ctrl+N` new review; `F5` refresh; `Esc` back; `Ctrl+Q` quit |
+| Review | `1`-`7` parts, `X` stop, `PageUp PageDown Home End` scroll |
+| Diff | `N P` file, `F` next finding, `S` repository |
+| Graph | Arrows move between nodes, `Enter` centres one, `0` shows all, `+ -` depth, `Tab` leaves |
+| Questions | `Y`, `N` |
+
+Dropping a folder on the new review selects that repository.
+
+## Coding agents
+
+`turul mcp` is an MCP server over standard input and output. It uses the sign-in of
+`turul login` and offers one read-only tool, `review_evidence`. The tool returns the
+findings and gaps of one of your reviews. It never returns source, diffs, titles,
+accounts or tokens.
+
+Most agents take a configuration like this one:
+
+```json
+{
+  "mcpServers": {
+    "turul": {
+      "command": "turul",
+      "args": ["mcp"],
+      "env": {
+        "TURUL_SERVER": "https://turul.example.com",
+        "TURUL_CA_FILE": "/path/to/ca.pem"
+      }
+    }
+  }
+}
+```
+
+The agent sees the evidence as you, so it loses access when you do. When you are signed
+out, the tool says so and works again after `turul login`.
+
+## Develop
+
+| Directory | Contains |
+| --- | --- |
+| `sdk` | Models, sign-in, keyring, server calls, local Git, and the shared texts and state of the interfaces |
+| `cli` | `turul`: commands, `src/tui`, `src/mcp.rs` |
+| `desktop` | `turul-desktop` |
+| `testkit` | A pretend server, a pseudo-terminal and the lab, for tests only |
+| `openapi.json` | What the server offers. The tests in `sdk/src/contract.rs` fail when the models differ |
+
+```sh
+cargo fmt --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+```
+
+The tests start their own server and use their own keyring entries, which they delete.
+On Linux without a Secret Service, one keyring test is ignored.
+
+The journeys through the real server are ignored unless a [lab](../README.md#try-it) is
+running and named. They take about ten minutes:
+
+```sh
+TURUL_TEST_LAB_URL=https://127.0.0.1:9444 cargo test --workspace --locked
+```
+
+- They need the keyring, and Python with the `mcp` package from `.venv` or the `PATH`.
+- They reset the simulated systems, change `grants.yaml` for a moment, and link and
+  unlink the accounts of alice, bob and eve. Do not use that lab for anything else
+  meanwhile.
+- `TURUL_TEST_LAB_STATE` names the directory of a lab that is not in `lab/.state`.

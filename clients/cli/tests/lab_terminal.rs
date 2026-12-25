@@ -165,7 +165,7 @@ fn people_only_get_what_they_may_see_in_a_terminal() {
     lab.link(&bob, "bob", &["orders", "shipping", "storefront"]);
     bob.run(&["review", "101", "-p", "rules-only"]).ends(6);
     let terminal = Terminal::open(&bob, &[]);
-    terminal.sees("REVIEW");
+    terminal.sees("failed");
     terminal.types("\r");
     terminal.sees("failed: storefront");
     leaves(terminal);

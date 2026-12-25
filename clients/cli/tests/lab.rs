@@ -358,8 +358,9 @@ fn sign_ins_are_renewed_by_many_programs_at_once() {
 fn agent(program: &Program, calls: &[Value]) -> Value {
     let python =
         ["Scripts/python.exe", "bin/python"].map(|path| Path::new(ROOT).join(".venv").join(path));
-    let python = python.iter().find(|path| path.exists());
-    let output = Command::new(python.map_or(Path::new("python"), |path| path))
+    let python = python.into_iter().find(|path| path.exists());
+    let installed = if cfg!(windows) { "python" } else { "python3" };
+    let output = Command::new(python.unwrap_or_else(|| installed.into()))
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/agent.py"))
         .arg(TURUL)
         .args(calls.iter().map(Value::to_string))
