@@ -323,7 +323,7 @@ class Comparison:
 
     # --- atoms ----------------------------------------------------------------
 
-    def _entity_atom(self, role: Role, side: Side, source: str, entity: Entity) -> Atom:
+    def entity_atom(self, role: Role, side: Side, source: str, entity: Entity) -> Atom:
         delta = self.deltas[source]
         change = (delta.by_base if side == "base" else delta.by_head).get(entity.key)
         return Atom(
@@ -340,7 +340,7 @@ class Comparison:
             change.kind if change else "unchanged",
         )
 
-    def _site_atom(self, role: Role, world: World, site: Site, name: str = "") -> Atom:
+    def site_atom(self, role: Role, world: World, site: Site, name: str = "") -> Atom:
         reference = site.reference
         side = self.side(world, site.source)
         owner = world.graphs[site.source].entities[reference.origin]
@@ -365,11 +365,11 @@ class Comparison:
             return []
         found = []
         if change.before and change.kind != "added":
-            found.append(self._entity_atom("change", "base", change.source, change.before))
+            found.append(self.entity_atom("change", "base", change.source, change.before))
         if change.after:
-            found.append(self._entity_atom("change", "head", change.source, change.after))
+            found.append(self.entity_atom("change", "head", change.source, change.after))
         if change.kind == "removed" and change.counterpart:
-            found.append(self._entity_atom("change", "head", change.source, change.counterpart))
+            found.append(self.entity_atom("change", "head", change.source, change.counterpart))
         return found
 
     def _changed_in(self, world: World, source: str) -> bool:
@@ -446,7 +446,7 @@ class Comparison:
             (site.source, known.source, target.key),
             "proven" if inside and known.quality == "exact" and not moved else "indicated",
             self._cause(world, known.source, target.key),
-            [self._site_atom("dependent", world, site)],
+            [self.site_atom("dependent", world, site)],
             {"symbol": label(target), "owner": known.source, "consumer": site.source},
         )
 
@@ -462,7 +462,7 @@ class Comparison:
         removed = bool(gone and gone.kind == "removed")
         causes = self._change_atoms(gone) if removed else []
         causes = causes or self._cause(world, site.source, site.reference.origin)
-        counterpart = self._entity_atom(
+        counterpart = self.entity_atom(
             "counterpart", self.side(world, found.source), found.source, within
         )
         return _Violation(
@@ -473,7 +473,7 @@ class Comparison:
             if removed and found.source == site.source and found.quality == "exact"
             else "indicated",
             causes,
-            [self._site_atom("dependent", world, site), counterpart],
+            [self.site_atom("dependent", world, site), counterpart],
             {
                 "symbol": f"{label(within)}.{name}" if within.kind == "type" else name,
                 "owner": found.source,
@@ -514,8 +514,8 @@ class Comparison:
             "proven" if exact and caller != "javascript" else "indicated",
             causes,
             [
-                self._site_atom("dependent", world, site),
-                self._entity_atom("counterpart", side, resolution.source, targets[0]),
+                self.site_atom("dependent", world, site),
+                self.entity_atom("counterpart", side, resolution.source, targets[0]),
             ],
             {"symbol": label(targets[0]), "owner": resolution.source, "consumer": site.source},
         )
@@ -563,8 +563,8 @@ class Comparison:
                         "proven" if owner == source else "indicated",
                         causes,
                         [
-                            self._entity_atom("dependent", self.side(world, owner), owner, kind),
-                            self._entity_atom(
+                            self.entity_atom("dependent", self.side(world, owner), owner, kind),
+                            self.entity_atom(
                                 "counterpart", self.side(world, source), source, member
                             ),
                         ],
@@ -631,14 +631,14 @@ class Comparison:
             subscriber.reference.origin,
         )
         causes = causes or self._cause(world, publisher.source, publisher.reference.origin)
-        atoms = [self._site_atom("dependent", world, use.site) for use in uses if use.site]
+        atoms = [self.site_atom("dependent", world, use.site) for use in uses if use.site]
         if expected and consumer:
             atoms.append(
-                self._entity_atom(
+                self.entity_atom(
                     "dependent", self.side(world, consumer.source), consumer.source, expected
                 )
             )
-        atoms.append(self._site_atom("counterpart", world, publisher, topic))
+        atoms.append(self.site_atom("counterpart", world, publisher, topic))
         shown = topic.removeprefix("type:")
         optional = bool(
             expected
@@ -711,8 +711,8 @@ class Comparison:
                     "indicated" if dynamic else "proven",
                     causes,
                     [
-                        self._site_atom("dependent", world, site, shown),
-                        self._site_atom("counterpart", self.base, old, shown),
+                        self.site_atom("dependent", world, site, shown),
+                        self.site_atom("counterpart", self.base, old, shown),
                     ],
                     {"topic": shown, "owner": old.source, "consumer": site.source},
                 )
@@ -749,7 +749,7 @@ class Comparison:
                 (site.source, owner, method, path),
                 "indicated",
                 self._cause(world, owner, endpoint.key),
-                [self._site_atom("dependent", world, site, shown)],
+                [self.site_atom("dependent", world, site, shown)],
                 {"endpoint": shown, "owner": owner, "consumer": site.source},
             )
 
@@ -830,8 +830,8 @@ class Comparison:
                 if causes:
                     atoms = [
                         *causes,
-                        self._entity_atom("context", "base", source, old),
-                        self._entity_atom("context", "head", source, endpoint),
+                        self.entity_atom("context", "base", source, old),
+                        self.entity_atom("context", "head", source, endpoint),
                     ]
                     yield Candidate(
                         "authorization_removed", "proven", list(dict.fromkeys(atoms)), shown
@@ -852,14 +852,14 @@ class Comparison:
                         [
                             *self._change_atoms(change),
                             *(
-                                self._entity_atom("context", "head", source, item)
+                                self.entity_atom("context", "head", source, item)
                                 for item in siblings[:3]
                             ),
                         ],
                         shown,
                     )
 
-    def _calls(
+    def calls(
         self, world: World, source: str, entity: Entity
     ) -> list[tuple[Reference, Resolution]]:
         """References made by a function, including its nested functions."""
@@ -877,7 +877,7 @@ class Comparison:
         graph = self.head.graphs[source]
         callees = {
             trait
-            for _, resolution in self._calls(self.head, source, new)
+            for _, resolution in self.calls(self.head, source, new)
             if resolution.source == source
             for target in resolution.targets
             if target in graph.entities
@@ -902,13 +902,13 @@ class Comparison:
             if trait == "transaction":
                 writes = [
                     reference
-                    for reference, _ in self._calls(self.head, source, new)
+                    for reference, _ in self.calls(self.head, source, new)
                     if reference.write
                 ]
                 if len(writes) < 2:
                     continue
                 atoms += [
-                    self._site_atom("context", self.head, Site(source, item)) for item in writes[:4]
+                    self.site_atom("context", self.head, Site(source, item)) for item in writes[:4]
                 ]
             yield Candidate(rule, "indicated", atoms, {"symbol": label(new), "owner": source})
 
@@ -920,10 +920,10 @@ class Comparison:
 
         awaited = {
             identity(item)
-            for item, _ in self._calls(self.base, source, old)
+            for item, _ in self.calls(self.base, source, old)
             if item.kind == "call" and item.awaited
         }
-        for reference, resolution in self._calls(self.head, source, new):
+        for reference, resolution in self.calls(self.head, source, new):
             if (
                 reference.kind != "call"
                 or reference.awaited
@@ -942,7 +942,7 @@ class Comparison:
                 "proven" if is_async else "indicated",
                 [
                     *self._change_atoms(change),
-                    self._site_atom("context", self.head, Site(source, reference)),
+                    self.site_atom("context", self.head, Site(source, reference)),
                 ],
                 {
                     "symbol": label(new),
@@ -965,9 +965,9 @@ class Comparison:
         reached: dict[str, list[Change]] = defaultdict(list)
         for change in removed:
             assert change.before
-            for key in self._reach(self.base, source, [change.before.key]):
+            for key in self.reach(self.base, source, [change.before.key]):
                 reached[key].append(change)
-        remaining = self._reach(
+        remaining = self.reach(
             self.head,
             source,
             [key for key, item in delta.head.entities.items() if "test" in item.traits],
@@ -986,7 +986,7 @@ class Comparison:
                 {"symbol": label(change.after), "owner": source},
             )
 
-    def _reach(self, world: World, source: str, start: list[str], depth: int = 4) -> set[str]:
+    def reach(self, world: World, source: str, start: list[str], depth: int = 4) -> set[str]:
         """Production code that tests run, following resolved calls."""
         graph = world.graphs[source]
         seen: set[str] = set()
@@ -997,7 +997,7 @@ class Comparison:
                 entity = graph.entities.get(key)
                 if entity is None:
                     continue
-                for reference, resolution in self._calls(world, source, entity):
+                for reference, resolution in self.calls(world, source, entity):
                     if reference.kind != "call" or resolution.source != source:
                         continue
                     following += [t for t in resolution.targets if t not in seen]
@@ -1040,7 +1040,7 @@ class Comparison:
                 continue
             delta = self.deltas[source]
             atoms = self._change_atoms(delta.touching(reference.origin, "head"))
-            site = self._site_atom("context", self.head, Site(source, reference), reference.name)
+            site = self.site_atom("context", self.head, Site(source, reference), reference.name)
             yield Candidate(
                 "config_missing",
                 "proven",
