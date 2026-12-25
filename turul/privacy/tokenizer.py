@@ -105,7 +105,15 @@ class Tokenizer:
             self._remember(name, token)
         else:
             self._spell(name, token)
-        for alias in (person.name, *person.aliases):
+        # The first part of somebody's own address is often how they sign in.
+        parts = [fold(word) for word in _WORD.findall(name) if len(word) > 2]
+        logins = [
+            box
+            for box in boxes
+            if not (shared or _is_role(box))
+            and (re.search(r"[\d._-]", box) or any(part in fold(box) for part in parts))
+        ]
+        for alias in (person.name, *person.aliases, *logins):
             self._remember(alias, token)
 
     def __call__(self, text: str, style: Style = "text") -> tuple[str, int]:

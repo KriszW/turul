@@ -233,3 +233,14 @@ def test_a_rare_name_at_a_shared_address_is_hidden_as_a_whole():
     known = Tokenizer([Person("Bright Harbour", ("orders@harbour.example",))])
     text, _ = known("Then Bright Harbour said yes. It was a bright day in the harbour.")
     assert text == "Then <person:1> said yes. It was a bright day in the harbour."
+
+
+@pytest.mark.parametrize("login", ["zs.vass", "kissx", "x-ray7"])
+def test_the_first_part_of_an_address_is_an_account(login):
+    known = Tokenizer([Person("Xolani Kiss", (f"{login}@shop.example",))])
+    assert known(f"Session of {login.upper()} ended.")[0] == "Session of <person:1> ended."
+
+
+def test_an_ordinary_word_in_an_address_stays_readable():
+    known = Tokenizer([Person("Xolani Kiss", ("storefront@shop.example",))])
+    assert known("The storefront is slow.")[0] == "The storefront is slow."
