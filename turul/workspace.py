@@ -29,6 +29,8 @@ class ProviderFile(Contract):
     description: str = Field(default="", max_length=300)
     options: dict[str, Any] = Field(default_factory=dict)
     sign_in: DeviceSignIn | None = None
+    # Whether models and coding agents may be shown anything from it, after the tokenizer.
+    models: bool = True
 
 
 class Pricing(Contract):
@@ -66,6 +68,7 @@ class ProviderDefinition(Contract):
     description: str
     options: Options
     sign_in: DeviceSignIn | None
+    models: bool = True
 
     @property
     def adapter(self) -> type[Provider]:
@@ -196,6 +199,7 @@ def load_context(root: Path, check_origin: Callable[[str], str], production: boo
             description=item.description,
             options=options,
             sign_in=item.sign_in,
+            models=item.models,
         )
 
     models = {n: parse(ModelFile, d, f"models/{n}") for n, d in raw["models"].items()}

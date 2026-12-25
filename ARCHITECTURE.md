@@ -207,7 +207,8 @@ sends text that has passed the PII tokenizer (D59):
 - Remove secrets first, then replace known people, recognizable identifiers,
   named fields and likely names. Detection is best effort and is not proof of safety.
 - Code, documents, tickets, logs and telemetry may pass as transformed text. A provider
-  can be excluded in its context file. Only the tokenizer can produce a payload.
+  file with `models: false` keeps everything from that system away from models and coding
+  agents; people can still look things up there. Only the tokenizer can produce a payload.
 - Use conversation-scoped opaque aliases to preserve equality where permitted.
   Pseudonymization is not anonymization. Remove credentials rather than
   reversibly tokenizing them. Avoid storing mappings; if needed, isolate and
