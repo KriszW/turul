@@ -33,22 +33,32 @@ OUTSIDE = "https://systems.test:19543"
 GATEWAY = "https://turul.test:19544"
 ALPINE = "alpine:3.22"
 FILES = ("deploy/compose.yaml", "tests/deploy/compose.yaml")
+ROOT_MONGO = '--uri "mongodb://root:$(cat /run/secrets/admin-password)@localhost/?authSource=admin"'
+BACKUP_POSTGRES = "exec -T postgres pg_dump -U postgres -Fc turul".split()
+RESTORE_POSTGRES = "exec -T postgres pg_restore -U postgres -d turul --clean --if-exists".split()
+BACKUP_MONGO = [
+    *("exec", "-T", "mongo", "sh", "-c"),
+    f"mongodump --quiet {ROOT_MONGO} --db turul --archive --gzip",
+]
+RESTORE_MONGO = [
+    *("exec", "-T", "mongo", "sh", "-c"),
+    f"mongorestore --quiet {ROOT_MONGO} --nsInclude 'turul.*' --drop --archive --gzip",
+]
 
 
 def run(*command, check=True, **more):
     clean = {k: v for k, v in os.environ.items() if not k.upper().startswith("TURUL_")}
-    done = subprocess.run(
-        command, capture_output=True, text=True, encoding="utf-8", cwd=ROOT, env=clean, **more
-    )
+    options = {"text": True, "encoding": "utf-8"} | more
+    done = subprocess.run(command, capture_output=True, cwd=ROOT, env=clean, **options)
     assert not check or done.returncode == 0, done.stderr[-3000:]
     return done
 
 
-def setup(folder):
+def setup(folder, *arguments):
     """Run setup.sh the way an operator does, in a container so that Windows can too."""
     owner = ["--user", f"{os.getuid()}:{os.getgid()}"] if hasattr(os, "getuid") else []
     mount = ["-v", f"{folder}:/deploy", ALPINE]
-    return run("docker", "run", "--rm", *owner, *mount, "sh", "/deploy/setup.sh").stdout
+    return run("docker", "run", "--rm", *owner, *mount, "sh", "/deploy/setup.sh", *arguments).stdout
 
 
 @pytest.fixture(scope="module")
@@ -297,6 +307,60 @@ def test_an_upgrade_keeps_reviews_and_accounts(deployment, person):
     again = person("alice")
     assert again.get(f"/v1/reviews/{review['id']}")["result"] == review["result"]
     assert again.review("rules-only", 101)["state"] == "completed"
+
+
+def test_a_backup_restores_a_lost_installation(deployment, person):
+    """The commands of OPERATIONS.md, as one line each."""
+    alice = person("alice")
+    review = alice.review("backend", 102)
+    own = set(deployment.compose("config", "--services").stdout.split()) - {"outside"}
+    dumped = deployment.compose(*BACKUP_POSTGRES, text=False, encoding=None).stdout
+    files = deployment.compose(*BACKUP_MONGO, text=False, encoding=None).stdout
+    assert b"sim-alice" not in dumped, "credentials are encrypted in a backup"
+
+    deployment.compose("rm", "-s", "-f", *own)
+    run("docker", "volume", "rm", *(f"turul-test_{name}" for name in ("postgres", "mongo")))
+    deployment.up()
+    assert not alice.get("/v1/reviews")["reviews"], "the installation starts empty"
+    deployment.compose("stop", "api", "worker")
+    deployment.compose(*RESTORE_POSTGRES, text=False, encoding=None, input=dumped)
+    deployment.compose(*RESTORE_MONGO, text=False, encoding=None, input=files)
+    deployment.up()
+
+    assert alice.get(f"/v1/reviews/{review['id']}")["result"] == review["result"]
+    assert alice.get(f"/v1/reviews/{review['id']}/graph")
+    assert alice.review("backend", 101)["state"] == "completed", "accounts are still linked"
+
+
+def test_a_new_key_keeps_linked_accounts_until_the_old_one_is_removed(deployment, person):
+    alice = person("alice")
+    key = deployment.folder / "secrets" / "vault.key"
+    [old] = key.read_text("ascii").split()
+    assert "2 keys" in setup(deployment.folder, "new-key")
+    recreate = ("up", "-d", "--wait", "--no-deps", "--force-recreate", "api", "worker")
+    deployment.compose(*recreate)
+    fresh, kept = key.read_text("ascii").split()
+    assert kept == old and fresh != old
+    assert alice.review("rules-only", 102)["state"] == "completed"
+    key.chmod(0o644)
+    key.write_text(fresh + "\n", "ascii", newline="\n")
+    key.chmod(0o444)
+    deployment.compose(*recreate)
+    refused = alice.review("rules-only", 102)
+    assert refused["state"] == "failed" and "again" in refused["failure"]
+    for item in alice.get("/v1/accounts"):
+        alice.ask("DELETE", f"/v1/accounts/{item['name']}").raise_for_status()
+    alice.link()
+    assert alice.review("rules-only", 102)["state"] == "completed"
+
+
+def test_a_person_who_left_can_be_forgotten(deployment, person):
+    alice = person("alice")
+    alice.review("rules-only", 102)
+    done = deployment.compose("run", "--rm", "--no-deps", "api", "forget", "alice")
+    assert "linked accounts" in done.stdout
+    assert not alice.get("/v1/reviews")["reviews"]
+    assert not any(item["linked"] for item in alice.get("/v1/accounts"))
 
 
 def test_logs_tell_what_happened_but_not_with_what(deployment, person):

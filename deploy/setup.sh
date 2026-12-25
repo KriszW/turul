@@ -1,13 +1,26 @@
 #!/bin/sh
 # Create the secrets of a new installation. Existing files are never replaced.
 #
-#   sh deploy/setup.sh
+#   sh deploy/setup.sh            a new installation
+#   sh deploy/setup.sh new-key    put a new key for linked accounts before the older ones
 #
 # The folder is closed to other people on this machine. The files inside are readable
 # because each container only sees the ones it is given, under its own user.
 set -eu
 cd "$(dirname "$0")"
 umask 022
+
+if [ "${1:-}" = new-key ]; then
+  { head -c 32 /dev/urandom | base64 | tr -d '\n'; echo; cat secrets/vault.key; } > secrets/vault.key.new
+  chmod 444 secrets/vault.key.new
+  mv -f secrets/vault.key.new secrets/vault.key
+  echo "secrets/vault.key now has $(wc -l < secrets/vault.key) keys. Recreate the api and the worker."
+  exit
+elif [ $# -gt 0 ]; then
+  echo "usage: setup.sh [new-key]" >&2
+  exit 2
+fi
+
 mkdir -p secrets/models secrets/tls config/context
 chmod 700 secrets
 chmod 755 secrets/models secrets/tls
