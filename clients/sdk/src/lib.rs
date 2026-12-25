@@ -4,6 +4,7 @@ pub mod accounts;
 pub mod client;
 #[cfg(test)]
 mod contract;
+pub mod describe;
 pub mod error;
 pub mod git;
 mod http;

@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 graviola = "0.3"
+libtest-mimic.workspace = true
 rcgen.workspace = true
 rustls.workspace = true
 rustls-graviola.workspace = true

@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use serde::Deserialize;
+use url::Url;
 
 use crate::error::{Error, Kind, Result};
 use crate::http::{Answer, Seconds, SignInHttp, sign_in_url};
@@ -60,6 +61,17 @@ pub struct Prompt {
     /// The page with the code already filled in, when the provider offers one.
     pub direct_page: Option<Text>,
     pub lasts: Duration,
+}
+
+/// Opens a sign-in page. The address comes from a server, so anything but a web page,
+/// which could start a program, is refused. Tells whether it worked.
+pub fn open_in_browser(page: &Text) -> bool {
+    web_page(page.raw()).is_some_and(|page| webbrowser::open(page.as_str()).is_ok())
+}
+
+fn web_page(page: &str) -> Option<Url> {
+    let page = Url::parse(page).ok()?;
+    matches!(page.scheme(), "https" | "http").then_some(page)
 }
 
 /// Tokens from one finished sign-in.

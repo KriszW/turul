@@ -1,0 +1,368 @@
+//! Words that every client uses for the same thing. All text here is safe to print.
+
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
+use uuid::Uuid;
+
+use crate::accounts::LinkPlan;
+use crate::error::{Error, Kind};
+use crate::models::{
+    Account, CredentialKind, Evidence, Finding, PassStatus, Review, ReviewResult, ReviewState,
+    ReviewSummary, Selection, UsageTotal,
+};
+use crate::text::Text;
+
+/// The start of an ID, enough for a person to name a review.
+pub fn short(id: Uuid) -> String {
+    let mut text = id.to_string();
+    text.truncate(8);
+    text
+}
+
+/// `1 finding`, `2 findings`.
+pub fn count(number: u64, one: &str) -> String {
+    let ending = if number == 1 { "" } else { "s" };
+    format!("{number} {one}{ending}")
+}
+
+/// A moment in the time zone of this computer.
+pub fn when(time: Timestamp) -> String {
+    let local = time.to_zoned_datetime(TimeZone::system());
+    local.strftime("%Y-%m-%d %H:%M").to_string()
+}
+
+pub fn lasted(from: Timestamp, to: Timestamp) -> String {
+    let seconds = to.duration_since(from).as_secs().max(0);
+    match (seconds / 60, seconds % 60) {
+        (0, seconds) => format!("{seconds} s"),
+        (minutes, seconds) => format!("{minutes} min {seconds} s"),
+    }
+}
+
+/// What became of a review, in a few words. Never calls unknown results clean.
+fn outcome(
+    state: ReviewState,
+    findings: Option<u64>,
+    failure: Option<&Text>,
+    withheld: bool,
+) -> String {
+    match (state, findings, failure) {
+        _ if withheld => {
+            format!("{state}; details withheld, because your access cannot be confirmed now")
+        }
+        (ReviewState::Queued, ..) => "waiting to start".into(),
+        (ReviewState::Running, ..) => "running".into(),
+        (ReviewState::Completed, Some(0), _) => "no findings".into(),
+        (ReviewState::Completed, Some(number), _) => count(number, "finding"),
+        (ReviewState::Completed, None, _) => "completed; the findings are not available".into(),
+        (_, _, Some(reason)) if !reason.trim().is_empty() => format!("{state}: {}", reason.line()),
+        _ => state.to_string(),
+    }
+}
+
+impl ReviewSummary {
+    pub fn outcome(&self) -> String {
+        outcome(
+            self.state,
+            self.findings,
+            self.failure.as_ref(),
+            self.withheld,
+        )
+    }
+
+    pub fn heading(&self) -> String {
+        heading(&self.title, self.withheld)
+    }
+}
+
+impl Review {
+    pub fn outcome(&self) -> String {
+        outcome(
+            self.state,
+            self.findings,
+            self.failure.as_ref(),
+            self.withheld,
+        )
+    }
+
+    pub fn heading(&self) -> String {
+        heading(&self.title, self.withheld)
+    }
+
+    /// The row of the history that shows this review.
+    pub fn summary(&self) -> ReviewSummary {
+        ReviewSummary {
+            id: self.id,
+            profile: self.profile.clone(),
+            title: self.title.clone(),
+            state: self.state,
+            created_at: self.created_at,
+            finished_at: self.finished_at,
+            failure: self.failure.clone(),
+            findings: self.findings,
+            withheld: self.withheld,
+        }
+    }
+}
+
+fn heading(title: &Text, withheld: bool) -> String {
+    match title.line() {
+        title if !title.trim().is_empty() => title,
+        _ if withheld => "(title withheld)".into(),
+        _ => "(no title)".into(),
+    }
+}
+
+impl std::fmt::Display for Selection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match (self.change, &self.base, &self.head) {
+            (Some(number), ..) => write!(f, "change {number}"),
+            (_, Some(base), Some(head)) => write!(f, "{}..{}", base.line(), head.line()),
+            (_, base, head) => {
+                let one = head.as_ref().or(base.as_ref());
+                f.write_str(&one.map(Text::line).unwrap_or_default())
+            }
+        }
+    }
+}
+
+impl Evidence {
+    /// `orders src/api.cs:3-4 (base)`
+    pub fn place(&self) -> String {
+        let end = if self.end_line > self.line {
+            format!("-{}", self.end_line)
+        } else {
+            String::new()
+        };
+        format!(
+            "{} {}:{}{end} ({})",
+            self.source.line(),
+            self.path.line(),
+            self.line,
+            self.side
+        )
+    }
+}
+
+impl Finding {
+    /// How sure this is: proven from code, judged by a model, or argued about.
+    pub fn standing(&self) -> String {
+        let basis = match self.basis {
+            crate::models::Basis::Deterministic => "proven from code".to_owned(),
+            crate::models::Basis::Model => {
+                format!("judged by a model, {} confidence", self.confidence)
+            }
+        };
+        if self.disputed {
+            format!("{basis}, disputed by a verifier")
+        } else {
+            basis
+        }
+    }
+
+    /// The orders of deployment in which the problem shows up.
+    pub fn rollouts(&self) -> String {
+        let names: Vec<_> = self
+            .rollout
+            .iter()
+            .map(|rollout| rollout.as_str())
+            .collect();
+        names.join(", ")
+    }
+}
+
+impl ReviewResult {
+    /// What went wrong or was left out, so that "no findings" is not taken for more
+    /// than it is.
+    pub fn gaps(&self) -> Vec<String> {
+        let mut gaps = Vec::new();
+        for pass in &self.coverage.passes {
+            if pass.status != PassStatus::Completed {
+                let detail = pass.detail.line();
+                let detail = if detail.is_empty() {
+                    detail
+                } else {
+                    format!(": {detail}")
+                };
+                gaps.push(format!(
+                    "{} {} by {} {}{detail}",
+                    pass.name,
+                    pass.phase,
+                    pass.model.line(),
+                    pass.status
+                ));
+            }
+        }
+        for source in &self.coverage.sources {
+            let name = format!("{} ({})", source.source.line(), source.side);
+            for path in &source.unparsed {
+                gaps.push(format!("{name}: {} could not be parsed", path.line()));
+            }
+            for path in &source.oversized {
+                gaps.push(format!("{name}: {} is too large to analyze", path.line()));
+            }
+        }
+        gaps.extend(self.coverage.context_gaps.iter().map(Text::line));
+        gaps
+    }
+
+    /// What this review could not know even though everything worked.
+    pub fn limits(&self) -> Vec<String> {
+        self.coverage.limitations.iter().map(Text::line).collect()
+    }
+
+    /// How much was looked at.
+    pub fn extent(&self) -> Vec<String> {
+        let stats = &self.stats;
+        let mut lines = vec![format!(
+            "{} changed; {} added, {} removed, {} changed; {} checked, {} unresolved",
+            count(stats.files, "file"),
+            count(stats.entities_added, "definition"),
+            stats.entities_removed,
+            stats.entities_changed,
+            count(stats.links_checked, "link"),
+            count(self.coverage.unresolved_calls, "call"),
+        )];
+        lines.extend(self.coverage.sources.iter().map(|source| {
+            let mut line = format!(
+                "{} ({}): {} analyzed",
+                source.source.line(),
+                source.side,
+                count(source.analyzed, "file")
+            );
+            if source.unsupported > 0 {
+                line += &format!(", {} in unsupported languages", source.unsupported);
+            }
+            line
+        }));
+        lines
+    }
+}
+
+impl Account {
+    pub fn standing(&self) -> String {
+        match (self.linked, self.expires_at) {
+            (false, _) => "not linked".into(),
+            (true, None) => "linked".into(),
+            (true, Some(_)) if self.renewable => "linked, renewed automatically".into(),
+            (true, Some(end)) if end <= Timestamp::now() => format!("expired {}", when(end)),
+            (true, Some(end)) => format!("linked until {}", when(end)),
+        }
+    }
+
+    /// How a person links it.
+    pub fn way(&self) -> String {
+        if self.sign_in.is_some() {
+            return "sign-in".into();
+        }
+        let kinds: Vec<_> = self.accepts.iter().map(|kind| kind.as_str()).collect();
+        format!("typed {}", kinds.join(" or "))
+    }
+}
+
+impl CredentialKind {
+    /// What has to be typed: a name and whether it is secret.
+    pub fn fields(self) -> &'static [(&'static str, bool)] {
+        match self {
+            Self::Bearer => &[("Token", true)],
+            Self::Basic => &[("User name", false), ("Password", true)],
+            Self::Aws => &[
+                ("Access key ID", false),
+                ("Secret access key", true),
+                ("Session token", true),
+            ],
+        }
+    }
+}
+
+impl UsageTotal {
+    /// The provider's estimate. It is information, never a limit.
+    pub fn cost(&self) -> String {
+        let mut parts = Vec::new();
+        if let Some(usd) = self.estimated_usd {
+            parts.push(format!("about ${usd:.2}"));
+        }
+        if let Some(credits) = self.ai_credits {
+            parts.push(format!("{credits:.2} AI credits"));
+        }
+        if parts.is_empty() {
+            return "no estimate".into();
+        }
+        if self.calls_without_estimate > 0 {
+            parts.push(format!(
+                "{} without an estimate",
+                count(self.calls_without_estimate, "call")
+            ));
+        }
+        parts.join(", ")
+    }
+}
+
+/// `1234567` as `1,234,567`.
+pub fn thousands(number: u64) -> String {
+    let digits = number.to_string();
+    let mut text = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
+}
+
+/// What a person can do about a failure, when that is clear.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Remedy {
+    SignIn,
+    LinkAccounts,
+}
+
+impl Error {
+    pub fn remedy(&self) -> Option<Remedy> {
+        match self.code.as_str() {
+            "account_not_linked" | "account_expired" => Some(Remedy::LinkAccounts),
+            _ if self.kind == Kind::NotSignedIn => Some(Remedy::SignIn),
+            _ => None,
+        }
+    }
+}
+
+impl LinkPlan {
+    /// How many accounts would be linked.
+    pub fn len(&self) -> usize {
+        let shared: usize = self.sign_ins.iter().map(|group| group.accounts.len()).sum();
+        shared + self.typed.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unknown_result_is_never_called_clean() {
+        use ReviewState::{Completed, Failed, Interrupted};
+        let reason = Text::from("the model\u{1b}[2J did\nnot answer");
+        assert_eq!(outcome(Completed, Some(0), None, false), "no findings");
+        assert_eq!(outcome(Completed, Some(1), None, false), "1 finding");
+        assert!(outcome(Completed, None, None, true).contains("withheld"));
+        assert!(outcome(Completed, Some(0), None, true).contains("withheld"));
+        assert!(outcome(Completed, None, None, false).contains("not available"));
+        assert_eq!(outcome(Interrupted, None, None, false), "interrupted");
+        let failed = outcome(Failed, None, Some(&reason), false);
+        assert!(failed.starts_with("failed: the model"), "{failed}");
+        assert!(!failed.contains(['\n', '\u{1b}']));
+    }
+
+    #[test]
+    fn numbers_read_well() {
+        assert_eq!(thousands(0), "0");
+        assert_eq!(thousands(999), "999");
+        assert_eq!(thousands(1_234_567), "1,234,567");
+        let start: Timestamp = "2026-03-04T05:06:07Z".parse().unwrap();
+        let end: Timestamp = "2026-03-04T05:07:17Z".parse().unwrap();
+        assert_eq!(lasted(start, end), "1 min 10 s");
+        assert_eq!(lasted(end, start), "0 s");
+    }
+}

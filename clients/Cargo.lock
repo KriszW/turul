@@ -1505,6 +1505,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b5343afd4a8365a643ac588dab4cf234a190c7f6c88c9f6dd6ffe00837661b7"
 
 [[package]]
+name = "escape8259"
+version = "0.5.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9f1f0d310082fd5de539d4f41601182241147498444a7695c520288a0cdbead6"
+
+[[package]]
 name = "euclid"
 version = "0.22.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2587,6 +2593,18 @@ dependencies = [
  "libc",
  "plain",
  "redox_syscall 0.9.5",
+]
+
+[[package]]
+name = "libtest-mimic"
+version = "0.8.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "14e6ba06f0ade6e504aff834d7c34298e5155c6baca353cc6a4aaff2f9fd7f33"
+dependencies = [
+ "anstream",
+ "anstyle",
+ "clap",
+ "escape8259",
 ]
 
 [[package]]
@@ -5139,6 +5157,8 @@ checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
 name = "turul"
 version = "0.2.0"
 dependencies = [
+ "anstream",
+ "anstyle",
  "clap",
  "crossterm",
  "jiff",
@@ -5180,6 +5200,7 @@ dependencies = [
  "ureq",
  "url",
  "uuid",
+ "webbrowser",
  "windows-native-keyring-store",
  "zbus-secret-service-keyring-store",
 ]
@@ -5189,6 +5210,7 @@ name = "turul-testkit"
 version = "0.2.0"
 dependencies = [
  "graviola",
+ "libtest-mimic",
  "rcgen",
  "rustls",
  "rustls-graviola",

@@ -75,6 +75,11 @@ impl Text {
     pub fn line(&self) -> String {
         clean_line(&self.shown)
     }
+
+    /// The text as one line of code, whose indentation counts.
+    pub fn code(&self) -> String {
+        self.shown.replace('\t', "    ").replace('\n', " ")
+    }
 }
 
 impl From<String> for Text {
@@ -167,6 +172,11 @@ impl fmt::Debug for Secret {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn code_keeps_its_indentation() {
+        assert_eq!(Text::from("\tif x:\r").code(), "    if x:");
+    }
 
     #[test]
     fn terminal_escapes_and_bidi_never_survive() {

@@ -1,0 +1,208 @@
+//! Running the real programs, each with a keyring service and state directory of its own.
+
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime};
+
+use libtest_mimic::Trial;
+use serde_json::Value;
+
+use crate::Scratch;
+
+/// Longer than any test needs, so that a program that hangs fails its test.
+const LIMIT: Duration = Duration::from_secs(120);
+
+/// A program and what it runs with. Its sign-in is deleted when the value is dropped.
+pub struct Program {
+    file: PathBuf,
+    pub variables: Vec<(String, String)>,
+    pub directory: PathBuf,
+    state: Scratch,
+}
+
+pub struct Ran {
+    pub code: i32,
+    pub out: String,
+    pub err: String,
+}
+
+impl Program {
+    /// `file` is `env!("CARGO_BIN_EXE_turul")` of the crate that has the test.
+    pub fn new(file: &str, server: &str) -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let number = NEXT.fetch_add(1, Ordering::Relaxed);
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+        let service = format!(
+            "turul-test-{}-{}-{number}",
+            now.expect("the clock is right").as_nanos(),
+            std::process::id()
+        );
+        let state = Scratch::new("state");
+        let path = state.path().to_string_lossy().into_owned();
+        Self {
+            file: file.into(),
+            variables: vec![
+                ("TURUL_SERVER".into(), server.into()),
+                ("TURUL_CA_FILE".into(), String::new()),
+                ("TURUL_KEYRING_SERVICE".into(), service),
+                ("LOCALAPPDATA".into(), path.clone()),
+                ("XDG_STATE_HOME".into(), path),
+            ],
+            directory: state.path().to_owned(),
+            state,
+        }
+    }
+
+    pub fn set(&mut self, name: &str, value: &str) {
+        self.variables.retain(|(known, _)| known != name);
+        self.variables.push((name.into(), value.into()));
+    }
+
+    pub fn file(&self) -> &Path {
+        &self.file
+    }
+
+    pub fn state(&self) -> &Path {
+        self.state.path()
+    }
+
+    pub fn start(&self, arguments: &[&str]) -> Running {
+        let mut child = Command::new(&self.file)
+            .args(arguments)
+            .envs(self.variables.iter().map(|(name, value)| (name, value)))
+            .current_dir(&self.directory)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("the program starts");
+        let out = read(child.stdout.take().expect("the output is a pipe"));
+        let err = read(child.stderr.take().expect("the errors are a pipe"));
+        Running { child, out, err }
+    }
+
+    pub fn run(&self, arguments: &[&str]) -> Ran {
+        self.start(arguments).finish()
+    }
+
+    pub fn run_with(&self, arguments: &[&str], input: &str) -> Ran {
+        let mut running = self.start(arguments);
+        let mut stdin = running.child.stdin.take().expect("the input is a pipe");
+        // A program that refuses its arguments never reads.
+        let _ = stdin.write_all(input.as_bytes());
+        drop(stdin);
+        running.finish()
+    }
+
+    /// Tells whether this computer has a keyring that tests can use.
+    pub fn has_keyring(file: &str) -> bool {
+        Self::new(file, "http://127.0.0.1:9").run(&["logout"]).code == 0
+    }
+}
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        let _ = Command::new(&self.file)
+            .arg("logout")
+            .envs(self.variables.iter().map(|(name, value)| (name, value)))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+pub struct Running {
+    pub child: Child,
+    out: JoinHandle<Vec<u8>>,
+    err: JoinHandle<Vec<u8>>,
+}
+
+fn read(mut pipe: impl Read + Send + 'static) -> JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut all = Vec::new();
+        let _ = pipe.read_to_end(&mut all);
+        all
+    })
+}
+
+impl Running {
+    /// Waits for the end. Whatever was printed must be harmless to a terminal.
+    pub fn finish(mut self) -> Ran {
+        drop(self.child.stdin.take());
+        let start = Instant::now();
+        let status = loop {
+            if let Some(status) = self.child.try_wait().expect("the program can be watched") {
+                break status;
+            }
+            if start.elapsed() > LIMIT {
+                let _ = self.child.kill();
+                panic!("the program hangs");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let text = |thread: JoinHandle<Vec<u8>>| {
+            let bytes = thread.join().expect("the output can be read");
+            String::from_utf8(bytes).expect("the output is UTF-8")
+        };
+        let ran = Ran {
+            code: status.code().unwrap_or(-1),
+            out: text(self.out),
+            err: text(self.err),
+        };
+        assert_harmless(&ran.out);
+        assert_harmless(&ran.err);
+        ran
+    }
+}
+
+impl Ran {
+    /// Checks the exit code and shows everything when it is another.
+    #[track_caller]
+    pub fn ends(self, code: i32) -> Self {
+        assert_eq!(self.code, code, "\n{}\n{}", self.out, self.err);
+        self
+    }
+
+    #[track_caller]
+    pub fn json(&self) -> Value {
+        serde_json::from_str(&self.out)
+            .unwrap_or_else(|error| panic!("{error} in {:?} {:?}", self.out, self.err))
+    }
+}
+
+/// Fails when text could control a terminal, reorder itself or tell a test's secret.
+#[track_caller]
+pub fn assert_harmless(text: &str) {
+    let bad = text.chars().find(|c| {
+        (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+            || matches!(*c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    });
+    assert_eq!(bad, None, "{text:?}");
+    assert!(!text.contains("-secret-"), "{text:?}");
+}
+
+/// A test that is shown as ignored when this computer cannot run it.
+pub fn trial(name: &str, possible: bool, test: fn()) -> Trial {
+    let run = move || {
+        test();
+        Ok(())
+    };
+    Trial::test(name, run).with_ignored_flag(!possible)
+}
+
+/// `trials!(possible; first, second)` makes a list of tests out of functions.
+#[macro_export]
+macro_rules! trials {
+    ($possible:expr; $($test:ident),+ $(,)?) => {
+        vec![$($crate::program::trial(stringify!($test), $possible, $test)),+]
+    };
+}
+
+/// Runs the tests of a file without the usual test harness.
+pub fn run(trials: Vec<Trial>) -> ! {
+    libtest_mimic::run(&libtest_mimic::Arguments::from_args(), trials).exit()
+}

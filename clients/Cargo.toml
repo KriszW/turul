@@ -14,12 +14,15 @@ publish = false
 turul-sdk = { path = "sdk" }
 turul-testkit = { path = "testkit" }
 
+anstream = "1.0"
+anstyle = "1.0"
 clap = { version = "4.6", features = ["derive", "env", "wrap_help"] }
 crossterm = "0.29"
 eframe = { version = "0.35", default-features = false, features = ["accesskit", "default_fonts", "glow", "wayland", "x11"] }
 egui_kittest = { version = "0.35", features = ["eframe"] }
 jiff = { version = "1.1", features = ["serde"] }
 keyring-core = "1.1"
+libtest-mimic = "0.8"
 portable-pty = "0.9"
 ratatui = "0.30"
 rcgen = { version = "0.14", default-features = false, features = ["pem"] }

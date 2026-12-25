@@ -434,7 +434,7 @@ fn withheld() -> Value {
 }
 
 fn submitted(request: &Value, number: usize) -> Value {
-    let id = format!("00000000-0000-4000-8000-{number:012}");
+    let id = format!("{number:08x}-0000-4000-8000-000000000000");
     let title = match &request["selection"]["change"] {
         Value::Null => "uncommitted work".to_owned(),
         change => format!("Change {change}"),
