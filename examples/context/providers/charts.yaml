@@ -1,0 +1,6 @@
+# Reads Helm's release records, which are secrets, so the person needs access to those.
+kind: helm
+description: Helm releases
+options:
+  endpoint: https://kubernetes.example.com
+  namespace: shop

@@ -1,0 +1,7 @@
+# People link an API key from their Octopus profile.
+kind: octopus
+description: Order service releases
+options:
+  endpoint: https://example.octopus.app
+  space: Spaces-1
+  projects: [orders]

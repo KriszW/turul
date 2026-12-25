@@ -1,0 +1,6 @@
+description: Web shop changes against the order service
+source: storefront
+related: [orders]
+context: [boards, pipelines, handbook]
+reviewers: [reviewer]
+verifier: verifier

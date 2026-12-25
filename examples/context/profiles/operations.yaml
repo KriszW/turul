@@ -1,0 +1,6 @@
+description: Order service changes with the production picture
+source: orders
+related: [shipping]
+context: [cluster, charts, aws, azure, gcp, logs, metrics]
+reviewers: [reviewer]
+verifier: verifier

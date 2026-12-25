@@ -1,0 +1,12 @@
+# GitLab 17.1 or later, hosted by GitLab or by you. The client is an application
+# without a secret ("Confidential" switched off).
+kind: gitlab
+description: Shipping service
+options:
+  endpoint: https://gitlab.com
+  project: example/logistics/shipping
+sign_in:
+  device_url: https://gitlab.com/oauth/authorize_device
+  token_url: https://gitlab.com/oauth/token
+  client_id: "0000000000000000000000000000000000000000000000000000000000000000"
+  scope: read_api

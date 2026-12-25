@@ -1,0 +1,6 @@
+# Notion has no sign-in for command line tools. People link the token of an integration
+# of their own, which sees the pages they shared with it.
+kind: notion
+description: Engineering handbook
+options:
+  pages: ["00000000000000000000000000000000"]

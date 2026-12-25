@@ -1,0 +1,12 @@
+# GitHub. The client is a GitHub App with device flow enabled and read access to
+# contents and pull requests. A person sees what both the app and they themselves may see.
+kind: github
+description: Order service
+options:
+  endpoint: https://api.github.com
+  repository: example/orders
+sign_in:
+  device_url: https://github.com/login/device/code
+  token_url: https://github.com/login/oauth/access_token
+  client_id: Iv23exampleexample01
+  scope: ""

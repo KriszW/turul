@@ -5,7 +5,8 @@ import pytest
 
 from tests.conftest import BASE
 from turul.errors import Invalid
-from turul.settings import Settings
+from turul.identity import Grants
+from turul.settings import Settings, origin
 from turul.workspace import load_context
 
 LAB = Path(__file__).parent.parent / "lab" / "context"
@@ -90,5 +91,28 @@ def test_every_endpoint_passes_the_origin_guard(folder):
             "TURUL_ALLOWED_ORIGINS": "https://login.example",
         }
     )
-    with pytest.raises(Invalid):
+    with pytest.raises(Invalid) as error:
         load_context(folder, settings.check_origin, production=True)
+    assert "is not HTTPS" in error.value.message
+
+
+def test_the_example_context_is_valid_and_every_missing_origin_is_listed():
+    examples = LAB.parent.parent / "examples"
+    seen = set()
+    context = load_context(examples / "context", lambda url: seen.add(origin(url)) or url, True)
+    granted = Grants(examples / "grants.yaml").load()
+    for grant in granted.grants:
+        for profile in grant.profiles:
+            assert {*context.profile_providers(profile)} <= {*grant.providers}
+    assert {profile for grant in granted.grants for profile in grant.profiles} == {
+        *context.profiles
+    }
+
+    def refuse(url):
+        raise Invalid(f"{origin(url)} is refused")
+
+    with pytest.raises(Invalid) as error:
+        load_context(examples / "context", refuse, True)
+    lines = error.value.message.splitlines()
+    assert len(lines) == len(seen) and all(any(item in line for line in lines) for item in seen)
+    assert any("providers/orders: https://github.com is refused" in line for line in lines)

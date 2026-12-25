@@ -1,0 +1,13 @@
+# Azure Repos with a Microsoft Entra sign-in. The client is a public client application
+# of your tenant with the delegated Azure DevOps permission "user_impersonation".
+kind: azure-repos
+description: Web shop
+options:
+  endpoint: https://dev.azure.com/example
+  project: Shop
+  repository: storefront
+sign_in:
+  device_url: https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/oauth2/v2.0/devicecode
+  token_url: https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/oauth2/v2.0/token
+  client_id: 00000000-0000-0000-0000-000000000001
+  scope: 499b84ac-1321-427f-aa17-267ca6975798/.default offline_access

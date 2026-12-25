@@ -1,0 +1,16 @@
+# Queries are fixed here, and people run them with their own access. Prefer aggregates:
+# rows about single customers do not help a review.
+kind: adx
+description: Aggregated request logs
+options:
+  endpoint: https://example.westeurope.kusto.windows.net
+  database: operations
+  queries:
+    errors:
+      title: Order errors of the last day, by operation
+      query: Requests | where timestamp > ago(1d) and status >= 500 | summarize count() by operation | take 20
+sign_in:
+  device_url: https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/oauth2/v2.0/devicecode
+  token_url: https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/oauth2/v2.0/token
+  client_id: 00000000-0000-0000-0000-000000000001
+  scope: https://example.westeurope.kusto.windows.net/.default offline_access

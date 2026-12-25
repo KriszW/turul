@@ -1,0 +1,15 @@
+# Who may use which profiles and providers, by the "groups" or "sub" claim of their
+# sign-in. This file is read for every decision, so removing a line works at once.
+# It only narrows access: reading anything still needs the person's own account there.
+version: 1
+grants:
+  - group: backend-engineers
+    profiles: [backend, quick]
+    providers:
+      [orders, shipping, storefront, engine, tickets, decisions, builds, releases, metrics]
+  - group: frontend-engineers
+    profiles: [frontend]
+    providers: [storefront, orders, boards, pipelines, handbook]
+  - group: operators
+    profiles: [operations]
+    providers: [orders, shipping, cluster, charts, aws, azure, gcp, logs, metrics]

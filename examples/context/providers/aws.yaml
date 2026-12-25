@@ -1,0 +1,8 @@
+# People link temporary credentials: "aws configure export-credentials". Permanent keys
+# are refused. Needs sts:GetCallerIdentity and tag:GetResources.
+kind: aws
+description: Tagged order resources
+options:
+  account_id: "123456789012"
+  region: eu-west-1
+  tags: {service: [orders]}

@@ -1,0 +1,9 @@
+# People link a token for the cluster's API, for example from "aws eks get-token",
+# "kubelogin get-token" or "gcloud auth print-access-token". "workloads" says which
+# repository a deployment is built from when its name does not match.
+kind: kubernetes
+description: Production namespace
+options:
+  endpoint: https://kubernetes.example.com
+  namespace: shop
+  workloads: {orders-api: orders}

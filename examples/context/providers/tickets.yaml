@@ -1,0 +1,6 @@
+# Jira Cloud. People link their e-mail address and an API token of their own.
+kind: jira
+description: Product backlog
+options:
+  endpoint: https://example.atlassian.net
+  projects: [SHOP]

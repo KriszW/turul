@@ -26,6 +26,7 @@ COPY --chown=tester pyproject.toml LICENSE ./
 RUN mkdir turul && pip install --no-cache-dir -q -e ".[dev]"
 COPY --chown=tester turul turul
 COPY --chown=tester lab lab
+COPY --chown=tester examples examples
 COPY --chown=tester tests tests
 COPY --chown=tester clients/openapi.json clients/openapi.json
 

@@ -1,0 +1,6 @@
+# Google does not offer cloud access through device sign-in. People link the output of
+# "gcloud auth print-access-token", which lasts an hour.
+kind: gcp
+description: Production project
+options:
+  project: shop-prod-example

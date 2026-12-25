@@ -1,0 +1,6 @@
+# People link an access token from their TeamCity profile.
+kind: teamcity
+description: Order service builds
+options:
+  endpoint: https://teamcity.example.com
+  build_types: [Shop_Orders]

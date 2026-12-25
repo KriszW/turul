@@ -1,0 +1,8 @@
+# What people choose from. A person needs their own access to everything listed here.
+description: Order service changes, with every consumer
+source: orders
+related: [shipping, storefront, engine]
+context: [tickets, decisions, builds, releases, metrics]
+reviewers: [reviewer]
+verifier: verifier
+exclude: ["**/generated/**"]

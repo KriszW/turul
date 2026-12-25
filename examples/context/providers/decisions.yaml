@@ -1,0 +1,6 @@
+# Documents in a repository, read with the person's access to that repository.
+kind: markdown
+description: Architecture decisions of the order service
+options:
+  source: orders
+  paths: ["docs/**/*.md", "adr/**/*.md"]

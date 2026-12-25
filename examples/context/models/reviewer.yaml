@@ -1,0 +1,5 @@
+# Paid by the operator: its key is the file "reviewer" in the folder of model keys.
+# Prices in USD per million tokens only annotate the usage report. They decide nothing.
+sdk: anthropic
+model: claude-sonnet-5
+pricing: {input: 3, output: 15, cache_read: 0.3, cache_write: 3.75}

@@ -1,0 +1,11 @@
+kind: azure-pipelines
+description: Storefront pipeline
+options:
+  endpoint: https://dev.azure.com/example
+  project: Shop
+  definitions: [12]
+sign_in:
+  device_url: https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/oauth2/v2.0/devicecode
+  token_url: https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/oauth2/v2.0/token
+  client_id: 00000000-0000-0000-0000-000000000001
+  scope: 499b84ac-1321-427f-aa17-267ca6975798/.default offline_access

@@ -1,0 +1,4 @@
+# A context directory describes systems, models and review profiles. It holds no secrets,
+# so it can live in Git and be changed through reviews. Restart Turul after changing it.
+version: 1
+name: example

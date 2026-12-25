@@ -1,0 +1,9 @@
+# Perforce. People link their user name and a ticket ("p4 login -p") or password.
+# "p4 -p ssl:host:1666 trust -y" shows the fingerprint, which must be confirmed by
+# somebody who runs the server. With deploy/compose.perforce.yaml the host is "perforce".
+kind: perforce
+description: Pricing engine
+options:
+  port: ssl:perforce:1666
+  fingerprint: 00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33
+  path: //depot/pricing/main

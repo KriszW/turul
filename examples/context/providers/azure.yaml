@@ -1,0 +1,10 @@
+kind: azure
+description: Production resource group
+options:
+  subscription: 00000000-0000-0000-0000-000000000002
+  resource_groups: [shop-prod]
+sign_in:
+  device_url: https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/oauth2/v2.0/devicecode
+  token_url: https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/oauth2/v2.0/token
+  client_id: 00000000-0000-0000-0000-000000000001
+  scope: https://management.azure.com/.default offline_access

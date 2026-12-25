@@ -4,6 +4,7 @@
 !LICENSE
 !turul/**
 !lab/**
+!examples/**
 !tests/**
 !clients/openapi.json
 !deploy/requirements.txt
