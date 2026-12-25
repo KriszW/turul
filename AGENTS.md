@@ -1,8 +1,9 @@
 # Working on Turul
 
 Read [ARCHITECTURE.md](ARCHITECTURE.md) and [DECISIONS.md](DECISIONS.md)
-before changing system boundaries. The roadmap is a target, not a list of
-shipped features. Check the implementation and tests before making claims.
+before changing system boundaries. The repository currently contains design
+documents only. The roadmap is a target, not a list of shipped features. Once
+code exists, check the implementation and tests before making claims.
 
 ## Workflow
 
@@ -49,6 +50,9 @@ shipped features. Check the implementation and tests before making claims.
   language/framework/communication adapters.
 
 ## Checks
+
+These apply once code exists. The commands assume Python under `turul` and
+`tests`, and a Rust workspace under `clients`.
 
 - Add and run positive and negative unit tests, integration tests and complete
   user-flow E2E tests alongside each feature, not as a final roadmap phase.
