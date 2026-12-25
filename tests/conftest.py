@@ -7,11 +7,11 @@ import psycopg
 import pytest
 
 from lab.simulator import Simulator
+from lab.world import BASE
 from turul.contracts import AwsCredential, BasicCredential, BearerCredential
 from turul.providers import provider_kinds
 from turul.providers.sdk import ProviderEnv
 
-BASE = "http://127.0.0.1:9100"
 POSTGRES = os.environ.get("TURUL_TEST_POSTGRES")
 MONGO = os.environ.get("TURUL_TEST_MONGO")
 _MISSING = not (POSTGRES and MONGO)
