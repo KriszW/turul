@@ -10,7 +10,7 @@ from typing import Any
 
 from pydantic import Field
 
-from ..errors import Denied, Invalid, NotFound, Unavailable
+from ..errors import Conflict, Denied, Invalid, NotFound, Unavailable
 from .sdk import BasicCredential, Change, FileEntry, Options, SourceProvider, need, pick, register
 
 DENIED = ("password", "session has expired", "not logged in", "don't have permission", "protected")
@@ -26,7 +26,8 @@ class PerforceOptions(Options):
 class Perforce(SourceProvider):
     """Revisions are changelists. ``=12@10`` is shelved change 12 applied over change 10.
 
-    Shelved content can be replaced in place, so its digest is part of each entry.
+    Shelved content can be replaced in place, so its digest is part of each entry and is
+    confirmed again after a file was read.
     """
 
     kind = "perforce"
@@ -164,10 +165,14 @@ class Perforce(SourceProvider):
         return depot[len(prefix) :]
 
     def read(self, revision: str, entry: FileEntry) -> bytes:
-        if entry.digest.startswith("shelf:"):
-            at = f"@={entry.digest.split(':')[1]}"
-        else:
-            at = f"#{entry.digest.split(':')[0]}"
         if any(char in entry.path for char in "\r\n\0"):
             raise Invalid("a depot path contains control characters")
-        return self._run("print", "-q", f"{self.options.path}/{entry.path}{at}", raw=True)
+        path = f"{self.options.path}/{entry.path}"
+        if not entry.digest.startswith("shelf:"):
+            return self._run("print", "-q", f"{path}#{entry.digest.split(':')[0]}", raw=True)
+        _, number, digest = entry.digest.split(":")
+        data = self._run("print", "-q", f"{path}@={number}", raw=True)
+        rows = self._run("fstat", "-Ol", "-Rs", "-e", number, path)
+        if digest not in [pick(row, "digest", default="") for row in rows]:
+            raise Conflict(f"shelved change {number} was replaced. Submit it again", "replaced")
+        return data

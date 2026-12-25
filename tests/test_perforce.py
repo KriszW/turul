@@ -7,7 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from tests.conftest import basic
-from turul.errors import Denied, NotFound, Unavailable
+from turul.errors import Conflict, Denied, NotFound, Unavailable
 from turul.providers.perforce import Perforce
 
 OPTIONS = {
@@ -51,6 +51,9 @@ ANSWERS = {
         {"depotFile": "//depot/ledger/b.py", "action": "delete"},
         {"depotFile": "//depot/ledger/c.py", "action": "add", "digest": "DD"},
     ),
+    "fstat -Ol -Rs -e 20 //depot/ledger/a.py": lines(
+        {"depotFile": "//depot/ledger/a.py", "action": "edit", "digest": "CC"}
+    ),
     "print -q //depot/ledger/a.py#2": b"one",
     "print -q //depot/ledger/a.py@=20": b"two",
 }
@@ -93,6 +96,15 @@ def test_shelved_changes_overlay_a_pinned_base(depot):
     assert set(files) == {"a.py", "c.py"}
     assert files["a.py"].digest == "shelf:20:CC"
     assert depot.read(change.head, files["a.py"]) == b"two"
+
+
+@pytest.mark.parametrize("now", [{"digest": "EE"}, {}], ids=["replaced", "removed"])
+def test_a_shelf_that_was_replaced_after_pinning_is_refused(depot, monkeypatch, now):
+    files = {entry.path: entry for entry in depot.files("=20@12")}
+    row = {"depotFile": "//depot/ledger/a.py", "action": "edit"} | now
+    monkeypatch.setitem(ANSWERS, "fstat -Ol -Rs -e 20 //depot/ledger/a.py", lines(row))
+    with pytest.raises(Conflict, match="Submit it again"):
+        depot.read("=20@12", files["a.py"])
 
 
 def test_missing_and_denied_revisions_fail_closed(depot):
