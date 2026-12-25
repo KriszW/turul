@@ -1,0 +1,136 @@
+# Everything runs against simulators and disposable databases. No job has credentials.
+name: checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  PIP_CACHE_DIR: ${{ github.workspace }}/.cache/pip
+
+jobs:
+  server:
+    name: server, Python ${{ matrix.python }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # The version in the image, and the newest one.
+        python: ["3.12", "3.14"]
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env: {POSTGRES_PASSWORD: test, POSTGRES_DB: turul}
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -h 127.0.0.1" --health-interval 2s --health-retries 30
+      mongo:
+        image: mongo:8.0
+        ports: ["27017:27017"]
+    env:
+      TURUL_TEST_POSTGRES: postgresql://postgres:test@127.0.0.1:5432/turul
+      TURUL_TEST_MONGO: mongodb://127.0.0.1:27017
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: {python-version: "${{ matrix.python }}"}
+      # The newest releases that pyproject.toml allows. The images use the locked ones.
+      - run: pip install -q -e ".[dev]"
+      - run: ruff check turul tests lab
+      - run: ruff format --check turul tests lab
+      - name: Compare the locked packages with pyproject.toml
+        run: |
+          pip install -q uv==0.14.*
+          uv pip compile pyproject.toml --universal --python-version 3.12 --generate-hashes \
+            --no-header -q -o deploy/requirements.txt
+          git diff --exit-code deploy/requirements.txt
+      - name: Fetch the Copilot runtime
+        run: python -m copilot download-runtime
+      - run: python -m pytest -q
+      - name: Replay the labelled reviews
+        run: python -m lab.replay
+
+  perforce:
+    name: against a real Perforce server
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - run: docker build -q -f tests/Dockerfile -t turul-tests .
+      - run: docker run --rm turul-tests -q tests/test_perforce.py tests/test_perforce_live.py
+
+  clients:
+    name: clients, ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+    defaults:
+      run: {working-directory: clients, shell: bash}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - &rust
+        name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            clients/target
+          key: clients-${{ matrix.os }}-${{ hashFiles('clients/Cargo.lock') }}
+          restore-keys: clients-${{ matrix.os }}-
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+
+  journeys:
+    name: whole user journeys
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: {python-version: "3.12"}
+      - run: pip install -q -e ".[dev]"
+      - name: Through the API
+        run: python -m pytest -q tests/test_lab.py
+        env: {TURUL_TEST_LAB: "1"}
+      - *rust
+      - name: Through the clients
+        run: |
+          python -m lab up --detach
+          cd clients && cargo test --workspace --locked
+        env:
+          TURUL_TEST_LAB_URL: https://127.0.0.1:9444
+      - if: always()
+        run: python -m lab down
+
+  deployment:
+    name: the containers of deploy/
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: {python-version: "3.12"}
+      - run: pip install -q -e ".[dev]"
+      - run: python -m pytest -q tests/test_deploy.py
+        env: {TURUL_TEST_DEPLOY: "1"}

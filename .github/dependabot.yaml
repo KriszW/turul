@@ -1,0 +1,22 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: {interval: weekly}
+    groups: {actions: {patterns: ["*"]}}
+  - package-ecosystem: pip
+    directories: [/, /deploy]
+    schedule: {interval: weekly}
+    groups: {python: {patterns: ["*"], update-types: [minor, patch]}}
+  - package-ecosystem: cargo
+    directory: /clients
+    schedule: {interval: weekly}
+    groups: {rust: {patterns: ["*"], update-types: [minor, patch]}}
+  - package-ecosystem: docker
+    directories: [/deploy, /deploy/egress, /tests]
+    schedule: {interval: weekly}
+    groups: {images: {patterns: ["*"]}}
+  - package-ecosystem: docker-compose
+    directory: /deploy
+    schedule: {interval: weekly}
+    groups: {services: {patterns: ["*"]}}
