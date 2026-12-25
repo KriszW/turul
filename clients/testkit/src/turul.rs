@@ -281,13 +281,13 @@ fn api(world: &mut World, request: &Request, call: &str) -> Answer {
             )
         }
         ("GET", ["v1", "usage"]) => Answer::json(200, &usage()),
-        (method, ["v1", "reviews", id, rest @ ..]) => {
+        (_, ["v1", "reviews", id, rest @ ..]) => {
             let outcome = world.outcome;
             let review = world.reviews.iter_mut().find(|r| r["id"] == **id);
             let Some(review) = review else {
                 return Answer::error(404, "not_found", "there is no such review");
             };
-            about_review(method, rest, review, outcome)
+            about_review(request, rest, review, outcome)
                 .unwrap_or_else(|| Answer::error(404, "not_found", call))
         }
         _ => Answer::error(404, "not_found", "there is no such address"),
@@ -295,13 +295,13 @@ fn api(world: &mut World, request: &Request, call: &str) -> Answer {
 }
 
 fn about_review(
-    method: &str,
+    request: &Request,
     rest: &[&str],
     review: &mut Value,
     outcome: Outcome,
 ) -> Option<Answer> {
     let finished = review["finished_at"].is_string();
-    Some(match (method, rest) {
+    Some(match (request.method.as_str(), rest) {
         ("GET", []) => {
             advance(review, outcome);
             Answer::json(200, review)
@@ -318,7 +318,7 @@ fn about_review(
             Answer::error(409, "no_result", "the review has no result")
         }
         ("GET", ["context"]) => Answer::json(200, &context()),
-        ("GET", ["diff"]) => Answer::json(200, &diff()),
+        ("GET", ["diff"]) => Answer::json(200, &diff(request)),
         ("GET", ["graph"]) => Answer::json(200, &graph()),
         ("GET", ["evidence"]) => Answer::json(200, &evidence()),
         _ => return None,
@@ -533,18 +533,20 @@ fn context() -> Value {
     })
 }
 
-fn diff() -> Value {
+fn diff(request: &Request) -> Value {
+    let source = request.field("source").unwrap_or("orders".into());
+    let second = request.field("path").as_deref() == Some("src/Startup.cs");
     let row = |kind: &str, base: Option<(u64, &str)>, head: Option<(u64, &str)>, found: &[&str]| {
         json!({"kind": kind, "base_line": base.map(|b| b.0), "base_text": base.map(|b| b.1),
             "head_line": head.map(|h| h.0), "head_text": head.map(|h| h.1), "findings": found})
     };
     json!({
-        "source": "orders",
+        "source": source,
         "files": [
             {"path": "src/OrdersController.cs", "status": "modified", "findings": 1},
             {"path": "src/Startup.cs", "status": "added", "findings": 0},
         ],
-        "selected": 0,
+        "selected": u8::from(second),
         "rows": [
             row("same", Some((1, "class OrdersController")), Some((1, "class OrdersController")), &[]),
             row("removed", Some((3, "  [HttpGet(\"/orders/{id}\")]")), None, &["aaaa1111"]),

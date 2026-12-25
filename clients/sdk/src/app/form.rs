@@ -23,6 +23,8 @@ pub struct Form {
     pub repository: String,
     /// The uncommitted work as it was last shown.
     pub work: Load<Uncommitted>,
+    /// The change and repository that it was read for.
+    read_for: Option<(String, String)>,
     pub sending: bool,
     pub error: Option<Error>,
     /// The last request with its key, so that sending it again after a lost answer does
@@ -36,6 +38,17 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
 }
 
 impl Form {
+    /// True when the local work that is shown belongs to what the form says now.
+    pub fn is_work_current(&self) -> bool {
+        self.read_for.as_ref().is_some_and(|(change, repository)| {
+            *change == self.change && *repository == self.repository
+        })
+    }
+
+    pub(super) fn reads(&mut self) {
+        self.read_for = Some((self.change.clone(), self.repository.clone()));
+    }
+
     pub(super) fn directory(&self) -> PathBuf {
         let path = self.repository.trim();
         if path.is_empty() { "." } else { path }.into()

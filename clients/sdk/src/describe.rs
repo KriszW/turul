@@ -77,16 +77,38 @@ impl ReviewSummary {
 
 impl Review {
     pub fn outcome(&self) -> String {
-        outcome(
+        let outcome = outcome(
             self.state,
             self.findings,
             self.failure.as_ref(),
             self.withheld,
-        )
+        );
+        match self.result.as_ref().map_or(0, |result| result.gaps().len()) {
+            0 => outcome,
+            gaps => format!(
+                "{outcome}, {} in what was looked at",
+                count(gaps as u64, "gap")
+            ),
+        }
     }
 
     pub fn heading(&self) -> String {
         heading(&self.title, self.withheld)
+    }
+
+    /// Why there are no results to look at.
+    pub fn no_result(&self) -> Option<String> {
+        if self.result.is_some() {
+            return None;
+        }
+        Some(match self.state {
+            _ if self.withheld => {
+                "The details are withheld, because your access cannot be confirmed now.".into()
+            }
+            ReviewState::Queued | ReviewState::Running => "The review has not finished yet.".into(),
+            ReviewState::Completed => "The results are not available.".into(),
+            _ => format!("There are no results. The review {}.", self.outcome()),
+        })
     }
 
     /// The row of the history that shows this review.
@@ -319,6 +341,18 @@ pub enum Remedy {
 }
 
 impl Error {
+    /// The message as a sentence.
+    pub fn sentence(&self) -> String {
+        let mut text = self.message.line();
+        if let Some(first) = text.chars().next() {
+            text.replace_range(..first.len_utf8(), &first.to_uppercase().to_string());
+        }
+        if !text.ends_with(['.', '!', '?']) {
+            text.push('.');
+        }
+        text
+    }
+
     pub fn remedy(&self) -> Option<Remedy> {
         match self.code.as_str() {
             "account_not_linked" | "account_expired" => Some(Remedy::LinkAccounts),
@@ -353,6 +387,14 @@ mod tests {
         let failed = outcome(Failed, None, Some(&reason), false);
         assert!(failed.starts_with("failed: the model"), "{failed}");
         assert!(!failed.contains(['\n', '\u{1b}']));
+    }
+
+    #[test]
+    fn messages_become_sentences() {
+        let sentence = |text: &str| Error::invalid(text).sentence();
+        assert_eq!(sentence("choose a profile"), "Choose a profile.");
+        assert_eq!(sentence("\u{e9}t\u{e9}!"), "\u{c9}t\u{e9}!");
+        assert_eq!(sentence(""), ".");
     }
 
     #[test]

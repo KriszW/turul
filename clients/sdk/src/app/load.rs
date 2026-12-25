@@ -30,6 +30,16 @@ impl<T> Load<T> {
         self.value.is_none() && !self.loading && self.error.is_none()
     }
 
+    /// What a person has to know besides the value, or instead of it.
+    pub fn note(&self) -> Option<String> {
+        match (&self.value, &self.error) {
+            (Some(_), Some(error)) => Some(format!("Not up to date. {}", error.sentence())),
+            (None, Some(error)) => Some(error.sentence()),
+            (None, None) => Some("Loading\u{2026}".into()),
+            (Some(_), None) => None,
+        }
+    }
+
     /// Starts to fetch. Only the answer with the newest ticket is taken.
     pub(super) fn begin(&mut self) -> u64 {
         static NEXT: AtomicU64 = AtomicU64::new(1);

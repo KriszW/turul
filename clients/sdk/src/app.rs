@@ -31,6 +31,9 @@ const WATCH: Duration = Duration::from_secs(1);
 /// How often the history is asked about while something in it is unfinished.
 const FOLLOW: Duration = Duration::from_secs(4);
 const PAGE: usize = 50;
+/// How many steps the graph goes from the node it is centred on.
+pub const USUAL_DEPTH: u8 = 2;
+pub const DEEPEST: u8 = 6;
 
 /// Whether anything can be shown at all.
 pub enum Gate {
@@ -352,7 +355,7 @@ impl App {
                 _ => "",
             };
             self.notice = Some(Notice {
-                text: format!("{error}.{hint}"),
+                text: error.sentence() + hint,
                 is_problem: true,
             });
         }
@@ -385,7 +388,7 @@ impl App {
         self.gate = Gate::SignedOut;
         if was_open {
             self.notice = Some(Notice {
-                text: format!("{error}."),
+                text: error.sentence(),
                 is_problem: true,
             });
         }
@@ -488,7 +491,7 @@ impl App {
         self.gate = Gate::SignedOut;
         if error.kind != Kind::Stopped {
             self.notice = Some(Notice {
-                text: format!("{error}."),
+                text: error.sentence(),
                 is_problem: true,
             });
         }
@@ -732,6 +735,7 @@ impl App {
     pub fn read_work(&mut self) {
         let (directory, head) = (self.form.directory(), self.form.head());
         self.form.error = None;
+        self.form.reads();
         self.load(
             |app| Some(&mut app.form.work),
             move |_| Uncommitted::read(&directory, head.as_deref()),
@@ -757,6 +761,7 @@ impl App {
         if !self.form.uncommitted {
             return self.send(review);
         }
+        self.form.reads();
         let (directory, head) = (self.form.directory(), self.form.head());
         self.run(
             move |_| Uncommitted::read(&directory, head.as_deref()),
@@ -764,17 +769,17 @@ impl App {
                 let mut review = review;
                 let seen = app.form.work.value.take();
                 let result = work.and_then(|work| {
-                    let same = seen.as_ref() == Some(&work);
                     let added = work.add_to(&mut review);
+                    let changed = match &seen {
+                        Some(seen) if *seen == work => None,
+                        Some(_) => {
+                            Some("the local files have changed; look at them and send again")
+                        }
+                        None => Some("look at the local files that will be sent, then send again"),
+                    };
                     app.form.work.finish(Ok(work));
                     added?;
-                    if same {
-                        Ok(())
-                    } else {
-                        Err(Error::invalid(
-                            "the local files have changed; look at the list and send it again",
-                        ))
-                    }
+                    changed.map_or(Ok(()), |text| Err(Error::invalid(text)))
                 });
                 match result {
                     Ok(()) => app.send(review),
