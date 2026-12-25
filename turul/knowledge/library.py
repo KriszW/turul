@@ -16,7 +16,7 @@ from dataclasses import dataclass, replace
 
 from ..access import Session, named
 from ..errors import Invalid, NotFound, TooLarge, TurulError
-from ..providers.sdk import FileEntry, match_any
+from ..providers.sdk import FileEntry, Shelf, SourceProvider, match_any
 from ..storage import Files
 from ..workspace import Context
 from .passages import Passage, split, terms, vector
@@ -138,13 +138,15 @@ class Library:
 
     def _list(self, name: str) -> tuple[str, list[FileEntry]] | TurulError:
         self._alive()
+        kind = self._context.providers[name].adapter
         try:
-            source = self._session.source(name)
-            revision = source.resolve(source.default_ref)
-            entries = source.files(revision)
+            shelf = self._shelf(name)
+            revision = shelf.current()
+            entries = shelf.files(revision)
         except NotFound:
             # Hosts answer this way when an account may not know that something exists.
-            return NotFound(f"{name}: your account cannot see it, or its default branch is gone")
+            part = "its default branch" if issubclass(kind, SourceProvider) else "one of its pages"
+            return NotFound(f"{name}: your account cannot see it, or {part} is gone")
         except TurulError as error:
             return named(name, error)
         scope = self._scopes[name]
@@ -155,6 +157,11 @@ class Library:
             and not match_any(entry.path, self._exclude)
             and (scope is None or match_any(entry.path, scope))
         ]
+
+    def _shelf(self, name: str) -> Shelf:
+        found = self._session.provider(name)
+        assert isinstance(found, Shelf)
+        return found
 
     def _load(
         self, pool: ThreadPoolExecutor, name: str, revision: str, entries: list[FileEntry]
@@ -207,7 +214,7 @@ class Library:
         if entry.size is not None and entry.size > MAX_FILE:
             return None
         try:
-            data = self._session.source(name).read(revision, entry)
+            data = self._shelf(name).read(revision, entry)
         except TooLarge:
             return None
         return decoded(data) if len(data) <= MAX_FILE else None
@@ -291,13 +298,15 @@ class Library:
 
 
 def _scopes(context: Context, profile: str) -> dict[str, list[str] | None]:
-    """Which sources to list. A source used only for its documents is limited to those."""
+    """What to list. A source used only for its documents is limited to those."""
     chosen = context.profiles[profile]
     found: dict[str, list[str] | None] = {
         name: None for name in dict.fromkeys([chosen.source, *chosen.related])
     }
     for name in chosen.context:
         options = context.providers[name].options
+        if issubclass(context.providers[name].adapter, Shelf):
+            found[name] = None
         backing = getattr(options, "source", None)
         if backing and found.get(backing, ()) is not None:
             found[backing] = [*(found.get(backing) or ()), *getattr(options, "paths", ())]

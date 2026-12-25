@@ -125,12 +125,27 @@ authority for provider endpoints, executable plugins, policy or permissions.
 
 | Provider family | Target coverage | What it supplies |
 | --- | --- | --- |
-| Source | GitHub, GitLab, Azure DevOps Repos, Perforce, local Git | Pinned revisions, files and reviewable changes; do not assume every revision is a Git SHA |
-| Work and knowledge | Jira, Azure Boards, Notion, Markdown | Requirements, issues, business rules and architecture decisions |
-| CI and releases | TeamCity, Azure Pipelines, Octopus Deploy | Builds, tests, release and environment history |
+| Source | GitHub, GitLab, Azure DevOps Repos, Perforce, local Git | Pinned revisions, files, history with its reasons, and proposed changes with their discussion; do not assume every revision is a Git SHA |
+| Work and knowledge | Jira, Azure Boards, Notion, Markdown | Requirements, issues with their remarks and links, business rules and architecture decisions |
+| CI and releases | TeamCity, Azure Pipelines, Octopus Deploy | Builds, tests, whole logs, release notes and environment history |
 | Cloud | AWS, Azure, GCP | Scoped resource inventory and deployment metadata |
-| Runtime | Kubernetes, Helm | Namespaces, workloads, image digests, service selectors and rollout state; exclude secret values |
-| Operations | Azure Data Explorer, Prometheus and extensible telemetry adapters | Approved bounded queries, aggregate metrics and runtime observations |
+| Runtime | Kubernetes, Helm | Namespaces, workloads, image digests, service selectors, rollout state, container logs and events; exclude secret values |
+| Operations | Azure Data Explorer, Prometheus and extensible telemetry adapters | Rows of approved tables and metrics in a time range, and prepared queries |
+
+An adapter offers what its system can do, whatever its family:
+
+| Capability | Meaning | Offered by |
+| --- | --- | --- |
+| `Shelf` | Lists all its texts, so they can be indexed | Repositories, Notion |
+| `SourceProvider` | A shelf with commits and proposed changes | Repository hosts, Perforce, local Git |
+| `Searchable` | Is searched where it is, never copied | Jira, Azure Boards |
+| `Tabular` | Rows in a time range, filtered, counted or over time | Azure Data Explorer, Prometheus, Kubernetes |
+| `FactProvider` | How things are now, and one of them completely | Everything except repositories |
+
+A caller of a table names it, a time range, conditions and what to count by. The adapter
+builds the query. Values travel as parameters or quoted text and never as query language.
+An empty answer means that there is nothing; a refusal, an outage or a query that stopped
+halfway is an error, and a cut result says so.
 
 Logs and telemetry, including build/deployment logs, are **sensitive by
 default**. Query the authoritative system on demand. Do not ingest whole log

@@ -189,6 +189,57 @@ def test_a_source_behind_documents_is_limited_to_them(world, library):
     assert {"orders", "storefront"} == set(found.contributors)
 
 
+def test_documents_outside_repositories_are_found_the_same_way(world, library):
+    found = library(profile="operations")
+    assert found.gaps == [] and "handbook" in found.contributors
+    top = found.search("What do we do when orders time out?")[0]
+    assert (top.source, top.path) == ("handbook", "On-call handbook.md")
+    assert "End that session first" in top.text
+    assert "lock on order_totals" in found.open("handbook", "On-call handbook.md").text
+
+
+def test_a_document_is_read_again_only_after_an_edit(world, library):
+    def reads(since=0):
+        return {
+            r.path.split("/")[4].split("~")[0]
+            for r in world.sim.requests[since:]
+            if ("/notion/v1/blocks/" in r.path)
+        }
+
+    library(profile="operations")
+    assert reads() == {"page-ordering", "page-oncall"}
+    before = len(world.sim.requests)
+    library(profile="operations")
+    assert reads(before) == set()
+    page = world.sim.company["pages"]["page-oncall"]
+    page |= {"title": "Night shifts", "ago": 10, "blocks": [{"text": "Call the zebra team."}]}
+    before = len(world.sim.requests)
+    found = library(profile="operations")
+    assert reads(before) == {"page-oncall"}
+    assert places(found.search("zebra")) == [("handbook", "Night shifts.md")]
+    assert found.search("Which session holds a lock?", ["handbook"]) == []
+    assert found.find("On-call handbook") == []
+
+
+def test_documents_somebody_cannot_see_stay_hidden(world, library):
+    assert library(profile="operations").search("lock", ["handbook"])
+    world.sim.denied.add(("bob", "notion"))
+    found = library("bob", profile="operations")
+    assert [gap for gap in found.gaps if gap.startswith("handbook")] == [
+        "handbook: the linked account cannot access this provider resource"
+    ]
+    assert "handbook" not in found.contributors and found.search("lock", ["handbook"]) == []
+    with pytest.raises(NotFound):
+        found.open("handbook", "On-call handbook.md")
+    # One page that is gone would make the listing look complete when it is not.
+    del world.sim.company["pages"]["page-oncall"]
+    found = library(profile="operations")
+    assert (
+        "handbook: your account cannot see it, or one of its pages is gone" in found.gaps
+        and found.search("ordering", ["handbook"]) == []
+    )
+
+
 def test_a_host_that_is_down_is_a_gap(world, library):
     world.sim.failures.append({"path": "/gitlab", "status": 502, "times": 1000})
     found = library()
