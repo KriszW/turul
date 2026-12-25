@@ -21,6 +21,11 @@ def lines(*rows):
     return "\n".join(json.dumps(row) for row in rows).encode()
 
 
+def shelved(name, digest, number=0, action="edit"):
+    row = {f"depotFile{number}": f"//depot/ledger/{name}", f"action{number}": action}
+    return row | ({f"digest{number}": digest, f"fileSize{number}": "3"} if digest else {})
+
+
 def file(name, revision, digest, action="edit"):
     return {
         "depotFile": f"//depot/ledger/{name}",
@@ -37,25 +42,29 @@ ANSWERS = {
     "changes -m1 -s submitted //depot/ledger/...@1": lines(
         {"data": "no such changelist", "severity": 2, "generic": 17}
     ),
-    "describe -S -s 12": lines({"change": "12", "status": "submitted", "desc": "Fix\nmore"}),
+    "describe -S -s 12": lines(
+        {"change": "12", "status": "submitted", "desc": "Fix\nmore"} | shelved("a.py", "AA")
+    ),
     "describe -S -s 20": lines(
-        {"change": "20", "status": "pending", "desc": "Shelved", "depotFile0": "//x"}
+        {"change": "20", "status": "pending", "desc": "Shelved"}
+        | shelved("a.py", "CC")
+        | shelved("b.py", "", 1, "delete")
+        | shelved("c.py", "DD", 2, "add")
+        | {"depotFile3": "//depot/other/x.py", "action3": "edit", "digest3": "FF"}
     ),
     "describe -S -s 21": lines({"change": "21", "status": "pending", "desc": "Nothing shelved"}),
+    "describe -S -s 22": lines(
+        {"change": "22", "status": "pending", "depotFile0": "//depot/other/x.py", "digest0": "A"}
+    ),
+    "describe -S -s 23": lines({"change": "23"} | shelved("a.py", "")),
     "fstat -Ol //depot/ledger/...@12": lines(
         file("a.py", "2", "AA"), file("b.py", "1", "BB"), file("gone.py", "3", "", "delete")
     ),
-    "fstat -Ol -Rs -e 20 //depot/ledger/...": lines(
-        {"desc": "Shelved"},
-        {"depotFile": "//depot/ledger/a.py", "action": "edit", "digest": "CC"},
-        {"depotFile": "//depot/ledger/b.py", "action": "delete"},
-        {"depotFile": "//depot/ledger/c.py", "action": "add", "digest": "DD"},
+    "fstat -Ol //depot/ledger/...@13": lines(
+        {"data": "//depot/ledger/...@13 - protected namespace - access denied.", "severity": 2}
     ),
-    "fstat -Ol -Rs -e 20 //depot/ledger/a.py": lines(
-        {"depotFile": "//depot/ledger/a.py", "action": "edit", "digest": "CC"}
-    ),
-    "print -q //depot/ledger/a.py#2": b"one",
-    "print -q //depot/ledger/a.py@=20": b"two",
+    "print -q -K //depot/ledger/a.py#2": b"one",
+    "print -q -K //depot/ledger/a.py@=20": b"two",
 }
 
 
@@ -98,21 +107,37 @@ def test_shelved_changes_overlay_a_pinned_base(depot):
     assert depot.read(change.head, files["a.py"]) == b"two"
 
 
-@pytest.mark.parametrize("now", [{"digest": "EE"}, {}], ids=["replaced", "removed"])
+@pytest.mark.parametrize("now", [shelved("a.py", "EE"), {}], ids=["replaced", "removed"])
 def test_a_shelf_that_was_replaced_after_pinning_is_refused(depot, monkeypatch, now):
     files = {entry.path: entry for entry in depot.files("=20@12")}
-    row = {"depotFile": "//depot/ledger/a.py", "action": "edit"} | now
-    monkeypatch.setitem(ANSWERS, "fstat -Ol -Rs -e 20 //depot/ledger/a.py", lines(row))
+    row = {"change": "20", "status": "pending"} | now
+    monkeypatch.setitem(ANSWERS, "describe -S -s 20", lines(row))
     with pytest.raises(Conflict, match="Submit it again"):
         depot.read("=20@12", files["a.py"])
 
 
 def test_missing_and_denied_revisions_fail_closed(depot):
-    for missing in ("1", "=21", "=x"):
+    for missing in ("1", "=21", "=22", "=x"):
         with pytest.raises(NotFound):
             depot.resolve(missing)
+    for change in (21, 22):
+        with pytest.raises(NotFound):
+            depot.change(change)
+    for denied in ("99", "13"):
+        with pytest.raises(Denied):
+            depot.files(denied)
+    with pytest.raises(Unavailable):
+        depot.files("=23@12")
+
+
+def test_a_protected_file_is_not_an_empty_file(depot, monkeypatch):
+    entry = {entry.path: entry for entry in depot.files("12")}["a.py"]
+    refusal = b"//depot/ledger/a.py#2 - protected namespace - access denied."
+    answer = subprocess.CompletedProcess([], 0, b"", refusal)
+    monkeypatch.setattr(depot, "_process", lambda args, *_: answer if "print" in args else trusted)
+    trusted = subprocess.CompletedProcess([], 0, b"", b"")
     with pytest.raises(Denied):
-        depot.files("99")
+        depot.read("12", entry)
 
 
 def test_the_ticket_travels_only_in_the_process_environment(depot):
