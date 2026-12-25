@@ -1,0 +1,11 @@
+# Only what the images are built from may enter a build.
+*
+!pyproject.toml
+!LICENSE
+!turul/**
+!lab/**
+!tests/**
+!clients/openapi.json
+!deploy/**
+**/__pycache__
+lab/.state*
