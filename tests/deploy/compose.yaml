@@ -1,0 +1,25 @@
+# Added to deploy/compose.yaml by tests/test_deploy.py: the simulator plays the internet.
+# Paths are relative to the deploy folder.
+services:
+  outside:
+    image: turul-server:${TURUL_VERSION:-local}
+    entrypoint: [/opt/turul/bin/python, -m, lab.simulator]
+    command:
+      - --host=0.0.0.0
+      - --port=19543
+      - --url=https://systems.test:19543
+      - --cert=/tls/server.pem
+      - --key=/tls/server.key
+    environment:
+      PYTHONPATH: /outside
+    volumes:
+      - ../lab:/outside/lab:ro
+      - ${TURUL_SECRETS_FOLDER}/tls:/tls:ro
+    ports: ["127.0.0.1:19543:19543"]
+    networks:
+      outside:
+        aliases: [systems.test, unlisted.test]
+
+  egress:
+    # An allowed name that turns out to point back at the relay itself.
+    extra_hosts: ["rebound.test:127.0.0.1"]

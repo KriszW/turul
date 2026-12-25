@@ -1,0 +1,320 @@
+"""The real deployment: its images, networks, gateway and relay, with a simulated internet.
+
+Everything comes from ``deploy/``. Only ``tests/deploy/compose.yaml`` is added, which puts
+the simulator where the outside world would be.
+"""
+
+import json
+import os
+import re
+import shutil
+import socket
+import ssl
+import subprocess
+from types import SimpleNamespace
+
+import httpx
+import pytest
+import yaml
+
+from lab.certificates import issue
+from lab.environment import ROOT
+from lab.people import Person
+from lab.simulator.systems import CANARIES
+
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.skipif(
+        not os.environ.get("TURUL_TEST_DEPLOY"),
+        reason="set TURUL_TEST_DEPLOY=1 to build and start the containers of deploy/",
+    ),
+]
+OUTSIDE = "https://systems.test:19543"
+GATEWAY = "https://turul.test:19544"
+ALPINE = "alpine:3.22"
+FILES = ("deploy/compose.yaml", "tests/deploy/compose.yaml")
+
+
+def run(*command, check=True, **more):
+    clean = {k: v for k, v in os.environ.items() if not k.upper().startswith("TURUL_")}
+    done = subprocess.run(
+        command, capture_output=True, text=True, encoding="utf-8", cwd=ROOT, env=clean, **more
+    )
+    assert not check or done.returncode == 0, done.stderr[-3000:]
+    return done
+
+
+def setup(folder):
+    """Run setup.sh the way an operator does, in a container so that Windows can too."""
+    owner = ["--user", f"{os.getuid()}:{os.getgid()}"] if hasattr(os, "getuid") else []
+    mount = ["-v", f"{folder}:/deploy", ALPINE]
+    return run("docker", "run", "--rm", *owner, *mount, "sh", "/deploy/setup.sh").stdout
+
+
+@pytest.fixture(scope="module")
+def names():
+    """The test and the containers use the same names for the same services."""
+    original = socket.getaddrinfo
+
+    def find(host, *arguments, **options):
+        known = host in ("systems.test", "turul.test", b"systems.test", b"turul.test")
+        return original("127.0.0.1" if known else host, *arguments, **options)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(socket, "getaddrinfo", find)
+        yield
+
+
+@pytest.fixture(scope="module")
+def deployment(tmp_path_factory, names):
+    folder = tmp_path_factory.mktemp("deploy")
+    for name in ("setup.sh", "env.example"):
+        shutil.copy(ROOT / "deploy" / name, folder / name)
+    first = setup(folder)
+
+    issue(folder / "issued", "systems.test", "turul.test", "unlisted.test", "rebound.test")
+    for name in ("server.pem", "server.key"):
+        shutil.copy(folder / "issued" / name, folder / "secrets" / "tls" / name)
+        (folder / "secrets" / "tls" / name).chmod(0o444)
+    config = folder / "config"
+    shutil.copy(folder / "issued" / "ca.pem", config / "ca.pem")
+    shutil.copytree(ROOT / "lab" / "context", config / "context", dirs_exist_ok=True)
+    for path in config.rglob("*.yaml"):
+        text = path.read_text("utf-8").replace("https://localhost:9443", OUTSIDE)
+        path.write_text(text, "utf-8", newline="\n")
+    everything = {
+        kind: sorted(path.stem for path in (config / "context" / kind).glob("*.yaml"))
+        for kind in ("profiles", "providers")
+    }
+    grants = {"version": 1, "grants": [{"group": "engineers", **everything}]}
+    (config / "grants.yaml").write_text(yaml.safe_dump(grants), "utf-8")
+    for path in (config / "context" / "models").glob("*.yaml"):
+        (folder / "secrets" / "models" / path.stem).write_text("sim-operator-anthropic-token")
+
+    values = {
+        "TURUL_HOSTNAME": "turul.test",
+        "TURUL_PORT": "127.0.0.1:19544",
+        "TURUL_TLS": "/tls/server.pem /tls/server.key",
+        "TURUL_OIDC_ISSUER": f"{OUTSIDE}/oidc",
+        "TURUL_OIDC_CLIENT_ID": "turul-lab",
+        "TURUL_ALLOWED_ORIGINS": f"{OUTSIDE},https://rebound.test:3128,https://169.254.169.254",
+        "TURUL_CA_FILE": "/config/ca.pem",
+    }
+    settings = (folder / ".env").read_text("utf-8")
+    for name, value in values.items():
+        settings, found = re.subn(rf"(?m)^{name}=.*$", f"{name}={value}", settings)
+        assert found == 1, f"{name} is missing from env.example"
+    settings += f"TURUL_CONFIG={config.as_posix()}\n"
+    settings += f"TURUL_SECRETS_FOLDER={(folder / 'secrets').as_posix()}\n"
+    (folder / ".env").write_text(settings, "utf-8", newline="\n")
+
+    files = [part for name in FILES for part in ("-f", name)]
+    base = ["docker", "compose", "-p", "turul-test", "--env-file", str(folder / ".env"), *files]
+
+    def compose(*arguments, **options):
+        return run(*base, *arguments, **options)
+
+    def up():
+        done = compose("up", "-d", "--wait", "--wait-timeout", "180", check=False)
+        assert done.returncode == 0, done.stderr[-1500:] + compose("logs", "--tail=20").stdout
+
+    compose("down", "-v", "--remove-orphans")
+    try:
+        compose("build", "--quiet")
+        up()
+        yield SimpleNamespace(folder=folder, first=first, compose=compose, up=up)
+    finally:
+        compose("down", "-v", "--remove-orphans", check=False)
+
+
+@pytest.fixture
+def trust(deployment):
+    return ssl.create_default_context(cafile=deployment.folder / "issued" / "ca.pem")
+
+
+@pytest.fixture
+def person(trust):
+    people = []
+
+    def find(name):
+        found = Person(name, GATEWAY, trust).sign_in()
+        people.append(found)
+        found.link()
+        return found
+
+    yield find
+    for found in people:
+        found.close()
+
+
+def inside(deployment, service, code):
+    """Run Python in a service's container and return what it printed."""
+    python = ("exec", "-T", service, "/opt/turul/bin/python", "-c", code)
+    return deployment.compose(*python).stdout.strip()
+
+
+def tunnel(deployment, target):
+    """The relay's answer when a worker asks for a tunnel."""
+    code = (
+        "import socket; s = socket.create_connection(('egress', 3128), 5); s.settimeout(20); "
+        f"s.sendall(b'CONNECT {target} HTTP/1.1\\r\\nHost: {target}\\r\\n\\r\\n'); "
+        "print(s.recv(100).split()[1].decode())"
+    )
+    return inside(deployment, "worker", code)
+
+
+def test_people_sign_in_link_and_review_through_the_gateway(person):
+    alice = person("alice")
+    review = alice.review("backend", 102, tickets=["SHOP-12"])
+    assert review["state"] == "completed", review["failure"]
+    assert "authorization_removed" in {f["rule"] for f in review["result"]["findings"]}
+    path = f"/v1/reviews/{review['id']}"
+    assert not alice.get(f"{path}/context")["gaps"]
+    assert alice.get("/v1/usage", review=review["id"])["calls"], "a model was asked"
+    refused = person("bob").review("backend", 101)
+    assert refused["state"] == "failed" and "storefront" in refused["failure"]
+
+
+def test_the_gateway_only_speaks_tls_and_says_little(trust):
+    with httpx.Client(verify=trust, trust_env=False) as client:
+        answer = client.get(f"{GATEWAY}/health")
+        assert answer.status_code == 200
+        assert "max-age" in answer.headers["strict-transport-security"]
+        assert not {"server", "via"} & {name.lower() for name in answer.headers}
+        assert client.get(f"{GATEWAY}/v1/me").status_code == 401
+        plain = client.get(GATEWAY.replace("https", "http"))
+        assert plain.status_code == 400
+    with httpx.Client(trust_env=False) as stranger, pytest.raises(httpx.ConnectError):
+        stranger.get(f"{GATEWAY}/health")
+
+
+@pytest.mark.parametrize("service", ["api", "worker"])
+def test_services_have_no_way_out_except_the_relay(deployment, service):
+    outside = deployment.compose("ps", "-q", "outside").stdout.strip()
+    [address] = json.loads(run("docker", "inspect", outside).stdout)[0]["NetworkSettings"][
+        "Networks"
+    ].values()
+    code = (
+        "import socket\n"
+        f"for host, port in (({address['IPAddress']!r}, 19543), ('1.1.1.1', 443)):\n"
+        "    try: socket.create_connection((host, port), 3); print('open')\n"
+        "    except OSError: print('closed')\n"
+        "for name in ('systems.test', 'example.com'):\n"
+        "    try: socket.getaddrinfo(name, 443); print('found')\n"
+        "    except OSError: print('unknown')\n"
+    )
+    assert inside(deployment, service, code).split() == ["closed", "closed", "unknown", "unknown"]
+
+
+@pytest.mark.parametrize(
+    ("target", "status"),
+    [
+        ("systems.test:19543", "200"),
+        ("systems.test:443", "403"),
+        ("unlisted.test:19543", "403"),
+        ("rebound.test:3128", "403"),
+        ("169.254.169.254:443", "403"),
+        ("127.0.0.1:3128", "403"),
+    ],
+)
+def test_the_relay_opens_only_what_is_listed(deployment, target, status):
+    assert tunnel(deployment, target) == status
+
+
+def test_the_relay_carries_nothing_but_tunnels(deployment):
+    code = (
+        "import socket; s = socket.create_connection(('egress', 3128), 5); s.settimeout(20); "
+        "s.sendall(b'GET http://systems.test:19543/ HTTP/1.1\\r\\nHost: systems.test\\r\\n\\r\\n');"
+        "print(s.recv(100).split()[1].decode())"
+    )
+    assert inside(deployment, "worker", code) == "403"
+
+
+def test_containers_are_confined_and_carry_no_secrets(deployment):
+    ids = deployment.compose("ps", "-a", "-q").stdout.split()
+    found = json.loads(run("docker", "inspect", *ids).stdout)
+    containers = {item["Config"]["Labels"]["com.docker.compose.service"]: item for item in found}
+    assert set(containers) >= {"gateway", "api", "worker", "migrate", "egress", "postgres", "mongo"}
+    published = {
+        name
+        for name, item in containers.items()
+        if any((item["HostConfig"]["PortBindings"] or {}).values())
+    }
+    assert published == {"gateway", "outside"}
+    values = [
+        path.read_text("utf-8").strip()
+        for path in (deployment.folder / "secrets").rglob("*")
+        if path.is_file()
+    ]
+    for name, item in containers.items():
+        if name == "outside":
+            continue
+        host = item["HostConfig"]
+        assert host["ReadonlyRootfs"] and host["CapDrop"] == ["ALL"], name
+        assert "no-new-privileges:true" in host["SecurityOpt"] and not host["Privileged"], name
+        assert name == "gateway" or item["Config"]["User"].split(":")[0] not in ("", "0", "root")
+        text = json.dumps(item)
+        assert not [value for value in values if value in text], f"{name} shows a secret"
+
+
+def test_only_the_services_that_need_a_secret_can_read_it(deployment):
+    code = "import os; print(*sorted(os.listdir('/run/secrets')), os.path.exists('/models'))"
+    shared = "runtime-mongo runtime-postgres vault.key"
+    assert inside(deployment, "api", code) == f"{shared} False"
+    assert inside(deployment, "worker", code) == f"{shared} True"
+
+
+def test_setup_never_replaces_secrets(deployment):
+    folder = deployment.folder / "secrets"
+    before = {path: path.read_bytes() for path in folder.rglob("*") if path.is_file()}
+    assert "created  secrets/vault.key" in deployment.first
+    again = setup(deployment.folder)
+    assert "created" not in again and "kept     secrets/vault.key" in again
+    assert before == {path: path.read_bytes() for path in folder.rglob("*") if path.is_file()}
+
+
+def test_the_configuration_can_be_checked_before_it_is_used(deployment):
+    done = deployment.compose("run", "--rm", "check")
+    assert "the configuration is valid" in done.stdout
+    grants = deployment.folder / "config" / "grants.yaml"
+    good = grants.read_text("utf-8")
+    try:
+        grants.write_text(good.replace("engineers", "engineers\n  surprise: true"), "utf-8")
+        assert deployment.compose("run", "--rm", "check", check=False).returncode == 1
+    finally:
+        grants.write_text(good, "utf-8")
+
+
+def test_an_upgrade_keeps_reviews_and_accounts(deployment, person):
+    alice = person("alice")
+    review = alice.review("rules-only", 102)
+    # Not the outside world, which would forget whom it gave access.
+    services = set(deployment.compose("config", "--services").stdout.split()) - {"outside"}
+    before = deployment.compose("ps", "-q", *services).stdout.split()
+    deployment.compose("down", *services)
+    assert not set(deployment.compose("ps", "-a", "-q").stdout.split()) & set(before)
+    deployment.up()
+    again = person("alice")
+    assert again.get(f"/v1/reviews/{review['id']}")["result"] == review["result"]
+    assert again.review("rules-only", 101)["state"] == "completed"
+
+
+def test_logs_tell_what_happened_but_not_with_what(deployment, person):
+    alice = person("alice")
+    alice.review("backend", 102)
+    # The relay writes about a tunnel once it is closed, and services keep theirs open.
+    assert tunnel(deployment, "systems.test:19543") == "200"
+    logs = deployment.compose("logs", "--no-color").stdout
+    assert "CONNECT systems.test:19543" in logs, "the relay records destinations"
+    secrets = [
+        path.read_text("utf-8").strip() for path in (deployment.folder / "secrets").glob("*-*")
+    ]
+    for private in (
+        *CANARIES.values(),
+        *secrets,
+        alice.token,
+        "sim-alice",
+        "OrdersController",
+        "SHOP-12",
+    ):
+        assert private not in logs
