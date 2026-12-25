@@ -1,0 +1,10 @@
+kind: gitlab
+description: Shipping labels, TypeScript
+options:
+  endpoint: https://localhost:9443/gitlab
+  project: shop/shipping
+sign_in:
+  device_url: https://localhost:9443/accounts/gitlab/device
+  token_url: https://localhost:9443/accounts/gitlab/token
+  client_id: turul-lab
+  scope: read

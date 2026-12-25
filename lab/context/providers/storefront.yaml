@@ -1,0 +1,11 @@
+kind: azure-repos
+description: Web shop, TypeScript and JavaScript
+options:
+  endpoint: https://localhost:9443/azure-devops
+  project: shop
+  repository: storefront
+sign_in:
+  device_url: https://localhost:9443/accounts/azure-devops/device
+  token_url: https://localhost:9443/accounts/azure-devops/token
+  client_id: turul-lab
+  scope: read

@@ -1,0 +1,11 @@
+kind: jira
+description: Product backlog
+options:
+  endpoint: https://localhost:9443/jira
+  projects:
+  - SHOP
+sign_in:
+  device_url: https://localhost:9443/accounts/jira/device
+  token_url: https://localhost:9443/accounts/jira/token
+  client_id: turul-lab
+  scope: read

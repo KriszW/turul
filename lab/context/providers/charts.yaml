@@ -1,0 +1,10 @@
+kind: helm
+description: Helm releases
+options:
+  endpoint: https://localhost:9443/kubernetes
+  namespace: shop
+sign_in:
+  device_url: https://localhost:9443/accounts/kubernetes/device
+  token_url: https://localhost:9443/accounts/kubernetes/token
+  client_id: turul-lab
+  scope: read

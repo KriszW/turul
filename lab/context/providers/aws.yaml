@@ -1,0 +1,10 @@
+kind: aws
+description: Tagged order resources
+options:
+  account_id: '123456789012'
+  region: eu-west-1
+  tags:
+    service:
+    - orders
+  sts_endpoint: https://localhost:9443
+  tagging_endpoint: https://localhost:9443

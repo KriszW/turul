@@ -1,0 +1,6 @@
+kind: markdown
+description: Documents kept with the order service
+options:
+  source: orders
+  paths:
+  - docs/**/*.md

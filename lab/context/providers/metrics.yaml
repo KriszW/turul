@@ -1,0 +1,13 @@
+kind: prometheus
+description: Service metrics
+options:
+  endpoint: https://localhost:9443/prometheus
+  queries:
+    latency:
+      title: Order latency, 95th percentile
+      query: histogram_quantile(0.95, sum by (le, route) (rate(http_request_duration_seconds_bucket[5m])))
+sign_in:
+  device_url: https://localhost:9443/accounts/prometheus/device
+  token_url: https://localhost:9443/accounts/prometheus/token
+  client_id: turul-lab
+  scope: read

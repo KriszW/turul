@@ -1,0 +1,14 @@
+kind: adx
+description: Aggregated request logs
+options:
+  endpoint: https://localhost:9443/adx
+  database: ops
+  queries:
+    cancellations:
+      title: Recent cancellation errors
+      query: Requests | where route has 'cancel' | summarize count() by operation, caller | take 20
+sign_in:
+  device_url: https://localhost:9443/accounts/adx/device
+  token_url: https://localhost:9443/accounts/adx/token
+  client_id: turul-lab
+  scope: read

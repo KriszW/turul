@@ -1,0 +1,12 @@
+kind: azure
+description: Production resource group
+options:
+  endpoint: https://localhost:9443/azure
+  subscription: 00000000-0000-0000-0000-000000000001
+  resource_groups:
+  - shop-prod
+sign_in:
+  device_url: https://localhost:9443/accounts/azure/device
+  token_url: https://localhost:9443/accounts/azure/token
+  client_id: turul-lab
+  scope: read

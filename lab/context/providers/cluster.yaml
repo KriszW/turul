@@ -1,0 +1,12 @@
+kind: kubernetes
+description: Production namespace
+options:
+  endpoint: https://localhost:9443/kubernetes
+  namespace: shop
+  workloads:
+    orders-api: orders
+sign_in:
+  device_url: https://localhost:9443/accounts/kubernetes/device
+  token_url: https://localhost:9443/accounts/kubernetes/token
+  client_id: turul-lab
+  scope: read

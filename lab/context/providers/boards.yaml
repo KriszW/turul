@@ -1,0 +1,10 @@
+kind: azure-boards
+description: Platform backlog
+options:
+  endpoint: https://localhost:9443/azure-devops
+  project: shop
+sign_in:
+  device_url: https://localhost:9443/accounts/azure-devops/device
+  token_url: https://localhost:9443/accounts/azure-devops/token
+  client_id: turul-lab
+  scope: read

@@ -1,0 +1,11 @@
+kind: teamcity
+description: Order service builds
+options:
+  endpoint: https://localhost:9443/teamcity
+  build_types:
+  - Shop_Orders
+sign_in:
+  device_url: https://localhost:9443/accounts/teamcity/device
+  token_url: https://localhost:9443/accounts/teamcity/token
+  client_id: turul-lab
+  scope: read

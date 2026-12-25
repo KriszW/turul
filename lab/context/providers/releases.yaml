@@ -1,0 +1,12 @@
+kind: octopus
+description: Order service releases
+options:
+  endpoint: https://localhost:9443/octopus
+  space: Spaces-1
+  projects:
+  - orders
+sign_in:
+  device_url: https://localhost:9443/accounts/octopus/device
+  token_url: https://localhost:9443/accounts/octopus/token
+  client_id: turul-lab
+  scope: read

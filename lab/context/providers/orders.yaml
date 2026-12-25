@@ -1,0 +1,10 @@
+kind: github
+description: Order intake service, C#
+options:
+  endpoint: https://localhost:9443/github
+  repository: shop/orders
+sign_in:
+  device_url: https://localhost:9443/accounts/github/device
+  token_url: https://localhost:9443/accounts/github/token
+  client_id: turul-lab
+  scope: read

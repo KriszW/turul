@@ -1,0 +1,4 @@
+sdk: anthropic
+model: claude-sonnet-5
+endpoint: https://localhost:9443/anthropic
+pricing: {input: 3, output: 15, cache_read: 0.3, cache_write: 3.75}

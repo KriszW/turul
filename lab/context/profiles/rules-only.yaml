@@ -1,0 +1,3 @@
+description: Deterministic checks without any model
+source: orders
+related: [shipping, storefront]

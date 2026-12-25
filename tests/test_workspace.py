@@ -1,0 +1,94 @@
+import shutil
+from pathlib import Path
+
+import pytest
+
+from tests.conftest import BASE
+from turul.errors import Invalid
+from turul.settings import Settings
+from turul.workspace import load_context
+
+LAB = Path(__file__).parent.parent / "lab" / "context"
+
+
+@pytest.fixture
+def folder(tmp_path):
+    target = tmp_path / "context"
+    shutil.copytree(LAB, target)
+    for path in target.rglob("*.yaml"):
+        path.write_text(path.read_text("utf-8").replace("https://localhost:9443", BASE), "utf-8")
+    return target
+
+
+def allow(url):
+    return url
+
+
+def test_the_lab_context_composes_and_has_a_stable_revision(folder):
+    context = load_context(folder, allow, production=True)
+    assert set(context.profiles) == {"backend", "frontend", "operations", "rules-only"}
+    assert "orders" in context.profile_providers("backend")
+    assert context.profile_models("operations") == ["primary", "personal", "second"]
+    assert load_context(folder, allow, production=True).revision == context.revision
+    marker = folder / "profiles" / "frontend.yaml"
+    marker.write_text(marker.read_text("utf-8") + "exclude: ['vendor/**']\n", "utf-8")
+    assert load_context(folder, allow, production=True).revision != context.revision
+
+
+def test_a_document_provider_adds_its_source_to_the_required_grants(folder):
+    (folder / "profiles" / "docs-only.yaml").write_text(
+        "source: storefront\ncontext: [docs]\n", "utf-8"
+    )
+    context = load_context(folder, allow, production=True)
+    assert context.profile_providers("docs-only") == ["storefront", "docs", "orders"]
+
+
+@pytest.mark.parametrize(
+    ("path", "text", "message"),
+    [
+        ("turul.yaml", "version: 2\nname: shop\n", "version"),
+        ("providers/orders.yaml", "kind: nonsense\n", "unknown provider kind"),
+        ("providers/orders.yaml", "kind: github\nkind: gitlab\n", "repeats a key"),
+        ("providers/orders.yaml", "kind: github\noptions: {token: abc}\n", "endpoint"),
+        ("providers/Orders.yaml", "kind: github\n", "lowercase"),
+        ("providers/orders.yml", "kind: github\n", "defined twice"),
+        ("providers/orders.yaml", "kind: git\noptions: {path: /srv}\n", "development only"),
+        ("providers/orders.yaml", "a: &x {b: 1}\nc: {<<: *x}\n", "merge keys"),
+        ("providers/orders.yaml", "kind: !!python/object:os.system x\n", "not valid YAML"),
+        ("profiles/backend.yaml", "source: missing\n", "unknown provider"),
+        ("profiles/backend.yaml", "source: tickets\n", "does not supply snapshot"),
+        ("profiles/backend.yaml", "source: orders\ncontext: [shipping]\n", "does not supply"),
+        ("profiles/backend.yaml", "source: orders\nrelated: [orders]\n", "twice"),
+        ("profiles/backend.yaml", "source: orders\nreviewers: [nobody]\n", "unknown model"),
+        ("profiles/backend.yaml", "source: orders\nallow: everything\n", "allow"),
+        ("providers/docs.yaml", "kind: markdown\noptions: {source: tickets}\n", "unknown source"),
+        ("models/orders.yaml", "sdk: anthropic\nmodel: x\n", "both a provider and a model"),
+        ("models/primary.yaml", "sdk: shell\nmodel: x\n", "sdk"),
+    ],
+)
+def test_invalid_definitions_are_rejected_with_their_location(folder, path, text, message):
+    target = folder / path
+    if path == "providers/Orders.yaml":
+        (folder / "providers" / "orders.yaml").unlink()
+    target.write_text(text, "utf-8")
+    with pytest.raises(Invalid) as error:
+        load_context(folder, allow, production=True)
+    assert message in error.value.message
+
+
+def test_every_endpoint_passes_the_origin_guard(folder):
+    settings = Settings.from_env(
+        {
+            "TURUL_MODE": "production",
+            "TURUL_POSTGRES": "x",
+            "TURUL_MONGO": "x",
+            "TURUL_CONTEXT": str(folder),
+            "TURUL_GRANTS": "x",
+            "TURUL_VAULT_KEY_FILE": "x",
+            "TURUL_OIDC_ISSUER": "https://login.example",
+            "TURUL_OIDC_AUDIENCE": "turul",
+            "TURUL_ALLOWED_ORIGINS": "https://login.example",
+        }
+    )
+    with pytest.raises(Invalid):
+        load_context(folder, settings.check_origin, production=True)

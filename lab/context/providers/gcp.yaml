@@ -1,0 +1,10 @@
+kind: gcp
+description: Production project
+options:
+  endpoint: https://localhost:9443/gcp
+  project: shop-prod
+sign_in:
+  device_url: https://localhost:9443/accounts/gcp/device
+  token_url: https://localhost:9443/accounts/gcp/token
+  client_id: turul-lab
+  scope: read

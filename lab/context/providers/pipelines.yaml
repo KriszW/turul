@@ -1,0 +1,12 @@
+kind: azure-pipelines
+description: Storefront pipelines
+options:
+  endpoint: https://localhost:9443/azure-devops
+  project: shop
+  definitions:
+  - 5
+sign_in:
+  device_url: https://localhost:9443/accounts/azure-devops/device
+  token_url: https://localhost:9443/accounts/azure-devops/token
+  client_id: turul-lab
+  scope: read

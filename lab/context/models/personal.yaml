@@ -1,0 +1,4 @@
+sdk: anthropic
+model: claude-sonnet-5
+credential: user
+endpoint: https://localhost:9443/anthropic
