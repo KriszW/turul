@@ -165,7 +165,10 @@ fn signing_out_is_asked_about_first() {
 #[test]
 fn linking_everything_needs_one_sign_in_and_then_asks_for_the_rest() {
     let mut desk = signed_in();
+    desk.app.submit();
+    assert!(desk.app.form.error.is_some());
     desk.app.link(&[]);
+    assert!(desk.app.form.error.is_none(), "it may be out of date");
     assert!(
         desk.app
             .agreement

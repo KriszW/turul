@@ -647,6 +647,8 @@ impl App {
         if plan.is_empty() {
             return self.tell("Every account is linked.");
         }
+        // It may have been about an account that was missing.
+        self.form.error = None;
         self.follow(plan);
     }
 
