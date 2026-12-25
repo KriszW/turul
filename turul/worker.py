@@ -13,7 +13,7 @@ from .access import Gate
 from .accounts import Accounts
 from .contracts import Credential, ReviewState
 from .errors import Conflict, TurulError
-from .identity import Principal, authorize
+from .identity import Principal
 from .inference import Gateway, Ledger, ModelAdapter
 from .logs import failure
 from .review.collect import Collector, Contents
@@ -43,6 +43,7 @@ class Lease:
         self._claim = claim
         self._length = length
         self._stopping = stopping
+        self._until = time.monotonic() + length.total_seconds()
         self._lost = threading.Event()
         self._done = threading.Event()
         self._thread = threading.Thread(target=self._keep, name="turul-lease", daemon=True)
@@ -57,22 +58,20 @@ class Lease:
 
     def _keep(self) -> None:
         length = self._length.total_seconds()
-        until = time.monotonic() + length
         # Often enough that cancelling a review is noticed quickly.
         while not self._done.wait(min(length / 3, 2.0)):
+            asked = time.monotonic()
             try:
                 if not self._database.renew(self._claim, self._length):
                     self._lost.set()
                     return
-                until = time.monotonic() + length
+                self._until = asked + length
             except Exception as error:
                 log.warning("a lease was not renewed", extra=failure(error))
-                if time.monotonic() > until:
-                    self._lost.set()
-                    return
 
     def check(self) -> None:
-        if self._lost.is_set() or self._stopping.is_set():
+        late = time.monotonic() > self._until
+        if late or self._lost.is_set() or self._stopping.is_set():
             raise Stopped
 
 
@@ -133,13 +132,11 @@ class Worker:
         return True
 
     def _fail(self, claim: Claim, message: str) -> None:
-        self._store.discard(claim.owner, claim.id)
         self._database.finish(claim, ReviewState.failed, failure=message)
 
     def _settle(self, claim: Claim) -> str:
         """Cancelled by a person, handed back at shutdown, or already somebody else's."""
         if self._database.finish(claim, ReviewState.cancelled):
-            self._store.discard(claim.owner, claim.id)
             return "cancelled"
         if self.stopping.is_set():
             self._database.release(claim)
@@ -179,11 +176,17 @@ class Worker:
         )
         outcome = engine.review(material.comparison, material.facts)
         lease.check()
-        self._store.write(claim.owner, claim.id, claim.token, artifacts(outcome, material))
-        # The last word before anything becomes visible.
-        self._gate.allow(principal, context, profile, contributors)
-        report = result(outcome, material, request, models, ledger.complete)
-        if not self._database.finish(claim, ReviewState.completed, report):
+        self._store.write(claim.owner, claim.token, artifacts(outcome, material))
+        published = False
+        try:
+            # The last word before anything becomes visible.
+            self._gate.allow(principal, context, profile, contributors)
+            report = result(outcome, material, request, models, ledger.complete)
+            published = self._database.finish(claim, ReviewState.completed, report)
+        finally:
+            if not published:
+                self._store.discard(claim.owner, claim.token)
+        if not published:
             raise Stopped
 
     def _model_account(self, claim: Claim, name: str) -> Credential | None:
@@ -221,4 +224,4 @@ class Worker:
                 return
 
 
-__all__ = ["Lease", "OpenModel", "Stopped", "Worker", "authorize"]
+__all__ = ["Lease", "Stopped", "Worker"]

@@ -10,7 +10,7 @@ from dataclasses import replace
 
 from .accounts import Accounts
 from .errors import Denied, NotFound, TurulError
-from .identity import Grants, Principal
+from .identity import Grants, Principal, authorize
 from .providers.sdk import Provider, ProviderEnv, SourceProvider
 from .workspace import Context
 
@@ -77,6 +77,12 @@ class Gate:
 
     def session(self, owner: str, context: Context) -> Session:
         return Session(owner, context, self._accounts, self._env)
+
+    def authorize(self, principal: Principal, context: Context, profile: str) -> None:
+        """Whether a review with this profile may start at all."""
+        if profile not in context.profiles:
+            raise Denied("this profile is not granted to you", "profile_denied")
+        authorize(self._grants.access(principal), profile, context.profile_providers(profile))
 
     def allow(
         self,
