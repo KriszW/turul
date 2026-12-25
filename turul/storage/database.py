@@ -96,10 +96,49 @@ MIGRATIONS = [
         seen_at timestamptz not null default now()
     );
     """,
+    """
+    create extension if not exists pg_trgm;
+
+    create table files (
+        id bigint generated always as identity primary key,
+        binding text not null,
+        path text not null,
+        digest text not null,
+        body text,
+        used_on date not null default current_date,
+        unique (binding, path, digest)
+    );
+    create index files_used on files (used_on);
+    create index files_body on files using gin (body gin_trgm_ops);
+
+    create table passages (
+        file_id bigint not null references files on delete cascade,
+        first_line integer not null,
+        last_line integer not null,
+        title text not null,
+        words tsvector not null,
+        primary key (file_id, first_line)
+    );
+    create index passages_words on passages using gin (words);
+
+    create table graphs (
+        file_id bigint primary key references files on delete cascade,
+        scope text not null,
+        graph bytea not null
+    );
+    """,
 ]
 # Reviews one person can have waiting or running, so nobody can fill the queue alone.
 MAX_ACTIVE = 20
-RUNTIME_TABLES = ("reviews", "principals", "accounts", "heartbeats")
+RUNTIME_TABLES = (
+    "reviews",
+    "principals",
+    "accounts",
+    "heartbeats",
+    "files",
+    "passages",
+    "graphs",
+)
 # What a finished call reports. The rest of a call never changes and no call is deleted.
 CALL_RESULT = (
     "status",
@@ -177,15 +216,15 @@ class Database:
     def close(self) -> None:
         self._pool.close()
 
-    def _connection(self) -> AbstractContextManager[psycopg.Connection]:
+    def connection(self) -> AbstractContextManager[psycopg.Connection]:
         return self._pool.connection()
 
     def _one(self, query: str, values: Any = ()) -> dict[str, Any] | None:
-        with self._connection() as connection:
+        with self.connection() as connection:
             return connection.execute(query, values).fetchone()
 
     def _run(self, query: str, values: Any = ()) -> int:
-        with self._connection() as connection:
+        with self.connection() as connection:
             return connection.execute(query, values).rowcount
 
     def check(self) -> None:
@@ -220,7 +259,7 @@ class Database:
         """Queue a review. Repeating a submission key returns the original review."""
         review = uuid4()
         body = request.model_dump(mode="json")
-        with self._connection() as connection:
+        with self.connection() as connection:
             connection.execute("select pg_advisory_xact_lock(hashtext(%s))", (owner,))
             row = connection.execute(
                 """insert into reviews
@@ -278,7 +317,7 @@ class Database:
         self, owner: str, limit: int, before: tuple[datetime, UUID] | None = None
     ) -> list[ReviewSummary]:
         created, review = before or (None, None)
-        with self._connection() as connection:
+        with self.connection() as connection:
             rows = connection.execute(
                 """select id, profile, title, state, created_at, finished_at, failure, findings
                    from reviews
@@ -292,7 +331,7 @@ class Database:
 
     def contributors(self, owner: str, reviews: Sequence[UUID]) -> dict[UUID, dict[str, str]]:
         """The providers each review was derived from. Whoever reads one needs all of them."""
-        with self._connection() as connection:
+        with self.connection() as connection:
             rows = connection.execute(
                 "select id, contributors from reviews where owner = %s and id = any(%s)",
                 (owner, [*reviews]),
@@ -328,7 +367,7 @@ class Database:
 
     def claim(self, lease: timedelta) -> Claim | None:
         """Lease the oldest queued review, after settling abandoned ones."""
-        with self._connection() as connection:
+        with self.connection() as connection:
             connection.execute(
                 """update reviews set
                      state = case
@@ -412,7 +451,7 @@ class Database:
         failure: str | None = None,
     ) -> bool:
         """Publish an outcome once, only while the lease is still ours."""
-        with self._connection() as connection:
+        with self.connection() as connection:
             done = connection.execute(
                 """update reviews set state = %s, result = %s, failure = %s, findings = %s,
                      finished_at = now(), claimed_until = null, claim = null,
@@ -465,7 +504,7 @@ class Database:
 
     def forget(self, owner: str) -> tuple[int, int]:
         """Remove a person's accounts and reviews. Usage stays, without who it was."""
-        with self._connection() as connection:
+        with self.connection() as connection:
             accounts = connection.execute("delete from accounts where owner = %s", (owner,))
             reviews = connection.execute("delete from reviews where owner = %s", (owner,))
             return accounts.rowcount, reviews.rowcount
@@ -488,7 +527,7 @@ class Database:
         return self._one("select * from accounts where owner = %s and name = %s", (owner, name))
 
     def accounts(self, owner: str) -> dict[str, dict[str, Any]]:
-        with self._connection() as connection:
+        with self.connection() as connection:
             rows = connection.execute(
                 "select name, expires_at, renewable from accounts where owner = %s", (owner,)
             ).fetchall()
@@ -523,7 +562,7 @@ class Database:
         )
 
     def usage(self, owner: str, review: UUID | None, limit: int) -> list[UsageRow]:
-        with self._connection() as connection:
+        with self.connection() as connection:
             rows = connection.execute(
                 """select id as call_id, review_id, phase, sdk, model, started_at, status,
                      input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
@@ -535,7 +574,7 @@ class Database:
         return [UsageRow.model_validate(row) for row in rows]
 
     def usage_totals(self, owner: str, review: UUID | None) -> list[UsageTotal]:
-        with self._connection() as connection:
+        with self.connection() as connection:
             rows = connection.execute(
                 """select sdk, model, count(*) as calls,
                      count(*) filter (where input_tokens is null or output_tokens is null)
