@@ -5,6 +5,8 @@ mod args;
 mod mcp;
 mod output;
 mod reviews;
+mod text;
+mod tui;
 
 use std::io::IsTerminal;
 use std::process::ExitCode;
@@ -68,6 +70,7 @@ fn run(arguments: Arguments) -> Result<u8> {
     let client = connect(&arguments)?;
     let (client, json) = (&client, arguments.json);
     let Some(command) = arguments.command else {
+        tui::run(client)?;
         return Ok(0);
     };
     match command {

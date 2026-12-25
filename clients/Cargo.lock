@@ -5160,7 +5160,6 @@ dependencies = [
  "anstream",
  "anstyle",
  "clap",
- "crossterm",
  "jiff",
  "portable-pty",
  "ratatui",
