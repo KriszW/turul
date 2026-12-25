@@ -1,0 +1,10 @@
+kind: microsoft-mail
+description: What customers write to the support team
+options:
+  endpoint: https://localhost:9443/graph/v1.0
+  mailbox: support@shop.example
+sign_in:
+  device_url: https://localhost:9443/accounts/microsoft-mail/device
+  token_url: https://localhost:9443/accounts/microsoft-mail/token
+  client_id: turul-lab
+  scope: read

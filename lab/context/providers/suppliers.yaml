@@ -1,0 +1,6 @@
+kind: imap
+description: Your mail with carriers and other suppliers
+options:
+  host: localhost
+  port: 9447
+  folders: [INBOX, Carriers, Sent]

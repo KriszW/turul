@@ -184,10 +184,11 @@ def test_large_logs_are_tokenized_in_reasonable_time():
         f"2026-05-01T10:00:{n % 60:02} user=user{n % 500}.x order=o-{n} from 10.0.{n % 250}.7"
         for n in range(10_000)
     )
-    start = time.perf_counter()
+    # Its own time, because a computer that is busy with something else says nothing.
+    start = time.thread_time()
     text, count = Tokenizer()(lines)
     assert count >= 20_000 and "user1.x" not in text
-    assert time.perf_counter() - start < 20
+    assert time.thread_time() - start < 20
 
 
 WORDS = "The shop support page is an example. Billing, legal and customer service answer. "

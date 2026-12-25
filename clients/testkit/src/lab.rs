@@ -316,6 +316,7 @@ pub fn shop() -> Repository {
 pub fn credential(account: &str, user: &str) -> String {
     match account {
         "aws" => format!("sim-{user}-aws-token\nsimulated-aws-secret\nsimulated-session\n"),
+        "suppliers" => format!("{user}\nsim-{user}-imap-token\n"),
         _ => format!("sim-{user}-anthropic-token\n"),
     }
 }

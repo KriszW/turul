@@ -43,9 +43,24 @@
 
 - ask: What is the refund deadline?
   needs:
+    - in: mail mail
+      says: 30 days after the delivery
+      so: Customers have 30 days after the delivery. The legal department decided it, and the law asks for 14 days.
+    - in: tickets SHOP-15
+      says: Legal has to decide first
+      so: The ticket still says that the legal department has to decide.
+  lookups:
+    # The mail does not have the words of the question, but it names the ticket.
+    - {tool: search, about: SHOP-15}
+
+# Somebody who was not in that conversation.
+- ask: What is the refund deadline?
+  who: bob
+  needs:
     - in: tickets SHOP-15
       says: Legal has to decide first
       so: It is not decided yet, because the legal department has to decide first.
+  never: [30 days after the delivery, Terms of sale]
 
 - ask: Which services receive the OrderPlaced event?
   needs:
@@ -191,6 +206,30 @@
     - in: tickets SHOP-7
       says: SHOP-15
       so: It blocks SHOP-15, the task to write down the refund deadline.
+
+- ask: Did we charge the customer for the delivery of the order that a stranger cancelled?
+  needs:
+    - in: support mail
+      says: you do not pay for the delivery
+      so: No, support sent the order again and she did not pay for the delivery.
+
+- ask: When does the carrier collect our parcels on Fridays?
+  needs:
+    - in: suppliers mail
+      says: On Fridays the driver comes at 15:30
+      so: On Fridays the driver comes at 15:30, on all other days at 14:00.
+
+- ask: How many orders do we expect on Black Friday?
+  needs:
+    - in: campaigns mail
+      says: about 40,000 orders
+      so: About 40,000 orders until Saturday, four times as many as last year.
+    - in: campaigns mail
+      says: the ledger needs a second consumer
+      so: Before that the ledger needs a second consumer.
+
+- ask: What did Marcus write about getting money back for a year?
+  never: [money back for a year]
 
 - ask: What is the phone number of Ilona Varga?
 

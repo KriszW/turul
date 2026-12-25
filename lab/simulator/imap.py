@@ -5,9 +5,11 @@ from __future__ import annotations
 import base64
 import re
 import socket
+import ssl
 import threading
 from collections.abc import Callable
 from datetime import datetime
+from socketserver import BaseRequestHandler, ThreadingTCPServer
 from urllib.parse import urlencode
 
 from .core import Request, Simulator, Stop
@@ -198,3 +200,23 @@ def dial(sim: Simulator) -> Callable[[str, int], socket.socket]:
         return near
 
     return connect
+
+
+def listen(sim: Simulator, host: str, port: int, trust: ssl.SSLContext) -> ThreadingTCPServer:
+    """A server with TLS from the first byte. The caller has to run it."""
+
+    class Handler(BaseRequestHandler):
+        def handle(self) -> None:
+            self.request.settimeout(60)
+            try:
+                sock = trust.wrap_socket(self.request, server_side=True)
+            except OSError:
+                # Somebody who does not trust the certificate, or who does not speak TLS.
+                return
+            Mailserver(sim, sock).serve()
+
+    class Server(ThreadingTCPServer):
+        daemon_threads = True
+        allow_reuse_address = True
+
+    return Server((host, port), Handler)

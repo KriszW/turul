@@ -50,7 +50,7 @@ def docker(*arguments: str, check: bool = True, **variables: str) -> str:
 
 
 class Environment:
-    """``port`` is the simulator's. The API and the databases use the three after it."""
+    """``port`` is the simulator's. The next ones are for the API, two databases and mail."""
 
     def __init__(self, state: Path = STATE, port: int = PORT):
         self.state = state.resolve()
@@ -74,6 +74,9 @@ class Environment:
         shutil.copytree(ROOT / "lab" / "context", self.context)
         for path in self.context.rglob("*.yaml"):
             text = path.read_text("utf-8").replace("https://localhost:9443", self.simulator)
+            text = text.replace(
+                "host: localhost\n  port: 9447", f"host: 127.0.0.1\n  port: {self.port + 4}"
+            )
             path.write_text(text, "utf-8")
         self.grant("engineers")
         self.passwords = {name: secrets.token_hex(16) for name in ("admin", "runtime")}
@@ -135,7 +138,7 @@ class Environment:
             "TURUL_OIDC_ISSUER": f"{self.simulator}/oidc",
             "TURUL_OIDC_AUDIENCE": "turul",
             "TURUL_OIDC_CLIENT_ID": "turul-lab",
-            "TURUL_ALLOWED_ORIGINS": self.simulator,
+            "TURUL_ALLOWED_ORIGINS": f"{self.simulator},https://127.0.0.1:{self.port + 4}",
             "TURUL_CA_FILE": str(self.state / "tls" / "ca.pem"),
         }
         if role in ("worker", "check"):
@@ -166,7 +169,8 @@ class Environment:
         tls = self.state / "tls"
         files = ["--cert", str(tls / "server.pem"), "--key", str(tls / "server.key")]
         if name == "simulator":
-            return [sys.executable, "-m", "lab.simulator", "--port", str(self.port), *files]
+            ports = ["--port", str(self.port), "--mail-port", str(self.port + 4)]
+            return [sys.executable, "-m", "lab.simulator", *ports, *files]
         if name == "api":
             return [sys.executable, "-m", "turul.main", "api", "--port", str(self.port + 1), *files]
         return [sys.executable, "-m", "turul.main", "worker"]

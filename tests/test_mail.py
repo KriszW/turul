@@ -37,8 +37,11 @@ def titles(facts):
 
 
 def moved(sim, system):
-    """The same mails in another system."""
-    for thread in sim.company["mail"].values():
+    """The mails of Microsoft 365 in another system, without what that has already."""
+    mails = sim.company["mail"]
+    for name in [name for name, thread in mails.items() if "system" in thread]:
+        del mails[name]
+    for thread in mails.values():
         thread["system"] = system
 
 

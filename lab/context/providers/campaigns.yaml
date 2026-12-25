@@ -1,0 +1,9 @@
+kind: gmail
+description: Your mail at the agency that plans the campaigns
+options:
+  endpoint: https://localhost:9443/gmail/v1
+sign_in:
+  device_url: https://localhost:9443/accounts/gmail/device
+  token_url: https://localhost:9443/accounts/gmail/token
+  client_id: turul-lab
+  scope: read

@@ -138,14 +138,24 @@ class _Session:
         self._words: dict[tuple[str | None, str], set[int]] = {}
         self._heads: dict[tuple[str | None, int], tuple[str, float]] = {}
 
-    def open(self, folder: str) -> None:
-        if folder == self._folder:
-            return
-        self._folder = None
-        answer, _ = self._imap.select(folder_name(folder), readonly=True)
-        if answer != "OK":
-            raise NotFound("a mail folder is missing or not visible to this account")
-        self._folder = folder
+    def open(self, folder: str) -> bool:
+        if folder != self._folder:
+            self._folder = None
+            answer, _ = self._imap.select(folder_name(folder), readonly=True)
+            if answer != "OK":
+                return False
+            self._folder = folder
+        return True
+
+    def each(self, folders: Iterable[str]) -> Iterator[str]:
+        """Go through folders. People share the list, but not everybody has all of them."""
+        found = False
+        for folder in folders:
+            if self.open(folder):
+                found = True
+                yield folder
+        if not found:
+            raise NotFound("none of the mail folders exists for this account")
 
     def find(self, *keys: str, literal: bytes | None = None) -> set[int]:
         self._imap.literal = literal
@@ -218,7 +228,8 @@ class Imap(Mailbox):
     def check(self) -> None:
         with self._session() as box:
             for folder in self.options.folders:
-                box.open(folder)
+                if not box.open(folder):
+                    raise NotFound(f'the mail folder "{folder}" does not exist for this account')
 
     def search(self, query: Search) -> list[Fact]:
         with self._session():
@@ -277,8 +288,7 @@ class Imap(Mailbox):
         times += ["SENTBEFORE", f"{query.until + 2 * DAY:%d-%b-%Y}"] if query.until else []
         hits: list[Hits] = [{} for _ in searches]
         with self._session() as box:
-            for folder in self.options.folders:
-                box.open(folder)
+            for _ in box.each(self.options.folders):
                 having = {
                     word: set[int]().union(*(box.having(form, times) for form in query.forms(word)))
                     for words in searches
@@ -300,8 +310,7 @@ class Imap(Mailbox):
         good = [key for key in keys if _KEY.fullmatch(key)]
         if good:
             with self._session() as box:
-                for folder in self.options.folders:
-                    box.open(folder)
+                for folder in box.each(self.options.folders):
                     for key in good:
                         id_ = quoted(key)
                         uids = box.find(

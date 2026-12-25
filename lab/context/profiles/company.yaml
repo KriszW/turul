@@ -15,4 +15,8 @@ context:
   - gcp
   - logs
   - metrics
+  - mail
+  - support
+  - campaigns
+  - suppliers
 reviewers: [primary]

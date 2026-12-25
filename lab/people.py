@@ -22,6 +22,8 @@ def typed(name: str, account: str) -> dict[str, str]:
             "secret_access_key": "simulated-aws-secret",
             "session_token": "simulated-session",
         }
+    if account == "suppliers":
+        return {"kind": "basic", "username": name, "password": f"sim-{name}-imap-token"}
     return {"kind": "bearer", "token": f"sim-{name}-anthropic-token"}
 
 

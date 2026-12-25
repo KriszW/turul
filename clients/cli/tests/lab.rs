@@ -77,13 +77,13 @@ fn from_signing_in_to_reading_every_part_of_a_review() {
     has(&ran.out, &["orders: linked", "search: linked"]);
     has(&ran.err, &["aws: needs a typed credential"]);
     assert!(sign_ins < ran.out.lines().count(), "{}", ran.err);
-    for account in ["aws", "personal"] {
+    for account in ["aws", "personal", "suppliers"] {
         let typed = credential(account, "alice");
         let ran = alice.run_with(&["accounts", "link", account], &typed);
         tells_no_token(&ran.ends(0));
     }
     let ran = alice.run(&["accounts", "check"]).ends(0);
-    assert_eq!(ran.out.matches(": works").count(), 20);
+    assert_eq!(ran.out.matches(": works").count(), 24);
     let accounts = alice.run(&["accounts", "--json"]).ends(0).json();
     let accounts = accounts.as_array().expect("a list");
     assert!(accounts.iter().all(|account| account["linked"] == true));

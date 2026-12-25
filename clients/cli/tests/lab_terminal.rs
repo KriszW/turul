@@ -136,6 +136,8 @@ fn uncommitted_work_is_sent_from_a_terminal() {
     terminal.types("n");
     terminal.sees("backend");
     terminal.types("\x1b[C");
+    terminal.sees("company");
+    terminal.types("\x1b[C");
     terminal.sees("frontend");
     terminal.types("\x1b[C");
     terminal.sees("operations");

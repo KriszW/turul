@@ -32,10 +32,11 @@ In another terminal, from the repository:
   turul accounts link
   turul review 102 --profile backend
 
-Linking asks alice to agree once for each system, and to type two credentials:
+Linking asks alice to agree once for each system, and to type three credentials:
 
   aws         {key}, {secret}, {session}
   personal    {model}
+  suppliers   {user}, {password}
 
 'python -m lab check' links everything for alice and reviews three changes, so that only
 the sign-in is left. Changes to try in 'backend': 101 to 106.
@@ -57,12 +58,14 @@ reset                           go back to the start, which also ends every sign
 
 
 def _introduce(lab: Environment) -> str:
-    aws, model = typed("alice", "aws"), typed("alice", "personal")
+    aws, model, mail = (typed("alice", name) for name in ("aws", "personal", "suppliers"))
     return INTRODUCTION.format(
         key=aws["access_key_id"],
         secret=aws["secret_access_key"],
         session=aws["session_token"],
         model=model["token"],
+        user=mail["username"],
+        password=mail["password"],
         api=lab.api,
         simulator=lab.simulator,
         state=lab.state,
@@ -199,7 +202,7 @@ def _check(options: argparse.Namespace) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser("python -m lab", description=__doc__)
     parser.add_argument("--state", type=Path, default=STATE)
-    parser.add_argument("--port", type=int, default=PORT, help="the first of four ports")
+    parser.add_argument("--port", type=int, default=PORT, help="the first of five ports")
     commands = parser.add_subparsers(required=True, metavar="command")
     up = commands.add_parser("up", help="start everything and keep it running until Ctrl+C")
     up.add_argument("--detach", action="store_true", help="run in the background")

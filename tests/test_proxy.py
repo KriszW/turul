@@ -13,7 +13,7 @@ import pytest
 from lab.certificates import issue
 from lab.simulator import Simulator
 from lab.simulator.__main__ import Handler, Server
-from lab.simulator.imap import Mailserver
+from lab.simulator.imap import listen
 from tests.conftest import basic
 from tests.models import KEY, settings
 from tests.test_rules import shop
@@ -100,20 +100,9 @@ def mailbox(way_out, tmp_path):
     """A mail server at port 993 of the same host, and how a provider reaches it."""
     trust = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
     trust.load_cert_chain(tmp_path / "server.pem", tmp_path / "server.key")
-    listener = socket.create_server(("127.0.0.1", 0))
-
-    def serve():
-        while True:
-            try:
-                sock, _ = listener.accept()
-                Mailserver(way_out.sim, trust.wrap_socket(sock, server_side=True)).serve()
-            except ssl.SSLError:
-                continue
-            except OSError:
-                return
-
-    threading.Thread(target=serve, daemon=True).start()
-    way_out.target = listener.getsockname()[1]
+    server = listen(way_out.sim, "127.0.0.1", 0, trust)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    way_out.target = server.server_address[1]
     way_out.allowed = {f"{HOST}:993"}
 
     def open_mailbox(**changes):
@@ -127,7 +116,8 @@ def mailbox(way_out, tmp_path):
         )
 
     yield open_mailbox
-    listener.close()
+    server.shutdown()
+    server.server_close()
 
 
 def ask(way_out, adapter, sdk):

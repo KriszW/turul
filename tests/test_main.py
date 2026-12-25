@@ -112,6 +112,9 @@ def test_the_default_address_of_a_model_needs_permission_too(server):
         "OIDC_AUDIENCE": "turul",
         "ALLOWED_ORIGINS": f"https://login.example,{host}",
     }
+    code, _, err = server("check", **production)
+    assert code == 1 and "suppliers: https://localhost:9447 is not in TURUL_ALLOWED_ORIGINS" in err
+    production["ALLOWED_ORIGINS"] += ",https://localhost:9447"
     assert server("check", **production)[0] == 0
     (folder / "models" / "primary.yaml").write_text("sdk: anthropic\nmodel: claude-x\n", "utf-8")
     code, _, err = server("check")

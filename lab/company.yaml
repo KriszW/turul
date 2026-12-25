@@ -247,6 +247,7 @@ pages:
         text: Wait four minutes if a rebuild is running. It is a known bug, work item 81.
 
 # Mail. ``in`` names the mailboxes that have a conversation: a person's or a shared one.
+# ``system`` is ``gmail`` or ``imap`` for what is not in Microsoft 365.
 mail:
   refund-deadline:
     in: [alice, klara]
@@ -327,6 +328,45 @@ mail:
     subject: Refund ideas
     messages:
       - {who: alice, to: [marcus], ago: 0.5, text: I think customers should get their money back.}
+  collection-times:
+    in: [alice]
+    system: imap
+    subject: New collection times
+    messages:
+      - who: Nordvia Parcels <service@nordvia.example>
+        to: [alice]
+        ago: 12.4
+        folder: Carriers
+        text: |
+          Dear partner, from Monday our driver collects your parcels at 14:00 and no longer at
+          17:00. A label that is printed later travels on the next working day.
+      - who: alice
+        to: [Nordvia Parcels <service@nordvia.example>]
+        ago: 12.2
+        folder: Sent
+        text: On Fridays we pack until 15:00. Can the driver come after that?
+      - who: Nordvia Parcels <service@nordvia.example>
+        to: [alice]
+        ago: 11.9
+        folder: Carriers
+        style: outlook
+        text: On Fridays the driver comes at 15:30. All other days stay at 14:00.
+  black-friday:
+    in: [alice, marcus]
+    system: gmail
+    subject: Black Friday numbers
+    messages:
+      - who: priya
+        to: [alice, marcus]
+        ago: 6.3
+        text: |
+          The campaign starts on Thursday at 20:00. We expect about 40,000 orders until Saturday,
+          four times as many as last year.
+      - who: marcus
+        to: [priya]
+        cc: [alice]
+        ago: 6.1
+        text: Then the ledger needs a second consumer before Thursday. I will plan it.
 
 # Who can open a shared mailbox.
 mailboxes:

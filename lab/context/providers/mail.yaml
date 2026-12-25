@@ -1,0 +1,9 @@
+kind: microsoft-mail
+description: Your own company mail
+options:
+  endpoint: https://localhost:9443/graph/v1.0
+sign_in:
+  device_url: https://localhost:9443/accounts/microsoft-mail/device
+  token_url: https://localhost:9443/accounts/microsoft-mail/token
+  client_id: turul-lab
+  scope: read
