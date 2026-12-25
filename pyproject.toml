@@ -14,7 +14,6 @@ dependencies = [
   "fastapi>=0.168,<1",
   "github-copilot-sdk>=1.0.35,<2",
   "httpx>=0.29,<1",
-  "mcp>=2.4,<3",
   "psycopg[binary,pool]>=3.3,<4",
   "pydantic>=2.14,<3",
   "pyjwt[crypto]>=2.15,<3",
@@ -31,7 +30,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=9,<10", "ruff>=0.17,<0.18"]
+dev = ["mcp>=2.4,<3", "pytest>=9,<10", "ruff>=0.17,<0.18"]
+
+[project.scripts]
+turul-server = "turul.main:main"
 
 [tool.setuptools.packages.find]
 include = ["turul*"]
@@ -53,5 +55,5 @@ select = ["E", "F", "I", "B", "UP", "S", "RUF"]
 ignore = ["S101", "B008", "RUF012"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/*" = ["S105", "S106", "S107", "S603", "S607", "S608"]
+"tests/*" = ["S104", "S105", "S106", "S107", "S603", "S607", "S608"]
 "lab/*" = ["S105", "S106", "S107", "S603", "S607"]
