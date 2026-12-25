@@ -123,8 +123,10 @@ _Loader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _unique_
 
 
 def read_yaml(path: Path) -> Any:
-    if path.is_symlink() or path.stat().st_size > MAX_FILE:
-        raise Invalid(f"{path.name} is a link or is too large")
+    # Kubernetes mounts files as links to a sibling directory. Others could leave the context.
+    outside = not path.resolve().is_relative_to(path.parent.resolve())
+    if outside or path.stat().st_size > MAX_FILE:
+        raise Invalid(f"{path.name} links to another directory or is too large")
     try:
         return yaml.load(path.read_text("utf-8"), Loader=_Loader)  # noqa: S506
     except (yaml.YAMLError, UnicodeDecodeError):
