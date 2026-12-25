@@ -144,13 +144,18 @@ the harness decides which evidence matters to a question, a task or a change.
 
 | Lifetime | Examples | Strategy |
 | --- | --- | --- |
-| Indexed (target) | Files, symbols, dependencies, contracts, documents | By content digest, exact and full-text search, graph traversal |
+| Indexed | Files, symbols, dependencies, contracts, documents | By content digest, exact and full-text search, graph traversal |
 | Live | Tickets, builds, deployments, logs, telemetry, incidents | Delegated queries with observation time and bounds, never stored |
 | Per conversation (target) | Questions, answers, citations, aliases, uncommitted files | Isolated, expiring session state |
 
-The index (target) is filled and used with the account of the person who asks. Their own
+The index is filled and used with the account of the person who asks. Their own
 listing of a revision decides which digests they can use, so shared content never widens
-anybody's access. Only content that is not indexed yet is read again.
+anybody's access. Only content that is not indexed yet is read again, and content that no
+listing contained for 30 days is removed. Files whose purpose is to hold secrets are never
+read. Generated and binary files are not searched. What cannot be read is reported as a gap.
+
+Search ranks passages of up to 60 lines by their rarest matching words. Quoted text and
+names such as `order.placed` are also looked up exactly as they are written.
 
 Normalize source into versioned **entities**, not one graph node per lexical
 token. Preserve logical identity separately from a revision-specific occurrence.
@@ -263,12 +268,12 @@ Bound the lifetime of claims, and do not silently repeat potentially paid work.
 Do not persist provider credentials alongside job inputs. Mature deployments
 can add relational edge indexes, artifact storage and a broker as needed.
 
-Committed source, tickets, logs and telemetry are not stored. They are read again for
-whoever opens them. Uncommitted files are the exception: they exist nowhere else and
-stay with their review until it expires (D35). The target stores repository files and
-documents in the index (D61), so its database needs the same protection as the
-repositories. Tickets, mail, logs and telemetry stay live, except
-for the tokenized excerpts that are kept with an answer until it expires (D66).
+Tickets, logs and telemetry are not stored. They are read again for whoever opens them.
+Uncommitted files are the exception: they exist nowhere else and
+stay with their review until it expires (D35). The index holds repository files and
+documents (D61), so its database needs the same protection as the repositories.
+Tickets, mail, logs and telemetry stay live, except for the tokenized excerpts that
+are kept with an answer until it expires (D66, target).
 
 ## Validation strategy
 

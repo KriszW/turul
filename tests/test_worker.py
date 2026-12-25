@@ -16,6 +16,7 @@ from tests.models import KEY
 from tests.world import Lab
 from turul.contracts import BearerCredential, ReviewRequest
 from turul.errors import Conflict, Expired
+from turul.storage import Files
 from turul.worker import UNEXPECTED
 
 pytestmark = needs_databases
@@ -305,6 +306,23 @@ def test_unreachable_storage_fails_the_review_without_a_partial_result(lab, monk
     assert (done.state, done.failure) == ("failed", "review artifacts could not be stored")
     with pytest.raises((Conflict, Expired)):
         lab.database.artifact(lab.alice.owner, done.id)
+
+
+def test_the_process_removes_files_nobody_lists_any_more(lab, postgres):
+    files = Files(lab.database)
+    old, used = (files.add("binding", path, "digest", "text") for path in ("old.md", "used.md"))
+    with psycopg.connect(postgres) as connection:
+        connection.execute("update files set used_on = current_date - 31 where id = %s", (old,))
+    thread = threading.Thread(target=lab.worker.run, kwargs={"idle": 0.05})
+    thread.start()
+    try:
+        deadline = time.monotonic() + 20
+        while len(files.bodies([old, used])) == 2 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert [*files.bodies([old, used])] == [used]
+    finally:
+        lab.worker.stopping.set()
+        thread.join(10)
 
 
 def test_the_process_works_through_outages_and_stops_when_told(lab, monkeypatch):

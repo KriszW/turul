@@ -19,11 +19,13 @@ from .logs import failure
 from .review.collect import Collector, Contents
 from .review.engine import Engine
 from .review.record import artifacts, result
-from .storage import Artifacts, Claim, Database
+from .storage import Artifacts, Claim, Database, Files
 from .workspace import Context, ModelFile
 
 log = logging.getLogger("turul.worker")
 HEARTBEAT = 15.0
+# How long the index keeps a file that nobody's listing contained.
+UNUSED = timedelta(days=30)
 UNEXPECTED = "Something unexpected went wrong. The server log has the details."
 
 OpenModel = Callable[[str, ModelFile, Credential | None], ModelAdapter]
@@ -205,6 +207,7 @@ class Worker:
             try:
                 if time.monotonic() - purged > 3600 or not purged:
                     self._database.purge()
+                    Files(self._database).purge(UNUSED)
                     purged = time.monotonic()
                 busy = self.run_once()
             except Exception as error:
