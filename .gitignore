@@ -12,3 +12,8 @@ lab/.state.log
 
 clients/target/
 dist/
+
+# One installation's own files
+/deploy/.env
+/deploy/config/
+/deploy/secrets/

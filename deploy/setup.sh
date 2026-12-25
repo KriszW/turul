@@ -1,0 +1,51 @@
+#!/bin/sh
+# Create the secrets of a new installation. Existing files are never replaced.
+#
+#   sh deploy/setup.sh
+#
+# The folder is closed to other people on this machine. The files inside are readable
+# because each container only sees the ones it is given, under its own user.
+set -eu
+cd "$(dirname "$0")"
+umask 022
+mkdir -p secrets/models secrets/tls config/context
+chmod 700 secrets
+chmod 755 secrets/models secrets/tls
+
+password() { od -An -N24 -tx1 /dev/urandom | tr -d ' \n'; }
+keep() {
+  if [ -e "secrets/$1" ]; then
+    echo "kept     secrets/$1"
+  else
+    printf '%s\n' "$2" > "secrets/$1"
+    chmod 444 "secrets/$1"
+    echo "created  secrets/$1"
+  fi
+}
+
+keep admin-password "$(password)"
+keep runtime-password "$(password)"
+keep vault.key "$(head -c 32 /dev/urandom | base64 | tr -d '\n')"
+admin=$(cat secrets/admin-password)
+runtime=$(cat secrets/runtime-password)
+keep admin-postgres "postgresql://postgres:$admin@postgres:5432/turul"
+keep admin-mongo "mongodb://root:$admin@mongo:27017/turul?authSource=admin"
+keep runtime-postgres "postgresql://turul_app:$runtime@postgres:5432/turul"
+keep runtime-mongo "mongodb://turul_app:$runtime@mongo:27017/turul"
+
+if [ ! -e .env ]; then
+  cp env.example .env
+  echo "created  .env"
+fi
+cat <<'END'
+
+Next:
+  1. Put your definitions in deploy/config/context and your grants in deploy/config/grants.yaml.
+  2. Put one key per operator-paid model in deploy/secrets/models, named like the model.
+     Put the certificate and its key in deploy/secrets/tls. Make all of them mode 444.
+  3. Fill in deploy/.env.
+  4. docker compose -f deploy/compose.yaml run --rm check
+  5. docker compose -f deploy/compose.yaml up -d
+
+Back up secrets/vault.key somewhere safe and apart from the databases.
+END

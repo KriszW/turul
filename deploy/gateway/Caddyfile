@@ -1,0 +1,32 @@
+# The only service that others can reach. TURUL_TLS_LINE is empty for a certificate from
+# Let's Encrypt, or "tls <certificate> <key>" for one of your own. See compose.yaml.
+{
+	admin off
+	persist_config off
+	servers {
+		timeouts {
+			read_header 10s
+			read_body 60s
+			idle 2m
+		}
+	}
+}
+
+{$TURUL_HOSTNAME} {
+	{$TURUL_TLS_LINE}
+	request_body {
+		max_size 32MB
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+		-Via
+	}
+	reverse_proxy api:8080 {
+		header_up -X-Forwarded-For
+		transport http {
+			dial_timeout 5s
+			response_header_timeout 120s
+		}
+	}
+}
