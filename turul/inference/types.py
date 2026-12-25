@@ -11,7 +11,7 @@ TIMEOUT = 600.0
 PROBLEMS = {
     "refusal": "the model declined to answer",
     "max_tokens": "the model's answer was cut off at max_output_tokens",
-    "model_context_window_exceeded": "the dossier did not fit the model's context window",
+    "model_context_window_exceeded": "the request did not fit the model's context window",
 }
 
 
@@ -37,6 +37,13 @@ class ModelError(TurulError):
 
     code = "model_failed"
     status = 502
+
+
+class Malformed(ModelError):
+    """The model answered, but not in the form it was asked for."""
+
+    def __init__(self) -> None:
+        super().__init__("the model's answer did not follow the contract")
 
 
 class Rejected(ModelError):

@@ -7,7 +7,7 @@ from tests.models import KEY, Recorder, claude, copilot, gateway, model, setting
 from tests.test_rules import shop
 from turul.contracts import BearerCredential
 from turul.errors import Denied, Invalid, PrivacyViolation
-from turul.inference import Completion, ModelError, Rejected, Usage, open_model
+from turul.inference import Completion, Malformed, ModelError, Rejected, Usage, open_model
 from turul.inference.claude import ClaudeAdapter
 from turul.inference.copilot import approve
 from turul.inference.ledger import estimate
@@ -146,6 +146,16 @@ def test_unusable_answers_fail_without_a_second_paid_call(sim, sealed, mode, wan
     assert row["status"] == "completed"
     assert row["output_tokens"]
     assert ledger.complete
+
+
+def test_only_an_answer_in_the_wrong_form_is_called_malformed(sim, sealed):
+    """The caller may ask once more for those. A refusal would only be repeated."""
+    for mode, malformed in (("malformed", True), ("refuse", False), ("cut-off", False)):
+        sim.model["mode"] = mode
+        asked, _ = gateway({"m": claude(sim)})
+        with pytest.raises(ModelError) as caught:
+            asked.ask("m", sealed)
+        assert isinstance(caught.value, Malformed) is malformed
 
 
 def test_lost_connections_are_not_retried_but_refused_ones_are(sealed):

@@ -3,13 +3,14 @@
 from .adapters import check_models, open_model
 from .gateway import Answer, Gateway
 from .ledger import Ledger
-from .types import Completion, ModelAdapter, ModelError, Rejected, Usage
+from .types import Completion, Malformed, ModelAdapter, ModelError, Rejected, Usage
 
 __all__ = [
     "Answer",
     "Completion",
     "Gateway",
     "Ledger",
+    "Malformed",
     "ModelAdapter",
     "ModelError",
     "Rejected",

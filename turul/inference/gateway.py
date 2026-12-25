@@ -13,7 +13,7 @@ from ..errors import PrivacyViolation
 from ..privacy import Payload, ReviewAnswer, Sealed, VerifyAnswer
 from .ledger import Ledger
 from .prompts import instructions
-from .types import Completion, ModelAdapter, ModelError, Rejected, Usage
+from .types import Completion, Malformed, ModelAdapter, ModelError, Rejected, Usage
 
 ATTEMPTS = 3
 LONGEST_WAIT = 30.0
@@ -66,7 +66,7 @@ class Gateway:
         try:
             return schema.model_validate_json(completion.text)
         except ValidationError:
-            raise ModelError("the model's answer did not follow the contract") from None
+            raise Malformed from None
 
     def _send(self, name: str, phase: str, system: str, text: str, schema: type[Any]) -> Completion:
         adapter = self._models[name]
