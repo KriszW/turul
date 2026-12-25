@@ -85,6 +85,32 @@ def test_an_unknown_answer_is_a_refusal_and_is_not_remembered(world):
     allow(world, alice, "orders")
 
 
+def test_many_results_ask_each_provider_once(world):
+    alice = world.link()
+    items = [("backend", world.bindings("orders", "shipping"))] * 20
+    items += [("backend", world.bindings("orders")), ("rules-only", {})]
+    world.sim.requests.clear()
+    assert world.gate.readable(alice, world.context, items) == [True] * 22
+    assert len(world.sim.requests) == 2
+
+
+def test_only_the_results_behind_a_refusal_are_unreadable(world):
+    world.grant("alice", without=("search",))
+    alice = world.link()
+    world.sim.denied.add(("alice", "shipping"))
+    moved = {"orders": "somewhere else"}
+    items = [
+        ("backend", world.bindings("orders")),
+        ("backend", world.bindings("orders", "shipping")),
+        ("backend", world.bindings("search")),
+        ("missing", {}),
+        ("backend", moved),
+        ("backend", {}),
+    ]
+    readable = world.gate.readable(alice, world.context, items)
+    assert readable == [True, False, False, False, False, True]
+
+
 def test_documents_need_the_repository_that_holds_them(world):
     world.grant("alice", "bob")
     allow(world, world.link(without=("docs",)), "docs")

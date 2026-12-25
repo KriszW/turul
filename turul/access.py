@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 
 from .accounts import Accounts
 from .errors import Denied, NotFound, TurulError
-from .identity import Grants, Principal, authorize
+from .identity import Access, Grants, Principal, authorize
 from .providers.sdk import Provider, ProviderEnv, SourceProvider
 from .workspace import Context
 
@@ -92,7 +92,41 @@ class Gate:
         contributors: Mapping[str, str],
     ) -> None:
         """``contributors`` maps each provider to its binding at the time it was read."""
+        self._granted(self._grants.access(principal), context, profile, contributors)
+        for error in self._verify(principal.owner, context, contributors.items()).values():
+            raise error
+
+    def readable(
+        self,
+        principal: Principal,
+        context: Context,
+        items: Sequence[tuple[str, Mapping[str, str]]],
+    ) -> list[bool]:
+        """The same question for many results, asking each provider only once."""
         access = self._grants.access(principal)
+        granted = []
+        for profile, contributors in items:
+            try:
+                self._granted(access, context, profile, contributors)
+                granted.append(True)
+            except Denied:
+                granted.append(False)
+        wanted = {
+            pair
+            for (_, contributors), good in zip(items, granted, strict=True)
+            if good
+            for pair in contributors.items()
+        }
+        refused = self._verify(principal.owner, context, wanted)
+        return [
+            good and not refused.keys() & contributors.items()
+            for (_, contributors), good in zip(items, granted, strict=True)
+        ]
+
+    @staticmethod
+    def _granted(
+        access: Access, context: Context, profile: str, contributors: Mapping[str, str]
+    ) -> None:
         if profile not in access.profiles:
             raise Denied("this profile is not granted to you", "profile_denied")
         for name, binding in contributors.items():
@@ -104,29 +138,38 @@ class Gate:
                     f"'{name}' was changed since this review ran. Submit it again",
                     "context_changed",
                 )
-        now, owner = self._clock(), principal.owner
-        stale = [n for n, b in contributors.items() if self._good.get((owner, n, b), -1) < now]
+
+    def _verify(
+        self, owner: str, context: Context, wanted: Iterable[tuple[str, str]]
+    ) -> dict[tuple[str, str], TurulError]:
+        """Ask the providers that were not asked lately. Returns those that refused."""
+        now = self._clock()
+        stale = [pair for pair in wanted if self._good.get((owner, *pair), -1) < now]
         if not stale:
-            return
+            return {}
         session = self.session(owner, context)
 
-        def check(name: str) -> None:
+        def check(pair: tuple[str, str]) -> TurulError | None:
+            name = pair[0]
             try:
                 session.provider(name).check()
             except NotFound:
                 # Hosts answer this way when an account may not know something exists.
-                raise Denied(
+                return Denied(
                     f"{name}: the linked account cannot see this provider", "upstream_denied"
-                ) from None
+                )
             except TurulError as error:
-                raise named(name, error) from None
+                return named(name, error)
+            return None
 
         with ThreadPoolExecutor(min(8, len(stale)), thread_name_prefix="turul-gate") as pool:
-            list(pool.map(check, stale))
+            answers = dict(zip(stale, pool.map(check, stale), strict=True))
         if len(self._good) > 10_000:
             self._good = {key: until for key, until in self._good.items() if until > now}
-        for name in stale:
-            self._good[(owner, name, contributors[name])] = now + FRESH
+        for pair, error in answers.items():
+            if error is None:
+                self._good[(owner, *pair)] = now + FRESH
+        return {pair: error for pair, error in answers.items() if error}
 
     def forget(self, owner: str) -> None:
         """Ask again after a person changed their accounts."""
