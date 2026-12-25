@@ -472,9 +472,9 @@ class Database:
     def drop_account(self, owner: str, name: str) -> bool:
         return self._run("delete from accounts where owner = %s and name = %s", (owner, name)) == 1
 
-    def locked_account(self, owner: str, name: str) -> _LockedAccount:
-        """Serialize token renewal, because refresh tokens are often single use."""
-        return _LockedAccount(self._pool, owner, name)
+    def locked_accounts(self, owner: str) -> _LockedAccounts:
+        """Serialize a person's renewals, because refresh tokens are often single use."""
+        return _LockedAccounts(self._pool, owner)
 
     # --- usage ----------------------------------------------------------------
 
@@ -536,26 +536,27 @@ class Database:
         return [UsageTotal.model_validate(row) for row in rows]
 
 
-class _LockedAccount:
-    def __init__(self, pool: ConnectionPool, owner: str, name: str):
+class _LockedAccounts:
+    def __init__(self, pool: ConnectionPool, owner: str):
         self._context = pool.connection()
-        self._key = (owner, name)
+        self._owner = owner
 
-    def __enter__(self) -> _LockedAccount:
+    def __enter__(self) -> _LockedAccounts:
         self._connection = self._context.__enter__()
-        self.row = self._connection.execute(
-            "select * from accounts where owner = %s and name = %s for update", self._key
-        ).fetchone()
+        rows = self._connection.execute(
+            "select * from accounts where owner = %s order by name for update", (self._owner,)
+        ).fetchall()
+        self.rows: dict[str, dict[str, Any]] = {row["name"]: row for row in rows}
         return self
 
     def __exit__(self, *details: Any) -> None:
         self._context.__exit__(*details)
 
-    def replace(self, sealed: bytes, expires: datetime | None, renewable: bool) -> None:
+    def replace(self, name: str, sealed: bytes, expires: datetime | None, renewable: bool) -> None:
         self._connection.execute(
             """update accounts set sealed = %s, expires_at = %s, renewable = %s, updated_at = now()
                where owner = %s and name = %s""",
-            (sealed, expires, renewable, *self._key),
+            (sealed, expires, renewable, self._owner, name),
         )
 
 

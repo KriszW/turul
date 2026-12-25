@@ -374,15 +374,16 @@ def test_unsuitable_credentials_are_refused_when_linking(accounts, people):
             accounts.link(alice, accounts.context, name, BearerCredential(token="t"))
 
 
-def test_expiring_accounts_renew_once_even_under_concurrency(accounts, people, sim):
-    from lab.simulator.oidc import _refresh
-
-    alice, _ = people
+def signed_in(sim, user="alice", service="github"):
+    """What a person's client holds after signing in, shortly before it expires."""
+    sim.renewals["first"] = {"user": user, "service": service, "token": "old"}
     soon = datetime.now(UTC) + timedelta(seconds=5)
-    credential = BearerCredential(
-        token="old", refresh_token=_refresh("alice", "github"), expires_at=soon
-    )
-    accounts.link(alice, accounts.context, "orders", credential)
+    return BearerCredential(token="old", refresh_token="first", expires_at=soon)
+
+
+def test_expiring_accounts_renew_once_even_under_concurrency(accounts, people, sim):
+    alice, _ = people
+    accounts.link(alice, accounts.context, "orders", signed_in(sim))
     seen = []
 
     def use():
@@ -393,6 +394,24 @@ def test_expiring_accounts_renew_once_even_under_concurrency(accounts, people, s
     [thread.join() for thread in threads]
     assert len(set(seen)) == 1 and len(seen) == 5 and seen[0].startswith("sim-alice-github")
     assert len([r for r in sim.requests if r.path == "/accounts/github/token"]) == 1
+
+
+def test_accounts_from_one_sign_in_are_renewed_together(accounts, people, sim):
+    alice, bob = people
+    shared = signed_in(sim)
+    for name in ("orders", "search"):
+        accounts.link(alice, accounts.context, name, shared)
+    accounts.link(alice, accounts.context, "shipping", BearerCredential(token="other"))
+    accounts.link(bob, accounts.context, "orders", BearerCredential(token="of bob"))
+    # Stored before the vault key was replaced. It must not stop the others.
+    accounts._database.put_account(alice.owner, "tickets", b"unreadable", None, True)
+
+    first = accounts.open(alice.owner, "orders", SIGN_IN)
+    second = accounts.open(alice.owner, "search", SIGN_IN)
+    assert first == second and first.token.get_secret_value() in sim.sessions
+    assert len([r for r in sim.requests if r.path == "/accounts/github/token"]) == 1
+    assert accounts.open(alice.owner, "shipping").token.get_secret_value() == "other"
+    assert accounts.open(bob.owner, "orders").token.get_secret_value() == "of bob"
 
 
 def test_a_revoked_or_unreachable_sign_in_does_not_use_the_old_token(accounts, people, sim):

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import hashlib
 import secrets
 from html import escape
 from typing import Any
@@ -80,10 +79,12 @@ def _start(sim: Simulator, request: Request, service: str) -> Response:
 def _exchange(sim: Simulator, request: Request, service: str) -> Response:
     form = request.form()
     if form.get("grant_type") == "refresh_token":
-        _, user, issued = ([*form.get("refresh_token", "").split("."), "", ""])[:3]
-        if issued != _refresh(user, service).split(".")[2] or (user, service) in sim.denied:
+        # As at GitHub and GitLab, renewing ends both the refresh token and its access token.
+        found = sim.renewals.pop(form.get("refresh_token", ""), None)
+        if not found or found["service"] != service or (found["user"], service) in sim.denied:
             return reply({"error": "invalid_grant"}, 400)
-        return _issue(sim, user, service)
+        sim.sessions.pop(found["token"], None)
+        return _issue(sim, found["user"], service)
     device = sim.devices.get(form.get("device_code", ""))
     if not device or device["service"] != service:
         return reply({"error": "invalid_grant"}, 400)
@@ -95,10 +96,6 @@ def _exchange(sim: Simulator, request: Request, service: str) -> Response:
     return _issue(sim, device["user"], service)
 
 
-def _refresh(user: str, service: str) -> str:
-    return f"refresh.{user}." + hashlib.sha256(f"{user}/{service}".encode()).hexdigest()[:16]
-
-
 def _issue(sim: Simulator, user: str, service: str) -> Response:
     lifetime = int(sim.live.get("token_lifetime", 3600))
     if service == "oidc":
@@ -107,12 +104,14 @@ def _issue(sim: Simulator, user: str, service: str) -> Response:
     else:
         token = f"sim-{user}-{service}-{secrets.token_hex(8)}"
         sim.sessions[token] = Session(user, service, sim.clock() + lifetime)
+    refresh = f"refresh.{user}.{secrets.token_hex(8)}"
+    sim.renewals[refresh] = {"user": user, "service": service, "token": token}
     return reply(
         {
             "access_token": token,
             "token_type": "Bearer",
             "expires_in": lifetime,
-            "refresh_token": _refresh(user, service),
+            "refresh_token": refresh,
         }
     )
 

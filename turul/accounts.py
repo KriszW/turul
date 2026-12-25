@@ -6,6 +6,7 @@ import json
 import ssl
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import httpx
 from pydantic import SecretStr
@@ -96,17 +97,29 @@ class Accounts:
             if row["expires_at"] > datetime.now(UTC):
                 return self._vault.open(owner, name, row["sealed"])
             raise Denied(f"the account linked for '{name}' has expired", "account_expired")
-        with self._database.locked_account(owner, name) as locked:
-            if locked.row is None:
+        with self._database.locked_accounts(owner) as locked:
+            if not (row := locked.rows.get(name)):
                 raise Denied(f"link an account for '{name}' first", "account_not_linked")
-            current = self._vault.open(owner, name, locked.row["sealed"])
-            if locked.row["expires_at"] and locked.row["expires_at"] > soon:
+            current = self._vault.open(owner, name, row["sealed"])
+            if row["expires_at"] is None or row["expires_at"] > soon:
                 return current
             assert isinstance(current, BearerCredential)
             renewed = self._renew(name, current, sign_in)
-            sealed = self._vault.seal(owner, name, renewed)
-            locked.replace(sealed, renewed.expires_at, bool(renewed.refresh_token))
+            # One sign-in can serve several accounts, and renewing it ends the tokens of all.
+            for other, held in locked.rows.items():
+                if other == name or self._shares(owner, other, held, current):
+                    sealed = self._vault.seal(owner, other, renewed)
+                    locked.replace(other, sealed, renewed.expires_at, bool(renewed.refresh_token))
             return renewed
+
+    def _shares(self, owner: str, name: str, row: dict[str, Any], used: BearerCredential) -> bool:
+        if not row["renewable"]:
+            return False
+        try:
+            held = self._vault.open(owner, name, row["sealed"])
+        except Denied:
+            return False
+        return isinstance(held, BearerCredential) and held.refresh_token == used.refresh_token
 
     def _renew(
         self, name: str, current: BearerCredential, sign_in: DeviceSignIn

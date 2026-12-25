@@ -173,15 +173,18 @@ def test_losing_a_grant_closes_old_reviews_at_once(lab, person):
 
 def test_expired_accounts_are_renewed_without_the_person(lab, person):
     alice = person()
-    alice.ask("DELETE", "/v1/accounts/orders").raise_for_status()
+    # Two repositories on the same host, which share one sign-in.
+    for name in ("orders", "search"):
+        alice.ask("DELETE", f"/v1/accounts/{name}").raise_for_status()
     lab.control("live", token_lifetime=1)
-    assert alice.link() == ["orders"]
+    assert sorted(alice.link()) == ["orders", "search"]
     lab.control("live", token_lifetime=3600)
     time.sleep(1.5)
-    assert alice.review("rules-only", 102)["state"] == "completed"
-    assert lab.control("requests") and alice.get("/v1/me")
-    [account] = [a for a in alice.get("/v1/accounts") if a["name"] == "orders"]
-    assert account["renewable"]
+    review = alice.review("backend", 102)
+    assert review["state"] == "completed", review["failure"]
+    assert {"orders", "search"} <= {pin["source"] for pin in review["pins"]}
+    accounts = {account["name"]: account for account in alice.get("/v1/accounts")}
+    assert accounts["orders"]["renewable"] and accounts["search"]["renewable"]
 
 
 def test_a_missing_context_system_is_a_gap_and_a_missing_source_a_failure(lab, person):
