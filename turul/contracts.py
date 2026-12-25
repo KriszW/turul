@@ -463,6 +463,105 @@ class Found(Contract):
     cut: bool = False
 
 
+# --- questions ------------------------------------------------------------
+
+EvidenceId = Annotated[str, StringConstraints(pattern=r"^e[1-9]\d{0,4}$")]
+
+
+class QuestionRequest(Contract):
+    profile: Slug
+    question: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=8000)
+    ]
+    # An earlier question of the same conversation.
+    follows: UUID | None = None
+    # What to look at first, for example what the person has open.
+    lookups: list[Lookup] = Field(default_factory=list, max_length=6)
+
+
+class Statement(Contract):
+    """One thing an answer says, and the evidence that says so."""
+
+    text: str
+    evidence: list[EvidenceId] = Field(min_length=1)
+
+
+class Citation(Contract):
+    """Evidence that a model was given, without personal data. It can be opened as it is now."""
+
+    id: EvidenceId
+    kind: str
+    source: Slug
+    title: str
+    place: str
+    at: datetime | None = None
+
+
+class Shown(Citation):
+    """Everything a model was told about one item, after the tokenizer."""
+
+    step: int
+    details: list[tuple[str, Cell]] = Field(default_factory=list)
+    text: str = ""
+    first: int = 0
+    last: int = 0
+    total: int = 0
+    columns: list[str] = Field(default_factory=list)
+    rows: list[list[Cell]] = Field(default_factory=list)
+    cut: bool = False
+    # Shows it again, as it is then. It can have tokens.
+    open: Lookup
+
+
+class Answer(Contract):
+    # Empty when nothing that was found answers the question.
+    statements: list[Statement]
+    # What the model could not find, in its own words and without evidence.
+    missing: str = ""
+    # The evidence that the statements cite.
+    citations: list[Citation]
+    # What could not be read, so the answer may lack it.
+    gaps: list[str]
+    # Statements that were left out because they cited nothing that was shown.
+    dropped: int = 0
+    # How often the model was asked, and how much it was given.
+    steps: int
+    shown: int
+    model: str
+    usage_complete: bool
+    # The question as the model read it.
+    asked: str
+
+
+class QuestionSummary(Contract):
+    id: UUID
+    # The first question of the conversation.
+    conversation: UUID
+    profile: Slug
+    title: str
+    state: ReviewState
+    created_at: datetime
+    finished_at: datetime | None = None
+    failure: str | None = None
+    # How many statements the answer has. Zero means that nothing was found.
+    statements: int | None = None
+    # True when access to the sources cannot be confirmed now, so details are left out.
+    withheld: bool = False
+
+
+class Question(QuestionSummary):
+    request: QuestionRequest
+    workspace_revision: str
+    # What is being looked up now.
+    progress: str = ""
+    answer: Answer | None = None
+
+
+class QuestionPage(Contract):
+    questions: list[QuestionSummary]
+    next: str | None = None
+
+
 class ContextReport(Contract):
     facts: list[Fact]
     gaps: list[str]

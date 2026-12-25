@@ -1,11 +1,11 @@
-"""PostgreSQL: review jobs, results, linked accounts and the usage ledger."""
+"""PostgreSQL: jobs, results, linked accounts and the usage ledger."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from contextlib import AbstractContextManager
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
 import psycopg
@@ -15,7 +15,11 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
 from ..contracts import (
+    Answer,
     Pin,
+    Question,
+    QuestionRequest,
+    QuestionSummary,
     Review,
     ReviewRequest,
     ReviewResult,
@@ -25,6 +29,8 @@ from ..contracts import (
     UsageTotal,
 )
 from ..errors import Conflict, Invalid, NotFound, Unavailable
+
+Kind = Literal["review", "question"]
 
 MIGRATIONS = [
     """
@@ -127,11 +133,25 @@ MIGRATIONS = [
         graph bytea not null
     );
     """,
+    """
+    alter table reviews rename to jobs;
+    alter table jobs rename column findings to found;
+    alter table jobs add column kind text not null default 'review';
+    alter table jobs add column conversation uuid;
+    alter table jobs add column progress text not null default '';
+    alter index reviews_queue rename to jobs_queue;
+    alter index reviews_claims rename to jobs_claims;
+    alter index reviews_owner rename to jobs_owner;
+    alter index reviews_submission rename to jobs_submission;
+    create index jobs_conversation on jobs (conversation, created_at desc);
+    alter table principals rename column review_id to job_id;
+    alter table calls rename column review_id to job_id;
+    """,
 ]
-# Reviews one person can have waiting or running, so nobody can fill the queue alone.
+# What one person can have waiting or running, so nobody can fill the queue alone.
 MAX_ACTIVE = 20
 RUNTIME_TABLES = (
-    "reviews",
+    "jobs",
     "principals",
     "accounts",
     "heartbeats",
@@ -185,6 +205,12 @@ def migrate(dsn: str, runtime_role: str | None = None, runtime_password: str = "
                 connection.execute(statement)
 
 
+REQUESTS: dict[Kind, type[ReviewRequest] | type[QuestionRequest]] = {
+    "review": ReviewRequest,
+    "question": QuestionRequest,
+}
+
+
 class Claim:
     """A leased job. ``token`` fences every later write by this worker."""
 
@@ -192,7 +218,9 @@ class Claim:
         self.id: UUID = row["id"]
         self.owner: str = row["owner"]
         self.token: UUID = row["claim"]
-        self.request = ReviewRequest.model_validate(row["request"])
+        self.kind: Kind = row["kind"]
+        self.conversation: UUID | None = row["conversation"]
+        self.request = REQUESTS[self.kind].model_validate(row["request"])
         self.workspace_revision: str = row["workspace_revision"]
         self.identity: dict[str, Any] = row["identity"]
 
@@ -239,38 +267,46 @@ class Database:
         """A production service must not be able to change the schema it runs on."""
         row = self._one(
             """select rolsuper or rolcreaterole or exists(
-                 select 1 from pg_tables where tablename = 'reviews' and tableowner = current_user
+                 select 1 from pg_tables where tablename = 'jobs' and tableowner = current_user
                ) as owner from pg_roles where rolname = current_user"""
         )
         if not row or row["owner"]:
             raise Invalid("production services need the runtime database role, not the owner")
 
-    # --- reviews --------------------------------------------------------------
+    # --- jobs -----------------------------------------------------------------
 
     def submit(
         self,
         owner: str,
         identity: dict[str, Any],
-        request: ReviewRequest,
+        request: ReviewRequest | QuestionRequest,
         title: str,
         workspace_revision: str,
         submission: str | None = None,
+        conversation: UUID | None = None,
     ) -> UUID:
-        """Queue a review. Repeating a submission key returns the original review."""
-        review = uuid4()
+        """Queue a job. Repeating a submission key returns the original one.
+
+        A question without a ``conversation`` starts one.
+        """
+        job = uuid4()
+        kind: Kind = "question" if isinstance(request, QuestionRequest) else "review"
         body = request.model_dump(mode="json")
         with self.connection() as connection:
             connection.execute("select pg_advisory_xact_lock(hashtext(%s))", (owner,))
             row = connection.execute(
-                """insert into reviews
-                   (id, owner, profile, title, request, submission, workspace_revision, expires_at)
-                   values (%s, %s, %s, %s, %s, %s, %s, now() + %s)
+                """insert into jobs
+                   (id, owner, kind, conversation, profile, title, request, submission,
+                    workspace_revision, expires_at)
+                   values (%s, %s, %s, %s, %s, %s, %s, %s, %s, now() + %s)
                    on conflict (owner, submission) do nothing returning id""",
                 (
-                    review,
+                    job,
                     owner,
+                    kind,
+                    (conversation or job) if kind == "question" else None,
                     request.profile,
-                    title,
+                    title[:300],
                     Jsonb(body),
                     submission,
                     workspace_revision,
@@ -279,32 +315,38 @@ class Database:
             ).fetchone()
             if row is None:
                 row = connection.execute(
-                    "select id, request from reviews where owner = %s and submission = %s",
+                    "select id, kind, request from jobs where owner = %s and submission = %s",
                     (owner, submission),
                 ).fetchone()
                 assert row
-                if row["request"] != body:
+                if row["kind"] != kind or row["request"] != body:
                     raise Conflict("this submission key was used for a different request")
                 return row["id"]
             active = connection.execute(
-                """select count(*) as count from reviews
+                """select count(*) as count from jobs
                    where owner = %s and state in ('queued', 'running')""",
                 (owner,),
             ).fetchone()
             if active and active["count"] > MAX_ACTIVE:
                 raise Conflict(
-                    f"you already have {MAX_ACTIVE} unfinished reviews", "too_many_reviews"
+                    f"you already have {MAX_ACTIVE} unfinished questions and reviews",
+                    "too_many_jobs",
                 )
-            connection.execute("insert into principals values (%s, %s)", (review, Jsonb(identity)))
-        return review
+            connection.execute("insert into principals values (%s, %s)", (job, Jsonb(identity)))
+        return job
 
-    def get(self, owner: str, review: UUID) -> Review:
+    def _job(self, owner: str, job: UUID, kind: Kind) -> dict[str, Any]:
         row = self._one(
-            "select * from reviews where owner = %s and id = %s and expires_at > now()",
-            (owner, review),
+            """select * from jobs
+               where owner = %s and id = %s and kind = %s and expires_at > now()""",
+            (owner, job, kind),
         )
         if row is None:
-            raise NotFound("no such review")
+            raise NotFound(f"no such {kind}")
+        return row
+
+    def get(self, owner: str, review: UUID) -> Review:
+        row = self._job(owner, review, "review")
         return Review(
             **_summary(row),
             request=ReviewRequest.model_validate(row["request"]),
@@ -313,63 +355,100 @@ class Database:
             result=ReviewResult.model_validate(row["result"]) if row["result"] else None,
         )
 
+    def question(self, owner: str, question: UUID) -> Question:
+        row = self._job(owner, question, "question")
+        return Question(
+            **_question(row),
+            request=QuestionRequest.model_validate(row["request"]),
+            workspace_revision=row["workspace_revision"],
+            progress=row["progress"] if row["state"] in ("queued", "running") else "",
+            answer=Answer.model_validate(row["result"]) if row["result"] else None,
+        )
+
     def list(
         self, owner: str, limit: int, before: tuple[datetime, UUID] | None = None
     ) -> list[ReviewSummary]:
-        created, review = before or (None, None)
-        with self.connection() as connection:
-            rows = connection.execute(
-                """select id, profile, title, state, created_at, finished_at, failure, findings
-                   from reviews
-                   where owner = %(owner)s and expires_at > now()
-                     and (%(created)s::timestamptz is null
-                          or (created_at, id) < (%(created)s, %(review)s::uuid))
-                   order by created_at desc, id desc limit %(limit)s""",
-                {"owner": owner, "created": created, "review": review, "limit": limit},
-            ).fetchall()
-        return [ReviewSummary(**_summary(row)) for row in rows]
+        return [
+            ReviewSummary(**_summary(row)) for row in self._page(owner, "review", limit, before)
+        ]
 
-    def contributors(self, owner: str, reviews: Sequence[UUID]) -> dict[UUID, dict[str, str]]:
-        """The providers each review was derived from. Whoever reads one needs all of them."""
+    def questions(
+        self,
+        owner: str,
+        limit: int,
+        before: tuple[datetime, UUID] | None = None,
+        conversation: UUID | None = None,
+    ) -> Sequence[QuestionSummary]:
+        """The newest first, of one conversation or of all."""
+        rows = self._page(owner, "question", limit, before, conversation)
+        return [QuestionSummary(**_question(row)) for row in rows]
+
+    def _page(
+        self,
+        owner: str,
+        kind: Kind,
+        limit: int,
+        before: tuple[datetime, UUID] | None,
+        conversation: UUID | None = None,
+    ) -> Sequence[dict[str, Any]]:
+        created, last = before or (None, None)
+        with self.connection() as connection:
+            return connection.execute(
+                """select id, conversation, profile, title, state, created_at, finished_at,
+                     failure, found
+                   from jobs
+                   where owner = %(owner)s and kind = %(kind)s and expires_at > now()
+                     and (%(conversation)s::uuid is null or conversation = %(conversation)s)
+                     and (%(created)s::timestamptz is null
+                          or (created_at, id) < (%(created)s, %(last)s::uuid))
+                   order by created_at desc, id desc limit %(limit)s""",
+                {
+                    "owner": owner,
+                    "kind": kind,
+                    "conversation": conversation,
+                    "created": created,
+                    "last": last,
+                    "limit": limit,
+                },
+            ).fetchall()
+
+    def contributors(self, owner: str, jobs: Sequence[UUID]) -> dict[UUID, dict[str, str]]:
+        """The providers each result was derived from. Whoever reads one needs all of them."""
         with self.connection() as connection:
             rows = connection.execute(
-                "select id, contributors from reviews where owner = %s and id = any(%s)",
-                (owner, [*reviews]),
+                "select id, contributors from jobs where owner = %s and id = any(%s)",
+                (owner, [*jobs]),
             ).fetchall()
         return {row["id"]: row["contributors"] for row in rows}
 
-    def artifact(self, owner: str, review: UUID) -> UUID:
+    def artifact(self, owner: str, job: UUID, kind: Kind = "review") -> UUID:
         """The one attempt whose artifacts belong to the published result."""
-        row = self._one(
-            "select artifact from reviews where owner = %s and id = %s and expires_at > now()",
-            (owner, review),
-        )
-        if row is None:
-            raise NotFound("no such review")
-        if row["artifact"] is None:
-            raise Conflict("this review has no result to look at", "no_result")
-        return row["artifact"]
+        found = self._job(owner, job, kind)["artifact"]
+        if found is None:
+            raise Conflict(f"this {kind} has no result to look at", "no_result")
+        return found
 
-    def cancel(self, owner: str, review: UUID) -> None:
+    def cancel(self, owner: str, job: UUID, kind: Kind = "review") -> None:
         row = self._one(
-            """update reviews set
+            """update jobs set
                  cancel_requested = true,
                  state = case when state = 'queued' then 'cancelled' else state end,
                  finished_at = case when state = 'queued' then now() else finished_at end
-               where owner = %s and id = %s and state in ('queued', 'running') returning id""",
-            (owner, review),
+               where owner = %s and id = %s and kind = %s and state in ('queued', 'running')
+               returning id""",
+            (owner, job, kind),
         )
         if row is None:
-            self.get(owner, review)
-            raise Conflict("this review has already finished")
+            self._job(owner, job, kind)
+            raise Conflict(f"this {kind} has already finished")
 
     # --- worker ---------------------------------------------------------------
 
     def claim(self, lease: timedelta) -> Claim | None:
-        """Lease the oldest queued review, after settling abandoned ones."""
+        """Lease the oldest queued job, after settling abandoned ones."""
         with self.connection() as connection:
             connection.execute(
-                """update reviews set
+                """update jobs set
                      state = case
                        when cancel_requested then 'cancelled'
                        when inference_started then 'interrupted'
@@ -383,18 +462,18 @@ class Database:
                      finished_at = case
                        when cancel_requested or inference_started or attempts >= 3 then now() end,
                      claim = null, claimed_until = null
-                   where id in (select id from reviews
+                   where id in (select id from jobs
                                 where state = 'running' and claimed_until < now()
                                 for update skip locked)"""
             )
             row = connection.execute(
-                """update reviews set state = 'running', claim = gen_random_uuid(),
+                """update jobs set state = 'running', claim = gen_random_uuid(),
                      claimed_until = now() + %s, attempts = attempts + 1
                    from principals
-                   where principals.review_id = reviews.id and reviews.id =
-                     (select id from reviews where state = 'queued' and expires_at > now()
+                   where principals.job_id = jobs.id and jobs.id =
+                     (select id from jobs where state = 'queued' and expires_at > now()
                       order by created_at limit 1 for update skip locked)
-                   returning reviews.*, principals.identity""",
+                   returning jobs.*, principals.identity""",
                 (lease,),
             ).fetchone()
         return Claim(row) if row else None
@@ -402,7 +481,7 @@ class Database:
     def renew(self, claim: Claim, lease: timedelta) -> bool:
         """Extend a lease. False means the job was cancelled or taken away."""
         row = self._one(
-            """update reviews set claimed_until = now() + %s
+            """update jobs set claimed_until = now() + %s
                where id = %s and claim = %s and state = 'running' returning cancel_requested""",
             (lease, claim.id, claim.token),
         )
@@ -412,7 +491,7 @@ class Database:
         """Record that a paid call may follow, unless the job was cancelled."""
         return (
             self._run(
-                """update reviews set inference_started = true
+                """update jobs set inference_started = true
                    where id = %s and claim = %s and state = 'running' and not cancel_requested""",
                 (claim.id, claim.token),
             )
@@ -424,7 +503,7 @@ class Database:
     ) -> None:
         """Record what is reviewed, together with the providers needed to read about it."""
         self._run(
-            """update reviews set pins = %s, title = coalesce(nullif(%s, ''), title),
+            """update jobs set pins = %s, title = coalesce(nullif(%s, ''), title),
                  contributors = %s where id = %s and claim = %s""",
             (
                 Jsonb([pin.model_dump(mode="json") for pin in pins]),
@@ -435,10 +514,18 @@ class Database:
             ),
         )
 
+    def report(self, claim: Claim, progress: str, contributors: dict[str, str]) -> None:
+        """Say what is happening now. Only who can read ``contributors`` may see it."""
+        self._run(
+            """update jobs set progress = %s, contributors = %s
+               where id = %s and claim = %s and state = 'running'""",
+            (progress, Jsonb(contributors), claim.id, claim.token),
+        )
+
     def release(self, claim: Claim) -> None:
         """Give a job back when the worker shuts down. ``claim`` decides what happens to it."""
         self._run(
-            """update reviews set claimed_until = now() - interval '1 second',
+            """update jobs set claimed_until = now() - interval '1 second',
                  attempts = attempts - 1 where id = %s and claim = %s and state = 'running'""",
             (claim.id, claim.token),
         )
@@ -447,13 +534,16 @@ class Database:
         self,
         claim: Claim,
         state: ReviewState,
-        result: ReviewResult | None = None,
+        result: ReviewResult | Answer | None = None,
         failure: str | None = None,
     ) -> bool:
         """Publish an outcome once, only while the lease is still ours."""
+        found = None
+        if result:
+            found = len(result.statements if isinstance(result, Answer) else result.findings)
         with self.connection() as connection:
             done = connection.execute(
-                """update reviews set state = %s, result = %s, failure = %s, findings = %s,
+                """update jobs set state = %s, result = %s, failure = %s, found = %s,
                      finished_at = now(), claimed_until = null, claim = null,
                      artifact = case when %s = 'completed' then claim end
                    where id = %s and claim = %s and state = 'running'
@@ -463,7 +553,7 @@ class Database:
                     state,
                     Jsonb(result.model_dump(mode="json")) if result else None,
                     failure,
-                    len(result.findings) if result else None,
+                    found,
                     state,
                     claim.id,
                     claim.token,
@@ -491,10 +581,10 @@ class Database:
         return bool(row and row["ok"])
 
     def purge(self) -> None:
-        self._run("delete from reviews where expires_at < now() and state <> 'running'")
+        self._run("delete from jobs where expires_at < now() and state <> 'running'")
         self._run(
-            """delete from principals using reviews
-               where reviews.id = review_id and state not in ('queued', 'running')"""
+            """delete from principals using jobs
+               where jobs.id = job_id and state not in ('queued', 'running')"""
         )
         self._run("delete from heartbeats where seen_at < now() - interval '1 day'")
         self._run(
@@ -503,11 +593,11 @@ class Database:
         )
 
     def forget(self, owner: str) -> tuple[int, int]:
-        """Remove a person's accounts and reviews. Usage stays, without who it was."""
+        """Remove a person's accounts, questions and reviews. Usage stays, without who it was."""
         with self.connection() as connection:
             accounts = connection.execute("delete from accounts where owner = %s", (owner,))
-            reviews = connection.execute("delete from reviews where owner = %s", (owner,))
-            return accounts.rowcount, reviews.rowcount
+            jobs = connection.execute("delete from jobs where owner = %s", (owner,))
+            return accounts.rowcount, jobs.rowcount
 
     # --- accounts -------------------------------------------------------------
 
@@ -543,12 +633,12 @@ class Database:
     # --- usage ----------------------------------------------------------------
 
     def start_call(
-        self, call: UUID, owner: str, review: UUID, phase: str, sdk: str, model: str
+        self, call: UUID, owner: str, job: UUID, phase: str, sdk: str, model: str
     ) -> None:
         self._run(
-            """insert into calls (id, owner, review_id, phase, sdk, model)
+            """insert into calls (id, owner, job_id, phase, sdk, model)
                values (%s, %s, %s, %s, %s, %s) on conflict (id) do nothing""",
-            (call, owner, review, phase, sdk, model),
+            (call, owner, job, phase, sdk, model),
         )
 
     def finish_call(self, call: UUID, status: str, usage: dict[str, Any]) -> None:
@@ -561,19 +651,19 @@ class Database:
             (status, *(usage.get(name) for name in CALL_RESULT[1:]), call),
         )
 
-    def usage(self, owner: str, review: UUID | None, limit: int) -> list[UsageRow]:
+    def usage(self, owner: str, job: UUID | None, limit: int) -> list[UsageRow]:
         with self.connection() as connection:
             rows = connection.execute(
-                """select id as call_id, review_id, phase, sdk, model, started_at, status,
+                """select id as call_id, job_id as review_id, phase, sdk, model, started_at, status,
                      input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
                      ai_credits, estimated_usd
-                   from calls where owner = %s and (%s::uuid is null or review_id = %s)
+                   from calls where owner = %s and (%s::uuid is null or job_id = %s)
                    order by started_at desc, id limit %s""",
-                (owner, review, review, limit),
+                (owner, job, job, limit),
             ).fetchall()
         return [UsageRow.model_validate(row) for row in rows]
 
-    def usage_totals(self, owner: str, review: UUID | None) -> list[UsageTotal]:
+    def usage_totals(self, owner: str, job: UUID | None) -> list[UsageTotal]:
         with self.connection() as connection:
             rows = connection.execute(
                 """select sdk, model, count(*) as calls,
@@ -585,9 +675,9 @@ class Database:
                      coalesce(sum(cache_write_tokens), 0)::bigint as cache_write_tokens,
                      sum(ai_credits) as ai_credits, sum(estimated_usd) as estimated_usd,
                      count(*) filter (where estimated_usd is null) as calls_without_estimate
-                   from calls where owner = %s and (%s::uuid is null or review_id = %s)
+                   from calls where owner = %s and (%s::uuid is null or job_id = %s)
                    group by sdk, model order by sdk, model""",
-                (owner, review, review),
+                (owner, job, job),
             ).fetchall()
         return [UsageTotal.model_validate(row) for row in rows]
 
@@ -625,15 +715,14 @@ class _LockedAccounts:
         )
 
 
-def _summary(row: dict[str, Any]) -> dict[str, Any]:
-    names = (
-        "id",
-        "profile",
-        "title",
-        "state",
-        "created_at",
-        "finished_at",
-        "failure",
-        "findings",
-    )
+def _common(row: dict[str, Any]) -> dict[str, Any]:
+    names = ("id", "profile", "title", "state", "created_at", "finished_at", "failure")
     return {name: row[name] for name in names}
+
+
+def _summary(row: dict[str, Any]) -> dict[str, Any]:
+    return _common(row) | {"findings": row["found"]}
+
+
+def _question(row: dict[str, Any]) -> dict[str, Any]:
+    return _common(row) | {"conversation": row["conversation"], "statements": row["found"]}

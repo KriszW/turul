@@ -217,7 +217,7 @@ fn every_error_code_has_a_kind_and_keeps_its_harmless_message() {
         (408, "too_slow", Kind::Unavailable),
         (409, "conflict", Kind::Conflict),
         (409, "no_result", Kind::Conflict),
-        (409, "too_many_reviews", Kind::Conflict),
+        (409, "too_many_jobs", Kind::Conflict),
         (410, "expired", Kind::Expired),
         (500, "internal", Kind::Unavailable),
         (500, "privacy_rejected", Kind::Unavailable),

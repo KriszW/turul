@@ -11,18 +11,22 @@ import pytest
 from tests.conftest import BASE, needs_databases
 from turul.accounts import Accounts
 from turul.contracts import (
+    Answer,
     BearerCredential,
+    Citation,
     Coverage,
     DeviceSignIn,
     Pin,
+    QuestionRequest,
     ReviewRequest,
     ReviewResult,
     ReviewState,
+    Statement,
 )
 from turul.errors import Conflict, Denied, Expired, Invalid, NotFound, Refused, Unavailable
 from turul.identity import Principal
 from turul.storage import Artifacts, Database, migrate
-from turul.storage.database import MAX_ACTIVE
+from turul.storage.database import MAX_ACTIVE, MIGRATIONS
 from turul.vault import Vault, new_key
 
 pytestmark = needs_databases
@@ -41,6 +45,17 @@ EMPTY = ReviewResult(
         "links_checked": 0,
     },
     usage_complete=True,
+)
+
+ANSWER = Answer(
+    statements=[Statement(text="Only staff may cancel.", evidence=["e1"])],
+    citations=[Citation(id="e1", kind="ticket", source="tickets", title="Cancel", place="SHOP-12")],
+    gaps=[],
+    steps=1,
+    shown=4,
+    model="claude",
+    usage_complete=True,
+    asked="Who may cancel an order?",
 )
 
 
@@ -101,7 +116,7 @@ def test_one_person_cannot_fill_the_queue(database):
     for key in (None, "one-more"):
         with pytest.raises(Conflict) as refused:
             submit(database, submission=key)
-        assert refused.value.code == "too_many_reviews"
+        assert refused.value.code == "too_many_jobs"
     assert len(database.list("alice", 100)) == MAX_ACTIVE
     assert submit(database, submission="key-0") == first
     submit(database, owner="bob")
@@ -168,7 +183,7 @@ def test_the_requesters_identity_is_dropped_once_it_is_no_longer_needed(database
     database.finish(database.claim(LEASE), ReviewState.failed, failure="stopped")
     database.purge()
     with psycopg.connect(postgres) as connection:
-        rows = connection.execute("select review_id from principals").fetchall()
+        rows = connection.execute("select job_id from principals").fetchall()
     assert rows == [(waiting,)]
 
 
@@ -219,6 +234,101 @@ def test_history_pages_without_gaps_or_repeats(database):
     assert seen == expected
 
 
+def ask(database, text="Who may cancel an order?", owner="alice", **values):
+    request = QuestionRequest(profile="company", question=text)
+    return database.submit(owner, {"subject": owner}, request, text, "rev", **values)
+
+
+def test_questions_are_jobs_of_their_own_kind(database):
+    review, question = submit(database), ask(database)
+    assert [item.id for item in database.list("alice", 10)] == [review]
+    assert [item.id for item in database.questions("alice", 10)] == [question]
+    for wrong in (
+        lambda: database.get("alice", question),
+        lambda: database.question("alice", review),
+        lambda: database.question("bob", question),
+        lambda: database.cancel("alice", question),
+        lambda: database.cancel("alice", review, "question"),
+        lambda: database.artifact("alice", question),
+    ):
+        with pytest.raises(NotFound):
+            wrong()
+    claims = [database.claim(LEASE), database.claim(LEASE)]
+    assert [(claim.kind, type(claim.request)) for claim in claims] == [
+        ("review", ReviewRequest),
+        ("question", QuestionRequest),
+    ]
+
+
+def test_an_answer_is_published_with_what_it_was_derived_from(database):
+    question = ask(database)
+    claim = database.claim(LEASE)
+    database.report(claim, "search: order cancel", {"orders": "binding"})
+    waiting = database.question("alice", question)
+    assert (waiting.state, waiting.progress) == ("running", "search: order cancel")
+    assert database.contributors("alice", [question]) == {question: {"orders": "binding"}}
+
+    assert database.finish(claim, ReviewState.completed, ANSWER)
+    done = database.question("alice", question)
+    assert (done.state, done.progress, done.statements) == ("completed", "", 1)
+    assert done.answer == ANSWER
+    assert database.artifact("alice", question, "question") == claim.token
+    database.report(claim, "too late", {})
+    assert database.contributors("alice", [question]) == {question: {"orders": "binding"}}
+
+
+def test_a_conversation_is_all_questions_since_its_first(database):
+    first, other = ask(database), ask(database, "What is broken now?")
+    later = [ask(database, f"And then {n}?", conversation=first) for n in range(2)]
+    assert database.question("alice", first).conversation == first
+    assert [item.id for item in database.questions("alice", 10, None, first)] == [
+        *later[::-1],
+        first,
+    ]
+    assert [item.id for item in database.questions("alice", 10, None, other)] == [other]
+    assert len(database.questions("alice", 10)) == 4
+    assert database.questions("bob", 10, None, first) == []
+
+
+def test_a_submission_key_belongs_to_one_kind_of_job(database):
+    submit(database, submission="key-1")
+    with pytest.raises(Conflict):
+        ask(database, submission="key-1")
+    assert ask(database, submission="key-2") == ask(database, submission="key-2")
+
+
+def test_a_database_of_the_version_before_questions_keeps_its_reviews(empty_postgres):
+    with psycopg.connect(empty_postgres) as connection:
+        connection.execute("create table schema_version (version integer not null)")
+        for number, statements in enumerate(MIGRATIONS[:2], 1):
+            connection.execute(statements)
+            connection.execute("insert into schema_version values (%s)", (number,))
+        review, call = uuid4(), uuid4()
+        connection.execute(
+            """insert into reviews (id, owner, profile, title, state, request, workspace_revision,
+                 result, findings, expires_at)
+               values (%s, 'alice', 'backend', 'Change 101', 'completed', %s, 'rev', %s, 0,
+                 now() + interval '1 day')""",
+            (review, REQUEST.model_dump_json(), EMPTY.model_dump_json()),
+        )
+        connection.execute(
+            """insert into calls (id, owner, review_id, phase, sdk, model)
+               values (%s, 'alice', %s, 'review', 'anthropic', 'm')""",
+            (call, review),
+        )
+    migrate(empty_postgres)
+    database = Database(empty_postgres).open()
+    try:
+        database.check()
+        kept = database.get("alice", review)
+        assert (kept.title, kept.findings, kept.result) == ("Change 101", 0, EMPTY)
+        assert [row.review_id for row in database.usage("alice", review, 5)] == [review]
+        assert database.questions("alice", 5) == []
+        assert database.question("alice", ask(database)).state == "queued"
+    finally:
+        database.close()
+
+
 def test_usage_is_settled_once_and_unknown_stays_unknown(database):
     review, known, unknown = uuid4(), uuid4(), uuid4()
     for call in (known, unknown, known):
@@ -259,7 +369,7 @@ def test_the_runtime_role_cannot_change_the_schema(postgres):
     finally:
         database.close()
     for forbidden in (
-        "drop table reviews",
+        "drop table jobs",
         "delete from calls",
         "update calls set owner = 'bob'",
         "truncate calls",

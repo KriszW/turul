@@ -1,4 +1,4 @@
-"""MongoDB: expiring graph and evidence artifacts, scoped to one owner."""
+"""MongoDB: the details behind reviews and answers, scoped to one owner. They expire."""
 
 from __future__ import annotations
 
@@ -12,7 +12,8 @@ from pymongo.errors import PyMongoError
 
 from ..errors import Expired, Invalid, Unavailable
 
-KINDS = ("nodes", "edges", "changes", "evidence")
+# The first four belong to reviews, the others to questions.
+KINDS = ("nodes", "edges", "changes", "evidence", "shown", "sent", "marks")
 BATCH = 1000
 
 
@@ -21,7 +22,7 @@ class Artifacts:
 
     A manifest records how many items belong to the artifact, so an interrupted
     write is invisible and a partly expired one is reported instead of truncated.
-    Every attempt at a review writes its own artifact. PostgreSQL names the one that
+    Every attempt at a job writes its own artifact. PostgreSQL names the one that
     was published, so a worker that lost its job cannot replace it.
     """
 
@@ -90,15 +91,15 @@ class Artifacts:
                 upsert=True,
             )
         except PyMongoError:
-            raise Unavailable("review artifacts could not be stored") from None
+            raise Unavailable("the details of this result could not be stored") from None
 
     def manifest(self, owner: str, artifact: UUID) -> dict[str, Any]:
         try:
             found = self._db.manifests.find_one({"owner": owner, "artifact": str(artifact)})
         except PyMongoError:
-            raise Unavailable("review artifacts cannot be read") from None
+            raise Unavailable("the details of this result cannot be read") from None
         if not found or found["expires_at"] < datetime.now(UTC):
-            raise Expired("the detailed evidence for this review has expired")
+            raise Expired("the details of this result have expired")
         return found
 
     def read(self, owner: str, artifact: UUID, kind: str) -> tuple[list[dict], datetime]:
@@ -107,9 +108,9 @@ class Artifacts:
         try:
             values = [row["value"] for row in self._db[kind].find(query).sort("order", 1)]
         except PyMongoError:
-            raise Unavailable("review artifacts cannot be read") from None
-        if len(values) != manifest["counts"][kind]:
-            raise Expired("the detailed evidence for this review has expired")
+            raise Unavailable("the details of this result cannot be read") from None
+        if len(values) != manifest["counts"].get(kind, 0):
+            raise Expired("the details of this result have expired")
         return values, manifest["expires_at"]
 
     def discard(self, owner: str, artifact: UUID) -> None:

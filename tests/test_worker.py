@@ -243,7 +243,7 @@ def test_a_worker_that_lost_its_job_cannot_publish_or_erase(lab, monkeypatch, po
         write(*arguments)
         monkeypatch.setattr(lab.artifacts, "write", write)
         with psycopg.connect(postgres) as connection:
-            connection.execute("update reviews set claimed_until = now() - interval '1 minute'")
+            connection.execute("update jobs set claimed_until = now() - interval '1 minute'")
         assert winner.run_once()
 
     monkeypatch.setattr(lab.artifacts, "write", stall)
@@ -303,7 +303,10 @@ def test_unreachable_storage_fails_the_review_without_a_partial_result(lab, monk
         lab.worker, "_store", Artifacts("mongodb://127.0.0.1:9/?serverSelectionTimeoutMS=100")
     )
     done = lab.review("rules-only")
-    assert (done.state, done.failure) == ("failed", "review artifacts could not be stored")
+    assert (done.state, done.failure) == (
+        "failed",
+        "the details of this result could not be stored",
+    )
     with pytest.raises((Conflict, Expired)):
         lab.database.artifact(lab.alice.owner, done.id)
 

@@ -203,7 +203,7 @@ class TestDatabases:
             **parts | {"user": "turul_app", "password": "app-password"}
         )
         with psycopg.connect(runtime) as connection:
-            assert connection.execute("select count(*) from reviews").fetchone() == (0,)
+            assert connection.execute("select count(*) from jobs").fetchone() == (0,)
 
     def test_a_person_who_left_is_forgotten_and_nobody_else(self, server, empty_postgres, mongo):
         assert server("migrate", POSTGRES=empty_postgres, MONGO=mongo)[0] == 0
