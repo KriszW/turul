@@ -47,8 +47,6 @@ class Artifacts:
         for name in ("manifests", *KINDS):
             self._db[name].create_index("expires_at", expireAfterSeconds=0)
             self._db[name].create_index([("owner", 1), ("artifact", 1), ("order", 1)])
-        self._db.edges.create_index([("owner", 1), ("artifact", 1), ("value.origin", 1)])
-        self._db.edges.create_index([("owner", 1), ("artifact", 1), ("value.target", 1)])
 
     def write(self, owner: str, artifact: UUID, items: dict[str, list[dict]]) -> None:
         expires = datetime.now(UTC) + self._retention
@@ -98,17 +96,6 @@ class Artifacts:
         if len(values) != manifest["counts"][kind]:
             raise Expired("the detailed evidence for this review has expired")
         return values, manifest["expires_at"]
-
-    def one(self, owner: str, artifact: UUID, kind: str, field: str, value: Any) -> dict | None:
-        self.manifest(owner, artifact)
-        row = self._db[kind].find_one(
-            {
-                "owner": owner,
-                "artifact": str(artifact),
-                f"value.{field}": value,
-            }
-        )
-        return row["value"] if row else None
 
     def discard(self, owner: str, artifact: UUID) -> None:
         """Remove what nobody will read. If that fails, it expires by itself."""

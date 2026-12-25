@@ -22,6 +22,7 @@ from turul.contracts import (
 from turul.errors import Conflict, Denied, Expired, Invalid, NotFound, Unavailable
 from turul.identity import Principal
 from turul.storage import Database, migrate
+from turul.storage.database import MAX_ACTIVE
 from turul.vault import Vault, new_key
 
 pytestmark = needs_databases
@@ -91,6 +92,22 @@ def test_repeated_submissions_return_the_same_review(database):
     other = REQUEST.model_copy(update={"profile": "frontend"})
     with pytest.raises(Conflict):
         database.submit("alice", {}, other, "", "rev", "key-1")
+
+
+def test_one_person_cannot_fill_the_queue(database):
+    first = submit(database, submission="key-0")
+    for number in range(1, MAX_ACTIVE):
+        submit(database, submission=f"key-{number}" if number % 2 else None)
+    for key in (None, "one-more"):
+        with pytest.raises(Conflict) as refused:
+            submit(database, submission=key)
+        assert refused.value.code == "too_many_reviews"
+    assert len(database.list("alice", 100)) == MAX_ACTIVE
+    assert submit(database, submission="key-0") == first
+    submit(database, owner="bob")
+    database.cancel("alice", first)
+    submit(database, submission="one-more")
+    assert submit(database, submission="key-0") == first
 
 
 def test_two_workers_never_claim_the_same_review(database):
@@ -217,6 +234,7 @@ def test_the_runtime_role_cannot_change_the_schema(postgres):
     database = Database(runtime).open()
     try:
         database.check()
+        database.check_role()
         database.heartbeat("w1", "old")
         assert not database.workers_alive(LEASE, "new")
         database.heartbeat("w1", "new")
@@ -225,6 +243,11 @@ def test_the_runtime_role_cannot_change_the_schema(postgres):
         database.close()
     with psycopg.connect(runtime) as connection, pytest.raises(psycopg.Error):
         connection.execute("drop table reviews")
+
+
+def test_a_service_running_as_the_owner_is_noticed(database):
+    with pytest.raises(Invalid, match="runtime"):
+        database.check_role()
 
 
 def test_an_unmigrated_database_is_not_ready(empty_postgres):
@@ -247,7 +270,6 @@ def test_artifacts_are_owner_scoped_and_hidden_until_complete(artifacts):
     artifacts.write("alice", artifact, {"nodes": nodes})
     values, _ = artifacts.read("alice", artifact, "nodes")
     assert values == nodes and artifacts.read("alice", artifact, "edges")[0] == []
-    assert artifacts.one("alice", artifact, "nodes", "id", "7") == {"id": "7"}
     with pytest.raises(Expired):
         artifacts.read("bob", artifact, "nodes")
 

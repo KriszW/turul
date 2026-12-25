@@ -97,6 +97,8 @@ MIGRATIONS = [
     );
     """,
 ]
+# Reviews one person can have waiting or running, so nobody can fill the queue alone.
+MAX_ACTIVE = 20
 RUNTIME_TABLES = ("reviews", "principals", "accounts", "calls", "heartbeats")
 
 
@@ -180,6 +182,16 @@ class Database:
         if not row or row["version"] != len(MIGRATIONS):
             raise Unavailable("the PostgreSQL schema has not been migrated")
 
+    def check_role(self) -> None:
+        """A production service must not be able to change the schema it runs on."""
+        row = self._one(
+            """select rolsuper or rolcreaterole or exists(
+                 select 1 from pg_tables where tablename = 'reviews' and tableowner = current_user
+               ) as owner from pg_roles where rolname = current_user"""
+        )
+        if not row or row["owner"]:
+            raise Invalid("production services need the runtime database role, not the owner")
+
     # --- reviews --------------------------------------------------------------
 
     def submit(
@@ -195,6 +207,7 @@ class Database:
         review = uuid4()
         body = request.model_dump(mode="json")
         with self._connection() as connection:
+            connection.execute("select pg_advisory_xact_lock(hashtext(%s))", (owner,))
             row = connection.execute(
                 """insert into reviews
                    (id, owner, profile, title, request, submission, workspace_revision, expires_at)
@@ -220,6 +233,15 @@ class Database:
                 if row["request"] != body:
                     raise Conflict("this submission key was used for a different request")
                 return row["id"]
+            active = connection.execute(
+                """select count(*) as count from reviews
+                   where owner = %s and state in ('queued', 'running')""",
+                (owner,),
+            ).fetchone()
+            if active and active["count"] > MAX_ACTIVE:
+                raise Conflict(
+                    f"you already have {MAX_ACTIVE} unfinished reviews", "too_many_reviews"
+                )
             connection.execute("insert into principals values (%s, %s)", (review, Jsonb(identity)))
         return review
 
