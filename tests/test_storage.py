@@ -252,10 +252,36 @@ def test_the_runtime_role_cannot_change_the_schema(postgres):
         assert not database.workers_alive(LEASE, "new")
         database.heartbeat("w1", "new")
         assert database.workers_alive(LEASE, "new")
+        call = uuid4()
+        database.start_call(call, "alice", uuid4(), "review", "anthropic", "m")
+        database.finish_call(call, "completed", {"input_tokens": 3})
+        assert database.usage("alice", None, 1)[0].input_tokens == 3
     finally:
         database.close()
-    with psycopg.connect(runtime) as connection, pytest.raises(psycopg.Error):
-        connection.execute("drop table reviews")
+    for forbidden in (
+        "drop table reviews",
+        "delete from calls",
+        "update calls set owner = 'bob'",
+        "truncate calls",
+        "insert into schema_version values (99)",
+    ):
+        with (
+            psycopg.connect(runtime) as connection,
+            pytest.raises(psycopg.errors.InsufficientPrivilege),
+        ):
+            connection.execute(forbidden)
+
+
+def test_migrating_again_takes_back_rights_an_older_version_gave(postgres):
+    migrate(postgres, "turul_app", "app-password")
+    with psycopg.connect(postgres) as connection:
+        connection.execute("grant all on calls to turul_app")
+    migrate(postgres, "turul_app", "app-password")
+    with psycopg.connect(postgres) as connection:
+        row = connection.execute(
+            "select has_table_privilege('turul_app', 'calls', 'delete, truncate')"
+        ).fetchone()
+    assert row == (False,)
 
 
 def test_the_artifact_user_reaches_only_its_own_database(mongo):

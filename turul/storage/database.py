@@ -99,7 +99,17 @@ MIGRATIONS = [
 ]
 # Reviews one person can have waiting or running, so nobody can fill the queue alone.
 MAX_ACTIVE = 20
-RUNTIME_TABLES = ("reviews", "principals", "accounts", "calls", "heartbeats")
+RUNTIME_TABLES = ("reviews", "principals", "accounts", "heartbeats")
+# What a finished call reports. The rest of a call never changes and no call is deleted.
+CALL_RESULT = (
+    "status",
+    "input_tokens",
+    "output_tokens",
+    "cache_read_tokens",
+    "cache_write_tokens",
+    "ai_credits",
+    "estimated_usd",
+)
 
 
 def migrate(dsn: str, runtime_role: str | None = None, runtime_password: str = "") -> None:
@@ -126,10 +136,14 @@ def migrate(dsn: str, runtime_role: str | None = None, runtime_password: str = "
                 )
             )
             tables = sql.SQL(", ").join(map(sql.Identifier, RUNTIME_TABLES))
-            connection.execute(
-                sql.SQL("grant select, insert, update, delete on {} to {}").format(tables, role)
-            )
-            connection.execute(sql.SQL("grant select on schema_version to {}").format(role))
+            result = sql.SQL(", ").join(map(sql.Identifier, CALL_RESULT))
+            for statement in (
+                sql.SQL("revoke all on {}, calls from {}").format(tables, role),
+                sql.SQL("grant select, insert, update, delete on {} to {}").format(tables, role),
+                sql.SQL("grant select, insert, update ({}) on calls to {}").format(result, role),
+                sql.SQL("grant select on schema_version to {}").format(role),
+            ):
+                connection.execute(statement)
 
 
 class Claim:
@@ -500,20 +514,12 @@ class Database:
 
     def finish_call(self, call: UUID, status: str, usage: dict[str, Any]) -> None:
         """Settle a call once. A repeated delivery of the same event changes nothing."""
-        names = (
-            "input_tokens",
-            "output_tokens",
-            "cache_read_tokens",
-            "cache_write_tokens",
-            "ai_credits",
-            "estimated_usd",
-        )
         self._run(
             """update calls set status = %s, input_tokens = %s, output_tokens = %s,
                  cache_read_tokens = %s, cache_write_tokens = %s, ai_credits = %s,
                  estimated_usd = %s
                where id = %s and status = 'started'""",
-            (status, *(usage.get(name) for name in names), call),
+            (status, *(usage.get(name) for name in CALL_RESULT[1:]), call),
         )
 
     def usage(self, owner: str, review: UUID | None, limit: int) -> list[UsageRow]:
