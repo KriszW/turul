@@ -7,7 +7,7 @@ use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use turul_sdk::Text;
-use turul_sdk::app::{DEEPEST, Load, Open, Question, Section, USUAL_DEPTH};
+use turul_sdk::app::{Load, Open, Question, Section, USUAL_DEPTH};
 use turul_sdk::describe::{
     AGENT_EVIDENCE, ESTIMATES, FILE_CUT, NO_GRAPH, NO_USAGE, Rank, count, when,
 };
@@ -77,11 +77,7 @@ impl Ui {
             }
             KeyCode::Char('?') => self.help = true,
             KeyCode::Char('r') => {
-                let section = look.section;
-                self.app.refresh_review();
-                if open_part(&self.app.open, section) {
-                    self.app.refresh(section);
-                }
+                self.app.refresh_with(look.section);
             }
             KeyCode::Char('x') if open.is_running() => {
                 let id = open.id;
@@ -146,51 +142,29 @@ impl Ui {
             look.scroll = look.scroll.saturating_add_signed(by);
             return;
         }
-        let sources = open.review.value.iter().flat_map(|review| &review.pins);
-        let sources: Vec<_> = sources.map(|pin| pin.source.clone()).collect();
-        if key.code == KeyCode::Char('s') && sources.len() > 1 {
-            let diff = open.diff.value.as_ref();
-            let shown = open.file.0.as_ref().or(diff.map(|diff| &diff.source));
-            let at = sources.iter().position(|source| Some(source) == shown);
-            let next = at.map_or(0, |at| (at + 1) % sources.len());
-            (look.scroll, look.sideways) = (0, 0);
-            self.app.show_file(Some(sources[next].clone()), None);
-            return;
-        }
-        let Some(diff) = &open.diff.value else { return };
-        let file = |by: usize| {
-            let at = open.file_index()?;
-            let next = (at + by).checked_rem(diff.files.len())?;
-            let path = diff.files[next].path.clone();
-            Some((diff.source.clone(), Some(path)))
-        };
-        let target = match key.code {
+        let has_turned = match key.code {
             KeyCode::Left => {
                 look.sideways = look.sideways.saturating_sub(8);
-                return;
+                false
             }
             KeyCode::Right => {
                 look.sideways += 8;
-                return;
+                false
             }
             KeyCode::Char('f') => {
-                let marked =
-                    |rows: &[DiffRow]| rows.iter().position(|row| !row.findings.is_empty());
-                let from = (look.scroll + 1).min(diff.rows.len());
-                let next = marked(&diff.rows[from..]).map(|at| at + from);
-                if let Some(row) = next.or_else(|| marked(&diff.rows)) {
+                let diff = open.diff.value.as_ref();
+                if let Some(row) = diff.and_then(|diff| diff.next_claim(look.scroll)) {
                     look.scroll = row;
                 }
-                return;
+                false
             }
-            KeyCode::Char('n') => file(1),
-            KeyCode::Char('p') => file(diff.files.len().saturating_sub(1)),
-            _ => None,
+            KeyCode::Char('n') => self.app.turn_file(1),
+            KeyCode::Char('p') => self.app.turn_file(-1),
+            KeyCode::Char('s') => self.app.turn_source(),
+            _ => false,
         };
-        if let Some((source, path)) = target {
-            look.scroll = 0;
-            look.sideways = 0;
-            self.app.show_file(Some(source), path);
+        if has_turned {
+            (look.scroll, look.sideways) = (0, 0);
         }
     }
 
@@ -204,28 +178,32 @@ impl Ui {
             look.scroll = 0;
             return;
         }
-        let (focus, depth) = (open.focus.clone(), open.depth.unwrap_or(USUAL_DEPTH));
-        let target = match key.code {
+        let selected = nodes.map(|node| &node.id).nth(look.selected).cloned();
+        let has_turned = match key.code {
             KeyCode::Left => {
                 look.scroll = look.scroll.saturating_sub(1);
-                return;
+                false
             }
             KeyCode::Right => {
                 look.scroll += 1;
-                return;
+                false
             }
-            KeyCode::Enter => match nodes.map(|node| &node.id).nth(look.selected) {
-                Some(node) => (Some(node.clone()), depth),
-                None => return,
-            },
-            KeyCode::Char('0') | KeyCode::Backspace if focus.is_some() => (None, USUAL_DEPTH),
-            KeyCode::Char('+') if focus.is_some() && depth < DEEPEST => (focus, depth + 1),
-            KeyCode::Char('-') if focus.is_some() && depth > 1 => (focus, depth - 1),
-            _ => return,
+            KeyCode::Enter if selected.is_some() => {
+                let depth = open.depth.unwrap_or(USUAL_DEPTH);
+                self.app.focus(selected, Some(depth));
+                true
+            }
+            KeyCode::Char('0') | KeyCode::Backspace if open.focus.is_some() => {
+                self.app.focus(None, None);
+                true
+            }
+            KeyCode::Char('+') => self.app.turn_depth(1),
+            KeyCode::Char('-') => self.app.turn_depth(-1),
+            _ => false,
         };
-        look.selected = 0;
-        look.scroll = 0;
-        self.app.focus(target.0, Some(target.1));
+        if has_turned {
+            (look.selected, look.scroll) = (0, 0);
+        }
     }
 
     // --- drawing ----------------------------------------------------------------------
@@ -294,16 +272,6 @@ impl Ui {
             Section::Diff => self.page = draw_diff(frame, body, open, review, look),
             Section::Graph => self.page = draw_graph(frame, body, open, look),
         }
-    }
-}
-
-/// Whether refreshing the review alone would leave this part as it is.
-fn open_part(open: &Option<Open>, section: Section) -> bool {
-    let has_result = open.as_ref().is_some_and(Open::has_result);
-    match section {
-        Section::Overview | Section::Findings => false,
-        Section::Usage => true,
-        _ => has_result,
     }
 }
 
@@ -438,10 +406,7 @@ fn draw_diff(
     };
     if !open.diff.loading
         && let Some(jump) = look.jump.take()
-        && let Some(row) = diff
-            .rows
-            .iter()
-            .position(|row| row.findings.contains(&jump))
+        && let Some(row) = diff.place_of(&jump)
     {
         look.scroll = row.saturating_sub(3);
     }
@@ -493,12 +458,8 @@ fn draw_diff(
     let lines: Vec<_> = shown.clone().map(|row| side.line(row)).collect();
     frame.render_widget(Paragraph::new(lines), body);
 
-    let result = review.result.as_ref();
-    let named = |fingerprint: &Text| {
-        let mut all = result.into_iter().flat_map(ReviewResult::claims);
-        all.find(|(_, claim)| claim.fingerprint == *fingerprint)
-    };
-    if let Some((rank, claim)) = shown.flat_map(|row| &row.findings).find_map(named) {
+    let mut pointers = shown.flat_map(|row| &row.findings);
+    if let Some((rank, claim)) = pointers.find_map(|claim| review.claim(claim)) {
         let line = fit(&format!("* {}: {}", rank.name(), claim.title.line()), width);
         frame.render_widget(Line::from(line).bold(), finding);
     }

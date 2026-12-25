@@ -2,7 +2,7 @@
 
 use super::{count, lasted, thousands, when};
 use crate::models::{
-    Assessment, DiffFile, Evidence, Fact, Finding, GraphNode, GraphView, NodeChange,
+    Assessment, Diff, DiffFile, DiffRow, Evidence, Fact, Finding, GraphNode, GraphView, NodeChange,
     ProfileSummary, Review, ReviewResult, Side, UsageReport, UsageRow, UsageTotal,
 };
 use crate::text::Text;
@@ -66,6 +66,12 @@ fn names(names: &[Text]) -> String {
 }
 
 impl Review {
+    /// The claim with this fingerprint.
+    pub fn claim(&self, fingerprint: &Text) -> Option<(Rank, &Finding)> {
+        let mut claims = self.result.iter().flat_map(ReviewResult::claims);
+        claims.find(|(_, claim)| claim.fingerprint == *fingerprint)
+    }
+
     /// What was asked for and what came of it, as names and values.
     pub fn facts(&self) -> Vec<(&'static str, String)> {
         let mut rows = vec![
@@ -171,6 +177,31 @@ impl Fact {
             lines.push(format!("{} removed", count(self.redacted, "secret")));
         }
         lines
+    }
+}
+
+impl Diff {
+    /// The first row after `from` that a claim points at, starting over at the end.
+    pub fn next_claim(&self, from: usize) -> Option<usize> {
+        let marked = |(_, row): &(usize, &DiffRow)| !row.findings.is_empty();
+        let mut marked = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(marked)
+            .map(|(at, _)| at);
+        let first = marked.next()?;
+        Some(if first > from {
+            first
+        } else {
+            marked.find(|at| *at > from).unwrap_or(first)
+        })
+    }
+
+    /// The first row that this claim points at.
+    pub fn place_of(&self, fingerprint: &Text) -> Option<usize> {
+        let points = |row: &DiffRow| row.findings.contains(fingerprint);
+        self.rows.iter().position(points)
     }
 }
 

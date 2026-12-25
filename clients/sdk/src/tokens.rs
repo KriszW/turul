@@ -324,7 +324,7 @@ fn platform_store() -> keyring_core::Result<Arc<CredentialStore>> {
 }
 
 /// Where this program keeps files that are not secret.
-fn state_directory() -> Result<PathBuf> {
+pub fn state_directory() -> Result<PathBuf> {
     let from = |variable: &str| {
         std::env::var_os(variable)
             .map(PathBuf::from)

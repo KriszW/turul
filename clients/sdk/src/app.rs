@@ -323,25 +323,34 @@ impl App {
 
     /// Asks again about whatever is unfinished.
     fn watch(&mut self) {
-        if !matches!(self.gate, Gate::Open(_)) {
-            return;
-        }
         if let Some(open) = &self.open
             && !open.review.loading
             && open.asked.elapsed() >= WATCH
-            && (open.is_running()
-                || (open.review.value.is_none() && is_passing(&open.review.error)))
+            && self.watches_review()
         {
             self.refresh_review();
         }
-        let unfinished = |rows: &Vec<ReviewSummary>| rows.iter().any(|row| !row.state.is_final());
-        if !self.history.loading
-            && self.followed.elapsed() >= FOLLOW
-            && (self.history.value.as_ref().is_some_and(unfinished)
-                || is_passing(&self.history.error))
-        {
+        if !self.history.loading && self.followed.elapsed() >= FOLLOW && self.watches_history() {
             self.refresh_history();
         }
+    }
+
+    fn watches_review(&self) -> bool {
+        self.open.as_ref().is_some_and(|open| {
+            let review = &open.review;
+            open.is_running() || (review.value.is_none() && is_passing(&review.error))
+        })
+    }
+
+    fn watches_history(&self) -> bool {
+        let unfinished = |rows: &Vec<ReviewSummary>| rows.iter().any(|row| !row.state.is_final());
+        self.history.value.as_ref().is_some_and(unfinished) || is_passing(&self.history.error)
+    }
+
+    /// True while something is unfinished, so that [`App::update`] has to be called now
+    /// and then even when nobody touches the interface.
+    pub fn is_watching(&self) -> bool {
+        self.watches_review() || self.watches_history()
     }
 
     /// Lets a renewal of the sign-in finish before the program ends. Cut off at the
@@ -751,6 +760,18 @@ impl App {
 
     // --- asking for a review ----------------------------------------------------------
 
+    /// The profile that the form names.
+    pub fn profile(&self) -> Option<&ProfileSummary> {
+        let mut profiles = self.profiles.value.iter().flatten();
+        profiles.find(|profile| *profile.name.raw() == self.form.profile)
+    }
+
+    /// The accounts that the profile in the form needs and that are not linked.
+    pub fn missing(&self) -> Vec<Text> {
+        let profile = self.profile();
+        profile.map_or_else(Vec::new, |profile| profile.missing_accounts.clone())
+    }
+
     /// Looks at the local repository again.
     pub fn read_work(&mut self) {
         let (directory, head) = (self.form.directory(), self.form.head());
@@ -949,6 +970,20 @@ impl App {
         }
     }
 
+    /// Fetches the open review again, and the part that is being looked at.
+    pub fn refresh_with(&mut self, section: Section) {
+        self.refresh_review();
+        let has_result = self.open.as_ref().is_some_and(Open::has_result);
+        let is_apart = match section {
+            Section::Overview | Section::Findings => false,
+            Section::Usage => true,
+            _ => has_result,
+        };
+        if is_apart {
+            self.refresh(section);
+        }
+    }
+
     /// Fetches a part of the open review again.
     pub fn refresh(&mut self, section: Section) {
         let Some(open) = &self.open else { return };
@@ -1003,6 +1038,57 @@ impl App {
             open.file = (source, path);
             self.refresh(Section::Diff);
         }
+    }
+
+    /// Shows the file that is `by` places further on, starting over at the end. Returns
+    /// false when there is no other file.
+    pub fn turn_file(&mut self, by: isize) -> bool {
+        let next = self.open.as_ref().and_then(|open| {
+            let diff = open
+                .diff
+                .value
+                .as_ref()
+                .filter(|diff| diff.files.len() > 1)?;
+            let at = open.file_index()?.cast_signed() + by;
+            let next = at
+                .rem_euclid(diff.files.len().cast_signed())
+                .cast_unsigned();
+            Some((diff.source.clone(), diff.files[next].path.clone()))
+        });
+        let Some((source, path)) = next else {
+            return false;
+        };
+        self.show_file(Some(source), Some(path));
+        true
+    }
+
+    /// Shows the changes of the next repository. Returns false when there is only one.
+    pub fn turn_source(&mut self) -> bool {
+        let next = self.open.as_ref().and_then(|open| {
+            let pins = &open.review.value.as_ref()?.pins;
+            let shown = open.diff.value.as_ref().map(|diff| &diff.source);
+            let shown = open.file.0.as_ref().or(shown);
+            let at = pins.iter().position(|pin| Some(&pin.source) == shown);
+            let next = at.map_or(0, |at| (at + 1) % pins.len());
+            pins.get(next).filter(|_| pins.len() > 1)
+        });
+        let Some(source) = next.map(|pin| pin.source.clone()) else {
+            return false;
+        };
+        self.show_file(Some(source), None);
+        true
+    }
+
+    /// Looks further around the node in the centre of the graph, or less far. Returns
+    /// false when that is not possible.
+    pub fn turn_depth(&mut self, by: i8) -> bool {
+        let Some(open) = &self.open else { return false };
+        let depth = open.depth.unwrap_or(USUAL_DEPTH).saturating_add_signed(by);
+        let is_possible = open.focus.is_some() && (1..=DEEPEST).contains(&depth);
+        if is_possible {
+            self.focus(open.focus.clone(), Some(depth));
+        }
+        is_possible
     }
 
     /// Centres the graph on a node, or on the changes again.

@@ -454,7 +454,6 @@ impl Ui {
         let width = usize::from(area.width);
         let form = &self.app.form;
         let profiles = self.app.profiles.value.as_deref().unwrap_or_default();
-        let profile = profiles.iter().find(|p| *p.name.raw() == form.profile);
 
         let mut about = Vec::new();
         if let Some(note) = self.app.profiles.note() {
@@ -462,7 +461,7 @@ impl Ui {
         } else if profiles.is_empty() {
             about.push(Line::from("You may not use any profile.").yellow());
         }
-        if let Some(profile) = profile {
+        if let Some(profile) = self.app.profile() {
             about.extend(describe_profile(profile));
         }
         let mut about = wrap(about, width);

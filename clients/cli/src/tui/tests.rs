@@ -220,7 +220,7 @@ fn a_change_is_reviewed_and_watched() {
     desk.press(KeyCode::Tab);
     desk.types("wrong..");
     desk.press(KeyCode::Enter);
-    desk.sees("BASE..HEAD");
+    desk.sees("both sides of the dots");
     desk.key(KeyCode::Char('u'), KeyModifiers::CONTROL);
     desk.types("102");
     desk.press(KeyCode::Tab);

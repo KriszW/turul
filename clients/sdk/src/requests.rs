@@ -49,7 +49,14 @@ impl NewSelection {
         let selection = if let Ok(number) = text.parse() {
             Self::change(number)
         } else if let Some((base, head)) = text.split_once("..") {
-            Self::between(base, head.trim_start_matches('.'))
+            let head = head.trim_start_matches('.');
+            if base.is_empty() || head.is_empty() {
+                return Err(Error::invalid(format!(
+                    "\"{}\" needs a revision on both sides of the dots",
+                    clean_line(text)
+                )));
+            }
+            Self::between(base, head)
         } else {
             Self {
                 head: Some(text.into()),

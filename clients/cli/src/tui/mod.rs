@@ -335,7 +335,7 @@ impl Ui {
                 }
             }
             KeyCode::Char('l') if ctrl => {
-                let missing = self.missing();
+                let missing = self.app.missing();
                 if !missing.is_empty() {
                     self.app.link(&missing);
                 }
@@ -385,15 +385,6 @@ impl Ui {
         let at = at.map_or(0, |at| at.cast_signed() + by);
         let next = at.rem_euclid(profiles.len().cast_signed()).cast_unsigned();
         form.profile = profiles[next].name.raw().to_owned();
-    }
-
-    /// The accounts that the chosen profile needs and that are not linked.
-    fn missing(&self) -> Vec<Text> {
-        let mut profiles = self.app.profiles.value.iter().flatten();
-        profiles
-            .find(|profile| *profile.name.raw() == self.app.form.profile)
-            .map(|profile| profile.missing_accounts.clone())
-            .unwrap_or_default()
     }
 
     // --- reviews and accounts ---------------------------------------------------------
