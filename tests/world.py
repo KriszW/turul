@@ -10,12 +10,14 @@ import yaml
 from lab.simulator import Simulator
 from lab.simulator.repositories import Repository
 from tests.conftest import BASE
+from tests.models import KEY, claude
 from turul.access import Gate
 from turul.accounts import Accounts
-from turul.contracts import AwsCredential, BearerCredential
+from turul.contracts import AwsCredential, BearerCredential, ReviewRequest
 from turul.identity import Grants, Principal
 from turul.providers.sdk import ProviderEnv
 from turul.vault import Vault
+from turul.worker import Worker
 from turul.workspace import Context, load_context
 
 LAB = Path(__file__).parent.parent / "lab" / "context"
@@ -83,7 +85,7 @@ class World:
 
     @staticmethod
     def person(name: str = "alice") -> Principal:
-        return Principal(issuer="https://id.test", audience="turul", subject=name, method="oidc")
+        return Principal(issuer=f"{BASE}/oidc", audience="turul", subject=name, method="oidc")
 
     def link(self, person: str = "alice", without: tuple[str, ...] = ()) -> Principal:
         """Link every account the way a person would, using their own tokens."""
@@ -125,3 +127,69 @@ class World:
         assert old in text
         file.write_text(text.replace(old, new), "utf-8")
         self.context = self.load()
+
+
+class Lab:
+    """One worker and everything around it. ``hook`` runs before each model request."""
+
+    def __init__(self, sim, folder, database, artifacts):
+        self.world = World(sim, folder, database)
+        self.sim, self.database, self.artifacts = sim, database, artifacts
+        self.alice = self.world.link("alice")
+        self.hook = lambda: None
+        self.keys = []
+        self.worker = self.new_worker()
+
+    def new_worker(self, **options):
+        world = self.world
+        return Worker(
+            world.context,
+            self.database,
+            self.artifacts,
+            world.gate,
+            world.accounts,
+            self._open,
+            **options,
+        )
+
+    def _open(self, name, model, credential):
+        key = credential.token.get_secret_value() if credential else KEY
+        self.keys.append((name, key))
+        adapter = claude(self.sim, key)
+        ask = adapter.complete
+
+        def complete(*arguments):
+            self.hook()
+            return ask(*arguments)
+
+        adapter.complete = complete
+        return adapter
+
+    def submit(self, profile="backend", change=101, person=None, **values):
+        person = person or self.alice
+        body = {"profile": profile, "selection": {"change": change}, **values}
+        return self.database.submit(
+            person.owner,
+            person.model_dump(mode="json"),
+            ReviewRequest.model_validate(body),
+            "",
+            self.world.context.revision,
+        )
+
+    def review(self, *arguments, **values):
+        review = self.submit(*arguments, **values)
+        assert self.worker.run_once()
+        return self.get(review)
+
+    def get(self, review):
+        return self.database.get(self.alice.owner, review)
+
+    def model_requests(self):
+        return [r for r in self.sim.requests if r.path.startswith("/anthropic")]
+
+    def stored(self):
+        """How many artifacts of any kind exist, published or not."""
+        return sum(
+            self.artifacts._db[name].count_documents({})
+            for name in ("manifests", "nodes", "edges", "changes", "evidence")
+        )

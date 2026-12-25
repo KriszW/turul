@@ -12,79 +12,13 @@ import pytest
 
 from lab.simulator.systems import CANARIES
 from tests.conftest import needs_databases
-from tests.models import KEY, claude
-from tests.world import World
+from tests.models import KEY
+from tests.world import Lab
 from turul.contracts import BearerCredential, ReviewRequest
 from turul.errors import Conflict, Expired
-from turul.worker import UNEXPECTED, Worker
+from turul.worker import UNEXPECTED
 
 pytestmark = needs_databases
-
-
-class Lab:
-    """One worker and everything around it. ``hook`` runs before each model request."""
-
-    def __init__(self, sim, folder, database, artifacts):
-        self.world = World(sim, folder, database)
-        self.sim, self.database, self.artifacts = sim, database, artifacts
-        self.alice = self.world.link("alice")
-        self.hook = lambda: None
-        self.keys = []
-        self.worker = self.new_worker()
-
-    def new_worker(self, **options):
-        world = self.world
-        return Worker(
-            world.context,
-            self.database,
-            self.artifacts,
-            world.gate,
-            world.accounts,
-            self._open,
-            **options,
-        )
-
-    def _open(self, name, model, credential):
-        key = credential.token.get_secret_value() if credential else KEY
-        self.keys.append((name, key))
-        adapter = claude(self.sim, key)
-        ask = adapter.complete
-
-        def complete(*arguments):
-            self.hook()
-            return ask(*arguments)
-
-        adapter.complete = complete
-        return adapter
-
-    def submit(self, profile="backend", change=101, person=None, **values):
-        person = person or self.alice
-        body = {"profile": profile, "selection": {"change": change}, **values}
-        return self.database.submit(
-            person.owner,
-            person.model_dump(mode="json"),
-            ReviewRequest.model_validate(body),
-            "",
-            self.world.context.revision,
-        )
-
-    def review(self, *arguments, **values):
-        review = self.submit(*arguments, **values)
-        assert self.worker.run_once()
-        return self.get(review)
-
-    def get(self, review):
-        return self.database.get(self.alice.owner, review)
-
-    def model_requests(self):
-        return [r for r in self.sim.requests if r.path.startswith("/anthropic")]
-
-    def stored(self):
-        """How many artifacts of any kind exist, published or not."""
-        return sum(
-            self.artifacts._db[name].count_documents({})
-            for name in ("manifests", "nodes", "edges", "changes", "evidence")
-        )
 
 
 @pytest.fixture
