@@ -9,7 +9,7 @@ from .dossier import (
     seal,
 )
 from .shield import Cleared, Payload, Shield
-from .tokenizer import Person, Tokenizer, contains_sensitive
+from .tokenizer import Person, Style, Tokenizer, contains_sensitive
 
 __all__ = [
     "Aliases",
@@ -20,6 +20,7 @@ __all__ = [
     "ReviewAnswer",
     "Sealed",
     "Shield",
+    "Style",
     "Tokenizer",
     "VerifyAnswer",
     "contains_sensitive",

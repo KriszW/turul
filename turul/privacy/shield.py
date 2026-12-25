@@ -6,9 +6,11 @@ payload from cleared pieces, so that nothing else can get into one by accident.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
 from ..errors import PrivacyViolation
@@ -72,6 +74,43 @@ class Shield:
         """Grows with every name that is found. What was cleared before may have it as well."""
         return self._tokenizer.known
 
+    def stale(self, cleared: Cleared, since: int) -> bool:
+        """Whether something that was learned after ``known`` was ``since`` is still in it."""
+        return self._tokenizer.mentions(cleared.text, since)
+
+    def marks(self, key: bytes, texts: Iterable[str]) -> dict[str, list[str]]:
+        """Fingerprints of what the tokens in cleared texts stand for.
+
+        They say nothing without the key. Many people are called Anna, so a full name counts
+        alone where there is one.
+        """
+        wanted = {match[0] for text in texts for match in TOKEN.finditer(text)}
+        forms: dict[str, list[str]] = {}
+        for token, form in self._tokenizer.forms():
+            if token in wanted:
+                forms.setdefault(token, []).append(form)
+        return {
+            token: [
+                _mark(key, token, form) for form in [form for form in found if " " in form] or found
+            ]
+            for token, found in forms.items()
+        }
+
+    def same(self, keys: Sequence[bytes], marks: Mapping[str, list[str]]) -> dict[str, str]:
+        """The tokens of another conversation, with those of this one for the same values."""
+        kinds = {token.partition(":")[0] for token in marks}
+        known = {
+            _mark(key, token, form): token
+            for token, form in self._tokenizer.forms()
+            if token.partition(":")[0] in kinds
+            for key in keys
+        }
+        found = {}
+        for token, own in marks.items():
+            if now := next((known[mark] for mark in own if mark in known), None):
+                found[token] = now
+        return found
+
     def resolve(self, text: str) -> str:
         """A text of a model with what its tokens stand for.
 
@@ -94,6 +133,10 @@ class Shield:
             return tokens[match[0]]
 
         return self.clear(TOKEN.sub(swap, text))
+
+    def original(self, token: str) -> str | None:
+        """What a token stands for, only for the person who may see where it came from."""
+        return self._tokenizer.original(token)
 
     def clear(self, text: str, style: Style = "text") -> Cleared:
         return self._clear(lambda: self._tokenizer(text, style), style)
@@ -143,3 +186,8 @@ class Shield:
 
         text = json.dumps(visit(content), ensure_ascii=False, separators=(",", ":"))
         return Payload(_KEY, text, replaced)
+
+
+def _mark(key: bytes, token: str, form: str) -> str:
+    kind = token.partition(":")[0]
+    return hmac.new(key, f"{kind}\0{form}".encode(), hashlib.sha256).hexdigest()[:32]

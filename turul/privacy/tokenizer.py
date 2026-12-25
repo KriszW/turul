@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from typing import Literal, NamedTuple
 
 from . import patterns
@@ -77,6 +77,7 @@ class Tokenizer:
         # Spellings that are replaced wherever they appear, and their tokens.
         self._learned: dict[str, str] = {}
         self._pattern: re.Pattern[str] | None = None
+        self._recent: tuple[int, int, re.Pattern[str]] | None = None
         # What was written where a token stands now.
         self._values: dict[str, str] = {}
         self._count = 0
@@ -156,6 +157,22 @@ class Tokenizer:
     def known(self) -> int:
         """How many spellings are replaced everywhere. It grows with every name that is found."""
         return len(self._learned)
+
+    def mentions(self, text: str, since: int) -> bool:
+        """Whether a text has a spelling that was learned after ``known`` was ``since``."""
+        if since >= self.known:
+            return False
+        if self._recent is None or self._recent[:2] != (since, self.known):
+            fresh = [*self._learned][since:]
+            self._recent = (since, self.known, _spellings(fresh))
+        return bool(self._recent[2].search(_flat(text)))
+
+    def forms(self) -> Iterator[tuple[str, str]]:
+        """Every token with each way in which its value was written. Secrets are not kept."""
+        for kind, numbers in self._numbers.items():
+            for form, number in numbers.items():
+                if not form.startswith("<"):
+                    yield f"<{kind}:{number}>", form
 
     def original(self, token: str) -> str | None:
         """What a token stands for, unless that is a secret."""
@@ -291,13 +308,9 @@ class Tokenizer:
         if not self._learned:
             return text
         if self._pattern is None:
-            longest = sorted(self._learned, key=len, reverse=True)
-            self._pattern = re.compile(
-                r"(?<![\w<])(?:" + "|".join(map(re.escape, longest)) + r")(?![\w>])", re.I
-            )
-
+            self._pattern = _spellings(self._learned)
         # A name can be written without the accents it was learned with, and the other way.
-        flat = text if text.isascii() else text.translate(_FLAT)
+        flat = _flat(text)
         parts, done = [], 0
         for match in self._pattern.finditer(flat):
             parts += [text[done : match.start()], self._learned.get(match[0].lower(), "<person>")]
@@ -373,6 +386,15 @@ class Tokenizer:
         token = f"<{kind}:{numbers.setdefault(plain, len(numbers) + 1)}>"
         self._values.setdefault(token, value)
         return token
+
+
+def _flat(text: str) -> str:
+    return text if text.isascii() else text.translate(_FLAT)
+
+
+def _spellings(names: Iterable[str]) -> re.Pattern[str]:
+    longest = sorted(names, key=len, reverse=True)
+    return re.compile(r"(?<![\w<])(?:" + "|".join(map(re.escape, longest)) + r")(?![\w>])", re.I)
 
 
 def _given(words: Iterable[str]) -> bool:

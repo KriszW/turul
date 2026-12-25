@@ -48,6 +48,8 @@ class ModelFile(Contract):
     credential: Literal["operator", "user"] = "operator"
     endpoint: str | None = None
     max_output_tokens: int = Field(default=8000, ge=500, le=64_000)
+    # How much one request may say. A question keeps the best evidence that fits.
+    max_input_characters: int = Field(default=400_000, ge=50_000, le=4_000_000)
     effort: Literal["low", "medium", "high"] | None = None
     pricing: Pricing | None = None
 

@@ -202,7 +202,7 @@ class Desk:
             return self._lookup(lookup)
         except TurulError as error:
             self._alive()
-            return Found(gaps=[error.message])
+            return Found(gaps=[error.message], mistaken=isinstance(error, Invalid | NotFound))
 
     def _lookup(self, lookup: Lookup) -> Found:
         match lookup.tool:
@@ -376,6 +376,7 @@ class Desk:
             return Found(
                 items=self._listing(documents, Lookup(tool="files", about=reference)),
                 gaps=["several files have this name. Say which source and path to open"],
+                mistaken=True,
             )
         return self._thing(reference, lookup)
 
@@ -439,7 +440,7 @@ class Desk:
         facts, gaps = self._facts(names, lambda provider: [provider.item(reference)])
         if not facts:
             missing = "there is no such thing here, or it is not visible to you"
-            return Found(gaps=gaps or [missing])
+            return Found(gaps=gaps or [missing], mistaken=not gaps)
         most = PAGE // len(facts)
         items = []
         for fact in facts:
@@ -518,6 +519,7 @@ class Desk:
                 last=min(len(lines), spot.last + 30),
             ),
             code=True,
+            also=[end.source for end in (link.origin, link.target) if end],
         )
 
     # --- history and state --------------------------------------------------------------
@@ -588,7 +590,7 @@ class Desk:
         ]
         if not holders:
             errors = [answer.message for answer in answers if isinstance(answer, TurulError)]
-            return Found(gaps=[*errors, "there is no table with this name"])
+            return Found(gaps=errors or ["there is no table with this name"], mistaken=not errors)
         if len(holders) > 1:
             sources = ", ".join(name for name, _ in holders)
             raise Invalid(f"several sources have this table. Name one of: {sources}")

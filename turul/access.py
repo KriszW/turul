@@ -93,10 +93,10 @@ class Gate:
         ]
 
     def check(self, principal: Principal, context: Context, name: str) -> None:
-        """Ask one provider now, whatever it answered before."""
+        """Ask one provider now for everything that is configured, whatever it answered before."""
         self.forget(principal.owner)
         wanted = (name, context.binding(name))
-        for error in self._verify(principal.owner, context, [wanted]).values():
+        for error in self._verify(principal.owner, context, [wanted], Provider.check).values():
             raise error
 
     def authorize(self, principal: Principal, context: Context, profile: str) -> None:
@@ -161,7 +161,11 @@ class Gate:
                 )
 
     def _verify(
-        self, owner: str, context: Context, wanted: Iterable[tuple[str, str]]
+        self,
+        owner: str,
+        context: Context,
+        wanted: Iterable[tuple[str, str]],
+        ask: Callable[[Provider], None] = Provider.reach,
     ) -> dict[tuple[str, str], TurulError]:
         """Ask the providers that were not asked lately. Returns those that refused."""
         now = self._clock()
@@ -173,7 +177,7 @@ class Gate:
         def check(pair: tuple[str, str]) -> TurulError | None:
             name = pair[0]
             try:
-                session.provider(name).check()
+                ask(session.provider(name))
             except NotFound:
                 # Hosts answer this way when an account may not know something exists.
                 return Denied(

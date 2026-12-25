@@ -136,10 +136,15 @@ def test_a_folder_that_only_others_have_is_told_but_hides_nothing(connect):
     own = connect("imap", HOST | {"folders": ["Nowhere", "INBOX"]})
     with pytest.raises(NotFound, match='"Nowhere"'):
         own.check()
+    own.reach()
     (found,) = own.search(about(QUESTION))
     assert own.item(found.reference).attributes["messages"] == 3
     none = connect("imap", HOST | {"folders": ["Nowhere"]})
-    for attempt in (lambda: none.search(about(QUESTION)), lambda: none.item(found.reference)):
+    for attempt in (
+        none.reach,
+        lambda: none.search(about(QUESTION)),
+        lambda: none.item(found.reference),
+    ):
         with pytest.raises(NotFound, match="none of the mail folders"):
             attempt()
 

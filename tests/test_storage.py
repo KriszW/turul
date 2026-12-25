@@ -488,6 +488,7 @@ def accounts(database, sim):
     from turul.workspace import load_context
 
     vault = Vault([base64.b64decode(new_key())])
+    assert vault.derive("names") == vault.derive("names") != vault.derive("other")
     service = Accounts(database, vault, lambda url: url, client=sim.client())
     service.context = load_context(LAB, lambda url: url, production=True)
     return service

@@ -375,6 +375,10 @@ class Provider(ABC):
     def check(self) -> None:
         """Confirm the credential can currently read the configured scope."""
 
+    def reach(self) -> None:
+        """Confirm the person can still read here, even if parts of the scope are missing."""
+        self.check()
+
     def item(self, reference: str) -> Fact:
         """One thing again, as this person sees it now."""
         raise NotFound("this cannot be opened")

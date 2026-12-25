@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
@@ -45,6 +46,7 @@ class Vault:
     def __init__(self, keys: list[bytes]):
         if not keys or any(len(key) != 32 for key in keys):
             raise Invalid("the vault key file needs base64 encoded 32-byte keys, one per line")
+        self._raw = tuple(keys)
         self._keys = {hashlib.sha256(key).digest()[:4]: AESGCM(key) for key in keys}
         self._current = hashlib.sha256(keys[0]).digest()[:4]
 
@@ -55,6 +57,10 @@ class Vault:
             return cls([base64.b64decode(line, validate=True) for line in lines])
         except (OSError, ValueError):
             raise Invalid("the vault key file cannot be read") from None
+
+    def derive(self, purpose: str) -> list[bytes]:
+        """A key for something else than accounts, from every vault key, the current one first."""
+        return [hmac.new(key, purpose.encode(), hashlib.sha256).digest() for key in self._raw]
 
     @staticmethod
     def _bind(owner: str, name: str) -> bytes:

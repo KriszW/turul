@@ -221,6 +221,47 @@ def test_steps_are_recorded_and_only_certain_failures_are_repeated():
     assert {row["phase"] for row in recorder.rows} == {"ask"}
 
 
+def test_a_text_is_stale_once_a_name_in_it_is_known():
+    shield = Shield()
+    early, other = shield.clear("zelmira asked"), shield.clear("nobody asked")
+    since = shield.known
+    assert not shield.stale(early, since)
+    shield.learn([Person("Zelmira Quortz", ("zelmira",))])
+    assert shield.stale(early, since) and not shield.stale(other, since)
+    assert not shield.stale(shield.clear("zelmira asked"), since)
+    assert not shield.stale(early, shield.known)
+
+
+def test_two_conversations_can_tell_that_a_token_is_the_same_value():
+    old, new = Shield(), Shield()
+    said = old.clear("Anna Kovács wrote to a@example.org from 203.0.113.7, password=hunter22")
+    assert said.text == "<person:1> wrote to <email:1> from <ip:1>, password=<secret>"
+    marks = old.marks(b"key", [said.text, "<person:1>"])
+    # A secret leaves no trace, and the marks say nothing without the key.
+    assert set(marks) == {"<person:1>", "<email:1>", "<ip:1>"}
+    assert "kov" not in str(marks).casefold()
+    assert old.marks(b"other", [said.text])["<email:1>"] != marks["<email:1>"]
+
+    new.clear("Bao Nguyen, b@example.org, a@example.org")
+    new.learn([Person("KOVACS, ANNA")])
+    same = new.same([b"new", b"key"], marks)
+    assert same == {"<person:1>": "<person:2>", "<email:1>": "<email:2>"}
+    assert new.same([b"new"], marks) == {}
+    assert new.original("<email:2>") == "a@example.org"
+    # What is not known here gets a token that nothing else has.
+    assert new.translate(said.text, same).text == (
+        "<person:2> wrote to <email:2> from <ip:1>, password=<secret>"
+    )
+    assert new.clear("203.0.113.9").text == "<ip:2>"
+
+
+def test_a_given_name_alone_is_not_taken_for_a_certain_person():
+    old, new = Shield(), Shield()
+    marks = old.marks(b"key", [old.clear("Anna Kovács and later Anna").text])
+    new.clear("Anna Nguyen")
+    assert new.same([b"key"], marks) == {}
+
+
 CANARIES = ("Bao Nguyen", "bao.nguyen", "bao@customer.example", "203.0.113.77", "hunter22")
 
 

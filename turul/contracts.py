@@ -453,6 +453,8 @@ class Item(Contract):
     # For the tokenizer.
     people: list[Party] = Field(default_factory=list, exclude=True)
     code: bool = Field(default=False, exclude=True)
+    # The sources it also says something about, such as the other end of a relationship.
+    also: list[Slug] = Field(default_factory=list, exclude=True)
 
 
 class Found(Contract):
@@ -461,6 +463,8 @@ class Found(Contract):
     gaps: list[str] = Field(default_factory=list)
     # There are more matches than these.
     cut: bool = False
+    # The gaps are about the lookup itself, not about a system that could not be read.
+    mistaken: bool = Field(default=False, exclude=True)
 
 
 # --- questions ------------------------------------------------------------

@@ -231,6 +231,11 @@ class Imap(Mailbox):
                 if not box.open(folder):
                     raise NotFound(f'the mail folder "{folder}" does not exist for this account')
 
+    def reach(self) -> None:
+        with self._session() as box:
+            if not any(box.open(folder) for folder in self.options.folders):
+                raise NotFound("none of the mail folders exists for this account")
+
     def search(self, query: Search) -> list[Fact]:
         with self._session():
             return super().search(query)
