@@ -611,11 +611,11 @@ fn uncommitted_work_is_sent_along() {
     assert_has(
         &ran.err,
         &[
-            "modified  changed.py",
-            "added     new.py",
-            "deleted   gone.py",
+            "modified changed.py",
+            "added    new.py",
+            "deleted  gone.py",
             "moved.py (was old.py)",
-            "not sent  image.png",
+            "not sent: image.png",
         ],
     );
     let sent = &calls(&turul, "POST", "/v1/reviews")[0];

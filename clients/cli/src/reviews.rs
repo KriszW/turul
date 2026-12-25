@@ -5,9 +5,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use turul_sdk::describe::{count, short, when};
+use turul_sdk::describe::{short, when};
 use turul_sdk::error::Result;
-use turul_sdk::git::{Change, Uncommitted};
+use turul_sdk::git::Uncommitted;
 use turul_sdk::models::{Review, ReviewState, Severity};
 use turul_sdk::requests::{NewReview, NewSelection};
 use turul_sdk::{Client, Error, Kind, ReviewName, Stop};
@@ -116,34 +116,12 @@ fn only_profile(client: &Client) -> Result<String> {
 }
 
 fn describe_work(work: &Uncommitted) {
-    note(&format!(
-        "Sending {} on top of commit {}:",
-        count(work.files.len() as u64, "local file"),
-        &work.start[..work.start.len().min(10)]
-    ));
+    note(&format!("Sending {}:", work.summary()));
     for file in &work.files {
-        let from = match &file.change {
-            Change::Renamed { from } => format!(" (was {})", from.line()),
-            _ => String::new(),
-        };
-        note(&format!(
-            "  {:<9} {}{from}",
-            file.change.name(),
-            file.path.line()
-        ));
-    }
-    if work.unpushed > 0 {
-        note(&format!(
-            "They include {} that no remote has.",
-            count(work.unpushed as u64, "commit")
-        ));
+        note(&format!("  {}", file.about()));
     }
     for skipped in &work.skipped {
-        note(&format!(
-            "  not sent  {}: {}",
-            skipped.path.line(),
-            skipped.reason.line()
-        ));
+        note(&format!("  {}", skipped.about()));
     }
 }
 

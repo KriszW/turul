@@ -8,10 +8,11 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use turul_sdk::Text;
 use turul_sdk::app::{DEEPEST, Load, Open, Question, Section, USUAL_DEPTH};
-use turul_sdk::describe::{count, thousands, when};
+use turul_sdk::describe::{
+    AGENT_EVIDENCE, ESTIMATES, FILE_CUT, NO_GRAPH, NO_USAGE, Rank, count, when,
+};
 use turul_sdk::models::{
-    Diff, DiffRow, Finding, GraphNode, GraphView, NodeChange, Review, ReviewResult, RowKind, Side,
-    UsageReport,
+    Diff, DiffRow, GraphNode, GraphView, NodeChange, Review, ReviewResult, RowKind, UsageReport,
 };
 use uuid::Uuid;
 
@@ -52,14 +53,6 @@ impl Look {
             ..Self::new(self.id)
         };
     }
-}
-
-/// Everything the reviewers said, with how much it counts.
-fn claims(result: &ReviewResult) -> impl Iterator<Item = (&'static str, &Finding)> {
-    let findings = result.findings.iter().map(|finding| ("", finding));
-    let signals = result.signals.iter().map(|signal| ("signal", signal));
-    let refuted = result.dismissed.iter().map(|claim| ("refuted", claim));
-    findings.chain(signals).chain(refuted)
 }
 
 impl Ui {
@@ -121,11 +114,11 @@ impl Ui {
                 look.scroll = 0;
             }
             KeyCode::Down | KeyCode::Char('j') => {
-                look.selected = moved(look.selected, 1, claims(result).count());
+                look.selected = moved(look.selected, 1, result.claims().count());
                 look.scroll = 0;
             }
             KeyCode::Enter => {
-                let Some((_, finding)) = claims(result).nth(look.selected) else {
+                let Some((_, finding)) = result.claims().nth(look.selected) else {
                     return;
                 };
                 let Some(evidence) = finding.evidence.first() else {
@@ -293,10 +286,7 @@ impl Ui {
             }
             Section::Evidence => draw_text(frame, body, &open.evidence, look, |evidence| {
                 let json = serde_json::to_string_pretty(evidence).unwrap_or_default();
-                let mut lines = vec![
-                    Line::from("Only this may reach a coding agent: no names, paths or source."),
-                    Line::default(),
-                ];
+                let mut lines = vec![Line::from(AGENT_EVIDENCE), Line::default()];
                 lines.extend(json.lines().map(|line| Line::from(line.to_owned())));
                 lines
             }),
@@ -364,42 +354,19 @@ fn draw_text<T>(
 
 fn usage(report: &UsageReport) -> Vec<Line<'static>> {
     if report.totals.is_empty() {
-        return vec![Line::from("No model was used.")];
+        return vec![Line::from(NO_USAGE)];
     }
     let mut lines = Vec::new();
     for total in &report.totals {
-        lines.push(Line::from(format!("{} ({})", total.model.line(), total.sdk.line())).bold());
-        lines.push(Line::from(format!(
-            "  {}: {} tokens in, {} out; cache: {} read, {} written",
-            count(total.calls, "call"),
-            thousands(total.input_tokens),
-            thousands(total.output_tokens),
-            thousands(total.cache_read_tokens),
-            thousands(total.cache_write_tokens),
-        )));
-        if total.calls_without_usage > 0 {
-            lines.push(Line::from(format!(
-                "  {} did not report tokens, so these numbers are too low",
-                count(total.calls_without_usage, "call")
-            )));
-        }
+        lines.push(Line::from(total.name()).bold());
+        lines.push(Line::from(format!("  {}", total.tokens())));
         lines.push(Line::from(format!("  estimate: {}", total.cost())));
     }
+    lines.extend(report.unreported().map(|text| Line::from(text).yellow()));
     lines.push(Line::default());
-    for call in &report.calls {
-        let tokens = |number: Option<u64>| number.map_or_else(|| "?".into(), thousands);
-        lines.push(Line::from(format!(
-            "{} {} by {}: {}, {} in, {} out",
-            when(call.started_at),
-            call.phase.line(),
-            call.model.line(),
-            call.status,
-            tokens(call.input_tokens),
-            tokens(call.output_tokens),
-        )));
-    }
+    lines.extend(report.calls.iter().map(|call| Line::from(call.about())));
     lines.push(Line::default());
-    lines.push(Line::from("Estimates are information from the providers, not an invoice.").dim());
+    lines.push(Line::from(ESTIMATES).dim());
     lines
 }
 
@@ -419,7 +386,7 @@ fn draw_findings(frame: &mut Frame, area: Rect, result: &ReviewResult, look: &mu
         lines.push(Line::from(warning).yellow());
     }
     let lines = wrap(lines, width);
-    let all: Vec<_> = claims(result).collect();
+    let all: Vec<_> = result.claims().collect();
     look.selected = look.selected.min(all.len().saturating_sub(1));
     let share = (usize::from(area.height).saturating_sub(lines.len()) / 3).max(1);
     let [top, list, _, detail] = Layout::vertical([
@@ -431,22 +398,20 @@ fn draw_findings(frame: &mut Frame, area: Rect, result: &ReviewResult, look: &mu
     .areas(area);
     frame.render_widget(Paragraph::new(lines), top);
     let row = |index: usize| {
-        let (standing, finding) = all[index];
+        let (rank, finding) = all[index];
         let mut line = Line::from(severity(finding.severity));
-        if !standing.is_empty() {
-            line.push_span(Span::from(format!("{standing}: ")).dim());
+        if rank != Rank::Finding {
+            line.push_span(Span::from(format!("{}: ", rank.name())).dim());
         }
         line.push_span(Span::from(finding.title.line()));
         line
     };
     Rows::new(all.len(), look.selected).draw(frame, list, row);
-    if let Some((standing, finding)) = all.get(look.selected) {
-        let mut text = words::finding(look.selected + 1, finding);
-        text = text.trim_start_matches('\n').into();
-        match *standing {
-            "signal" => text = format!("{}\n{text}", words::SIGNALS),
-            "refuted" => text = format!("{}\n{text}", words::REFUTED),
-            _ => {}
+    if let Some((rank, finding)) = all.get(look.selected) {
+        let text = words::finding(look.selected + 1, finding);
+        let mut text = text.trim_start_matches('\n').to_owned();
+        if let Some(note) = rank.note() {
+            text = format!("{note}\n{text}");
         }
         scrolled(frame, detail, styled(&text), &mut look.scroll);
     }
@@ -485,17 +450,9 @@ fn draw_diff(
     if let Some(at) = open.file_index()
         && let Some(file) = diff.files.get(at)
     {
-        let found = match file.findings {
-            0 => String::new(),
-            number => format!(", {}", count(number, "finding")),
-        };
         let place = format!("  file {} of {}: ", at + 1, diff.files.len());
         head.push_span(Span::from(place).not_bold());
-        head.push_span(Span::from(format!(
-            "{} ({}{found})",
-            file.path.line(),
-            file.status
-        )));
+        head.push_span(Span::from(file.about()));
     }
     let mut foot = Vec::new();
     if open.diff.loading {
@@ -504,7 +461,7 @@ fn draw_diff(
         foot.push(Line::from(note).yellow());
     }
     if diff.truncated {
-        foot.push(Line::from("The file is longer than what is shown.").yellow());
+        foot.push(Line::from(FILE_CUT).yellow());
     }
     if diff.files.is_empty() {
         foot.push(Line::from("Nothing changed here."));
@@ -538,16 +495,11 @@ fn draw_diff(
 
     let result = review.result.as_ref();
     let named = |fingerprint: &Text| {
-        let mut all = result.into_iter().flat_map(claims);
+        let mut all = result.into_iter().flat_map(ReviewResult::claims);
         all.find(|(_, claim)| claim.fingerprint == *fingerprint)
     };
-    if let Some((standing, claim)) = shown.flat_map(|row| &row.findings).find_map(named) {
-        let standing = if standing.is_empty() {
-            "finding"
-        } else {
-            standing
-        };
-        let line = fit(&format!("* {standing}: {}", claim.title.line()), width);
+    if let Some((rank, claim)) = shown.flat_map(|row| &row.findings).find_map(named) {
+        let line = fit(&format!("* {}: {}", rank.name(), claim.title.line()), width);
         frame.render_widget(Line::from(line).bold(), finding);
     }
     height
@@ -632,7 +584,7 @@ fn draw_graph(frame: &mut Frame, area: Rect, open: &Open, look: &mut Look) -> us
         head.push(Line::from(note).yellow());
     }
     if graph.nodes.is_empty() {
-        head.push(Line::from("This change is related to nothing Turul knows."));
+        head.push(Line::from(NO_GRAPH));
     }
     if graph.truncated {
         let more = "There is more than what is shown. Press Enter to look around one node.";
@@ -662,7 +614,7 @@ fn draw_graph(frame: &mut Frame, area: Rect, open: &Open, look: &mut Look) -> us
     let row = |index: usize| {
         let node = &graph.nodes[index];
         Line::from(vec![
-            Span::styled(format!("{} ", sign(node)), colour(node)),
+            Span::styled(format!("{} ", node.sign()), colour(node)),
             Span::from(format!("{} ", node.name.line())),
             Span::from(node.kind.line()).dim(),
         ])
@@ -672,15 +624,6 @@ fn draw_graph(frame: &mut Frame, area: Rect, open: &Open, look: &mut Look) -> us
         scrolled(frame, detail, describe_node(graph, node), &mut look.scroll);
     }
     usize::from(list.height).max(1)
-}
-
-fn sign(node: &GraphNode) -> char {
-    match node.change {
-        NodeChange::Added => '+',
-        NodeChange::Removed => '-',
-        NodeChange::Changed => '~',
-        NodeChange::Unchanged => ' ',
-    }
 }
 
 fn colour(node: &GraphNode) -> Style {
@@ -693,40 +636,24 @@ fn colour(node: &GraphNode) -> Style {
 }
 
 fn describe_node(graph: &GraphView, node: &GraphNode) -> Vec<Line<'static>> {
-    let side = match node.side {
-        Side::Base => ", before the change",
-        Side::Head => "",
-    };
     let mut lines = vec![
         Line::from(node.name.line()).bold(),
-        Line::from(format!(
-            "{} in {}{side}",
-            node.kind.line(),
-            node.source.line()
-        )),
-        Line::from(format!("{}:{}", node.path.line(), node.line)),
+        Line::from(node.about()),
+        Line::from(node.place()),
         Line::from(node.change.to_string()),
     ];
-    let named = |id: &Text| {
-        let node = graph.nodes.iter().find(|node| node.id == *id);
-        node.map_or_else(|| "something not shown".into(), |node| node.name.line())
-    };
-    let into = graph.edges.iter().filter(|edge| edge.target == node.id);
-    let from = graph.edges.iter().filter(|edge| edge.origin == node.id);
-    let into: Vec<_> = into.map(|edge| (&edge.origin, edge)).collect();
-    let from: Vec<_> = from.map(|edge| (&edge.target, edge)).collect();
-    for (title, edges) in [("Points here", into), ("Points to", from)] {
-        if edges.is_empty() {
+    for (title, links) in graph.links(&node.id) {
+        if links.is_empty() {
             continue;
         }
         lines.push(Line::default());
         lines.push(Line::from(title).bold());
-        for (other, edge) in edges {
-            lines.push(Line::from(vec![
-                Span::from(format!("- {} ", named(other))),
-                Span::from(format!("{} ({})", edge.kind.line(), edge.resolution)).dim(),
-            ]));
-        }
+        lines.extend(links.iter().map(|link| {
+            Line::from(vec![
+                Span::from(format!("- {} ", link.name())),
+                Span::from(link.about.clone()).dim(),
+            ])
+        }));
     }
     lines
 }

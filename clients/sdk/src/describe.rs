@@ -1,11 +1,17 @@
 //! Words that every client uses for the same thing. All text here is safe to print.
 
+mod parts;
+
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use uuid::Uuid;
 
+pub use self::parts::{
+    AGENT_EVIDENCE, ESTIMATES, FILE_CUT, NO_CONTEXT, NO_GRAPH, NO_USAGE, NodeLink, Rank, tokens,
+};
 use crate::accounts::LinkPlan;
 use crate::error::{Error, Kind};
+use crate::git::{Change, LocalFile, Skipped, Uncommitted};
 use crate::models::{
     Account, CredentialKind, Evidence, Finding, PassStatus, Review, ReviewResult, ReviewState,
     ReviewSummary, Selection, UsageTotal,
@@ -294,6 +300,39 @@ impl CredentialKind {
                 ("Session token", true),
             ],
         }
+    }
+}
+
+impl LocalFile {
+    /// `modified src/api.cs`
+    pub fn about(&self) -> String {
+        let from = match &self.change {
+            Change::Renamed { from } => format!(" (was {})", from.line()),
+            _ => String::new(),
+        };
+        format!("{:<8} {}{from}", self.change.name(), self.path.line())
+    }
+}
+
+impl Skipped {
+    pub fn about(&self) -> String {
+        format!("not sent: {}: {}", self.path.line(), self.reason.line())
+    }
+}
+
+impl Uncommitted {
+    /// How much would be sent, and on top of what.
+    pub fn summary(&self) -> String {
+        let mut text = format!(
+            "{} on top of commit {}",
+            count(self.files.len() as u64, "local file"),
+            self.start.chars().take(10).collect::<String>()
+        );
+        if self.unpushed > 0 {
+            let commits = count(self.unpushed as u64, "commit");
+            text += &format!(", with {commits} that no remote has");
+        }
+        text
     }
 }
 

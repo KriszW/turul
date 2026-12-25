@@ -3,15 +3,13 @@
 use std::fmt::Write as _;
 
 use turul_sdk::Text;
-use turul_sdk::describe::{count, lasted, short, thousands, when};
+use turul_sdk::describe::{ESTIMATES, FILE_CUT, NO_CONTEXT, NO_GRAPH, NO_USAGE, Rank};
+use turul_sdk::describe::{count, short, thousands, tokens, when};
 use turul_sdk::models::{
     ContextReport, Diff, Finding, GraphView, Review, ReviewResult, RowKind, Side, UsageReport,
 };
 
 use crate::output::{BOLD, DIM, indented, section, severity, table};
-
-pub const SIGNALS: &str = "Possible problems that nobody could settle. They are not findings.";
-pub const REFUTED: &str = "Claims that turned out to be wrong.";
 
 pub fn review(review: &Review, all: bool) -> String {
     let mut text = format!("{BOLD}{}{BOLD:#}\n{}", review.heading(), facts(review));
@@ -21,15 +19,16 @@ pub fn review(review: &Review, all: bool) -> String {
     for (index, found) in result.findings.iter().enumerate() {
         text += &finding(index + 1, found);
     }
-    if !result.signals.is_empty() {
-        let _ = writeln!(text, "\n{BOLD}Signals{BOLD:#}\n  {SIGNALS}");
-        for (index, signal) in result.signals.iter().enumerate() {
-            text += &finding(index + 1, signal);
+    for (rank, title, claims) in [
+        (Rank::Signal, "Signals", &result.signals),
+        (Rank::Refuted, "Refuted", &result.dismissed),
+    ] {
+        if claims.is_empty() || (rank == Rank::Refuted && !all) {
+            continue;
         }
-    }
-    if all && !result.dismissed.is_empty() {
-        let _ = writeln!(text, "\n{BOLD}Refuted{BOLD:#}\n  {REFUTED}");
-        for (index, claim) in result.dismissed.iter().enumerate() {
+        let note = rank.note().unwrap_or_default();
+        let _ = writeln!(text, "\n{BOLD}{title}{BOLD:#}\n  {note}");
+        for (index, claim) in claims.iter().enumerate() {
             text += &finding(index + 1, claim);
         }
     }
@@ -44,60 +43,19 @@ pub fn review(review: &Review, all: bool) -> String {
 /// What was asked for and what came of it.
 pub fn facts(review: &Review) -> String {
     let mut text = String::new();
-    let mut row = |name: &str, value: String| {
+    for (name, value) in review.facts() {
         let _ = writeln!(text, "  {name:<9} {value}");
-    };
-    row("Review", review.id.to_string());
-    row("Result", review.outcome());
-    row("Profile", review.profile.line());
-    row("Selected", review.request.selection.to_string());
-    for (name, selection) in &review.request.related {
-        row("Related", format!("{} at {selection}", name.line()));
-    }
-    if !review.request.tickets.is_empty() {
-        let tickets: Vec<_> = review.request.tickets.iter().map(Text::line).collect();
-        row("Tickets", tickets.join(", "));
-    }
-    if !review.request.pending.is_empty() {
-        let files = count(review.request.pending.len() as u64, "local file");
-        row("Sent", format!("{files} that no commit has"));
-    }
-    let ended = review.finished_at.map_or_else(String::new, |end| {
-        format!(", took {}", lasted(review.created_at, end))
-    });
-    row("Asked", format!("{}{ended}", when(review.created_at)));
-    for pin in &review.pins {
-        let (base, head) = (revision(&pin.base), revision(&pin.head));
-        let range = if base == head {
-            head
-        } else {
-            format!("{base}..{head}")
-        };
-        row(
-            "Compared",
-            format!("{} {range} ({})", pin.source.line(), pin.role),
-        );
     }
     text
 }
 
 /// How far the result can be trusted.
 pub fn coverage(result: &ReviewResult) -> String {
-    let mut text = section("Gaps: what went wrong or was left out", &result.gaps());
-    text += &section("Limits: what this review could not know", &result.limits());
-    let mut extent = result.extent();
-    if !result.usage_complete {
-        extent.push("the use of models was not fully reported".into());
-    }
-    text += &section("Looked at", &extent);
-    text
-}
-
-/// Commit IDs are shortened, names are not.
-fn revision(revision: &Text) -> String {
-    let line = revision.line();
-    let commit = line.len() == 40 && line.bytes().all(|b| b.is_ascii_hexdigit());
-    if commit { line[..10].into() } else { line }
+    let lists = result.trust();
+    lists
+        .iter()
+        .map(|(title, items)| section(title, items))
+        .collect()
 }
 
 pub fn finding(number: usize, finding: &Finding) -> String {
@@ -106,24 +64,10 @@ pub fn finding(number: usize, finding: &Finding) -> String {
         severity(finding.severity),
         finding.title.line()
     );
-    let _ = writeln!(
-        text,
-        "   {DIM}{} · {} · {}{DIM:#}",
-        finding.category,
-        finding.rule.line(),
-        finding.standing()
-    );
+    let _ = writeln!(text, "   {DIM}{}{DIM:#}", finding.about());
     text += &indented(&finding.explanation, "   ");
     for evidence in &finding.evidence {
-        let mut line = format!("   {:<11} {}", evidence.role, evidence.place());
-        if !evidence.symbol.is_empty() {
-            line += &format!("  {}", evidence.symbol.line());
-        }
-        if !evidence.note.is_empty() {
-            line += &format!(" - {}", evidence.note.line());
-        }
-        text += &line;
-        text.push('\n');
+        let _ = writeln!(text, "   {:<11} {}", evidence.role, evidence.about());
     }
     if !finding.rollout.is_empty() {
         let _ = writeln!(text, "   Shows up when deployed {}", finding.rollouts());
@@ -132,43 +76,24 @@ pub fn finding(number: usize, finding: &Finding) -> String {
         let _ = writeln!(text, "   To check: {}", finding.how_to_verify.line());
     }
     for assessment in &finding.assessments {
-        let _ = writeln!(
-            text,
-            "   {DIM}{} ({}): {}. {}{DIM:#}",
-            assessment.model.line(),
-            assessment.phase,
-            assessment.verdict,
-            assessment.reason.line()
-        );
+        let _ = writeln!(text, "   {DIM}{}{DIM:#}", assessment.about());
     }
     text
 }
 
 pub fn context(report: &ContextReport) -> String {
     if report.facts.is_empty() && report.gaps.is_empty() {
-        return "This review looked at no tickets, builds, releases or telemetry.\n".into();
+        return format!("{NO_CONTEXT}\n");
     }
     let mut text = String::new();
     for fact in &report.facts {
-        let _ = writeln!(
-            text,
-            "{BOLD}{}{BOLD:#}  {} {}  {}",
-            fact.title.line(),
-            fact.provider.line(),
-            fact.kind.line(),
-            fact.reference.line()
-        );
-        if let Some(signal) = fact.signal {
-            let _ = writeln!(text, "  {}", signal.as_str().replace('_', " "));
-        }
-        for (name, value) in &fact.attributes {
-            let _ = writeln!(text, "  {}: {value}", name.line());
+        let (title, origin) = (fact.title.line(), fact.origin());
+        let _ = writeln!(text, "{BOLD}{title}{BOLD:#}  {origin}");
+        for detail in fact.details() {
+            let _ = writeln!(text, "  {detail}");
         }
         if let Some(detail) = &fact.text {
             text += &indented(detail, "  | ");
-        }
-        if fact.redacted > 0 {
-            let _ = writeln!(text, "  {} removed", count(fact.redacted, "secret"));
         }
         let _ = writeln!(text, "  {DIM}seen {}{DIM:#}", when(fact.observed_at));
     }
@@ -223,7 +148,7 @@ pub fn diff(diff: &Diff) -> String {
         text += "\n* a finding points at this line\n";
     }
     if diff.truncated {
-        text += "\nThe file is longer than what is shown.\n";
+        let _ = writeln!(text, "\n{FILE_CUT}");
     }
     if let Some(note) = &diff.note {
         let _ = writeln!(text, "\n{}", note.line());
@@ -233,7 +158,7 @@ pub fn diff(diff: &Diff) -> String {
 
 pub fn graph(graph: &GraphView) -> String {
     if graph.nodes.is_empty() {
-        return "This change is related to nothing Turul knows.\n".into();
+        return format!("{NO_GRAPH}\n");
     }
     let rows: Vec<_> = graph
         .nodes
@@ -290,14 +215,14 @@ pub fn graph(graph: &GraphView) -> String {
 
 pub fn usage(report: &UsageReport) -> String {
     if report.totals.is_empty() {
-        return "No model was used.\n".into();
+        return format!("{NO_USAGE}\n");
     }
     let rows: Vec<_> = report
         .totals
         .iter()
         .map(|total| {
             vec![
-                format!("{} ({})", total.model.line(), total.sdk.line()),
+                total.name(),
                 thousands(total.calls),
                 thousands(total.input_tokens),
                 thousands(total.output_tokens),
@@ -319,19 +244,13 @@ pub fn usage(report: &UsageReport) -> String {
         ],
         &rows,
     );
-    let unreported: u64 = report.totals.iter().map(|t| t.calls_without_usage).sum();
-    if unreported > 0 {
-        let _ = writeln!(
-            text,
-            "\n{} did not report tokens, so the totals are too low.",
-            count(unreported, "call")
-        );
+    if let Some(unreported) = report.unreported() {
+        let _ = writeln!(text, "\n{unreported}");
     }
     let rows: Vec<_> = report
         .calls
         .iter()
         .map(|call| {
-            let tokens = |number: Option<u64>| number.map_or_else(|| "?".into(), thousands);
             vec![
                 when(call.started_at),
                 short(call.review_id),
@@ -352,6 +271,6 @@ pub fn usage(report: &UsageReport) -> String {
             &rows,
         );
     }
-    text += "\nEstimates are information from the providers, not an invoice.\n";
+    let _ = writeln!(text, "\n{ESTIMATES}");
     text
 }

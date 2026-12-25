@@ -7,10 +7,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
 use turul_sdk::app::{Gate, Section, unfinished};
 use turul_sdk::describe::{count, short, when};
-use turul_sdk::git::{Change, Uncommitted};
-use turul_sdk::models::{ReviewState, Severity};
+use turul_sdk::git::Uncommitted;
+use turul_sdk::models::{ProfileSummary, ReviewState, Severity};
 use turul_sdk::text::clean_line;
-use turul_sdk::{Text, models};
 use unicode_width::UnicodeWidthStr;
 
 use super::text::{fit, wrap};
@@ -660,63 +659,23 @@ fn dialog(frame: &mut Frame, title: &str, lines: Vec<Line<'static>>) -> Rect {
     inside
 }
 
-fn describe_profile(profile: &models::ProfileSummary) -> Vec<Line<'static>> {
-    let names = |names: &[Text]| {
-        let names: Vec<_> = names.iter().map(Text::line).collect();
-        names.join(", ")
-    };
+fn describe_profile(profile: &ProfileSummary) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     if !profile.description.is_empty() {
         lines.push(Line::from(profile.description.line()));
     }
-    let mut reads = format!("Reviews {}", profile.source.line());
-    if !profile.related.is_empty() {
-        reads += &format!(" with {}", names(&profile.related));
-    }
-    if !profile.context.is_empty() {
-        reads += &format!("; reads {}", names(&profile.context));
-    }
-    let models: Vec<_> = profile.reviewers.iter().map(|m| m.name.line()).collect();
-    reads += &if models.is_empty() {
-        "; rules only, no model".to_owned()
-    } else {
-        format!("; asks {}", models.join(", "))
-    };
-    if let Some(verifier) = &profile.verifier {
-        reads += &format!("; {} checks what they say", verifier.name.line());
-    }
-    lines.push(Line::from(reads + ".").dim());
-    if !profile.missing_accounts.is_empty() {
-        let missing = names(&profile.missing_accounts);
-        let text = format!("It needs accounts that are not linked: {missing}. Ctrl-L links them.");
-        lines.push(Line::from(text).yellow());
+    lines.push(Line::from(profile.about()).dim());
+    if let Some(missing) = profile.missing() {
+        lines.push(Line::from(missing + " Ctrl-L links them.").yellow());
     }
     lines
 }
 
 fn describe_work(work: &Uncommitted) -> Vec<Line<'static>> {
-    let mut lines = vec![Line::from(format!(
-        "{} on top of commit {}",
-        count(work.files.len() as u64, "local file"),
-        work.start.chars().take(10).collect::<String>()
-    ))];
-    if work.unpushed > 0 {
-        let commits = count(work.unpushed as u64, "commit");
-        lines.push(Line::from(format!(
-            "They include {commits} that no remote has."
-        )));
-    }
-    for skipped in &work.skipped {
-        let (path, reason) = (skipped.path.line(), skipped.reason.line());
-        lines.push(Line::from(format!("- not sent: {path}: {reason}")).yellow());
-    }
-    for file in &work.files {
-        let from = match &file.change {
-            Change::Renamed { from } => format!(" (was {})", from.line()),
-            _ => String::new(),
-        };
-        let (change, path) = (file.change.name(), file.path.line());
-        lines.push(Line::from(format!("- {change:<8} {path}{from}")));
-    }
+    let mut lines = vec![Line::from(work.summary())];
+    let skipped = work.skipped.iter().map(|skipped| skipped.about());
+    lines.extend(skipped.map(|text| Line::from(format!("- {text}")).yellow()));
+    let files = work.files.iter().map(|file| file.about());
+    lines.extend(files.map(|text| Line::from(format!("- {text}"))));
     lines
 }
