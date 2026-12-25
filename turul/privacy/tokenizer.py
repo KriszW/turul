@@ -64,7 +64,7 @@ class Tokenizer:
 
     ``<email:1>`` stays ``<email:1>`` for the lifetime of the tokenizer, so a reader
     can still see that two lines concern the same person. Secrets all become
-    ``<secret>``. Values are kept in memory only and there is no reverse lookup.
+    ``<secret>``. Values are kept in memory only, and no secret is kept at all.
 
     ``keep`` has the names of systems: a service account called 'payments' must not hide
     every 'payments' in the text.
@@ -77,6 +77,8 @@ class Tokenizer:
         # Spellings that are replaced wherever they appear, and their tokens.
         self._learned: dict[str, str] = {}
         self._pattern: re.Pattern[str] | None = None
+        # What was written where a token stands now.
+        self._values: dict[str, str] = {}
         self._count = 0
         for person in people:
             self.learn(person)
@@ -150,6 +152,22 @@ class Tokenizer:
         # What a field revealed can also stand elsewhere, even before it.
         return self._recall(text), self._count
 
+    @property
+    def known(self) -> int:
+        """How many spellings are replaced everywhere. It grows with every name that is found."""
+        return len(self._learned)
+
+    def original(self, token: str) -> str | None:
+        """What a token stands for, unless that is a secret."""
+        return self._values.get(token)
+
+    def reserve(self, kind: str) -> str:
+        """A token of this kind that stands for something unknown."""
+        numbers = self._numbers.setdefault(kind, {})
+        number = max(numbers.values(), default=0) + 1
+        numbers[f"<{kind}:{number}>"] = number
+        return f"<{kind}:{number}>"
+
     def field(self, name: str, value: str) -> tuple[str, int]:
         """The value of a named field, for example a column of a query result."""
         self._count = 0
@@ -168,7 +186,9 @@ class Tokenizer:
             if value.startswith("<") or not detector.accept(value):
                 return match.group()
             self._count += 1
-            return _within(match, group, self._token(detector.kind, value))
+            # A key can span lines. Those after it keep their numbers.
+            token = self._token(detector.kind, value) + "\n" * value.count("\n")
+            return _within(match, group, token)
 
         return detector.pattern.sub(swap, text)
 
@@ -336,7 +356,11 @@ class Tokenizer:
             numbers[key] = same.pop() if len(same) == 1 else max(numbers.values(), default=0) + 1
             for word in words:
                 self._people_with.setdefault(word, set()).add(numbers[key])
-        return f"<person:{numbers[key]}>"
+        token = f"<person:{numbers[key]}>"
+        # 'Dóra Kovács' says more than 'Dóra' or 'dora.kovacs'.
+        if token not in self._values or name.count(" ") > self._values[token].count(" "):
+            self._values[token] = name
+        return token
 
     def _token(self, kind: str, value: str) -> str:
         if kind == "secret":
@@ -346,7 +370,9 @@ class Tokenizer:
             plain = value.lower().replace("%40", "@")
         else:
             plain = re.sub(r"[\s().-]", "", value).lower()
-        return f"<{kind}:{numbers.setdefault(plain, len(numbers) + 1)}>"
+        token = f"<{kind}:{numbers.setdefault(plain, len(numbers) + 1)}>"
+        self._values.setdefault(token, value)
+        return token
 
 
 def _given(words: Iterable[str]) -> bool:

@@ -17,6 +17,7 @@ from .tokenizer import Person, Style, Tokenizer
 _KEY = object()
 _FIELD = re.compile(r"[a-z][a-z_]{0,39}")
 _ALIAS = re.compile(r"[a-z][1-9]\d{0,5}")
+TOKEN = re.compile(r"<([a-z_]+):([1-9]\d*)>")
 # Replacing one value can uncover another. More rounds than this mean something is wrong.
 ROUNDS = 4
 
@@ -65,6 +66,34 @@ class Shield:
     def learn(self, people: Iterable[Person]) -> None:
         for person in people:
             self._tokenizer.learn(person)
+
+    @property
+    def known(self) -> int:
+        """Grows with every name that is found. What was cleared before may have it as well."""
+        return self._tokenizer.known
+
+    def resolve(self, text: str) -> str:
+        """A text of a model with what its tokens stand for.
+
+        Only for finding things in the system where they are, with the access of the person
+        who asked. It must not be stored, logged or shown to a model.
+        """
+        return TOKEN.sub(lambda match: self._tokenizer.original(match[0]) or match[0], text)
+
+    def translate(self, text: str, tokens: Mapping[str, str]) -> Cleared:
+        """A text that another conversation cleared, with the tokens of this one.
+
+        ``tokens`` has the new token of every old one that is known. The others get tokens
+        that nothing else has.
+        """
+        tokens = dict(tokens)
+
+        def swap(match: re.Match[str]) -> str:
+            if match[0] not in tokens:
+                tokens[match[0]] = self._tokenizer.reserve(match[1])
+            return tokens[match[0]]
+
+        return self.clear(TOKEN.sub(swap, text))
 
     def clear(self, text: str, style: Style = "text") -> Cleared:
         return self._clear(lambda: self._tokenizer(text, style), style)

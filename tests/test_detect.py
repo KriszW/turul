@@ -20,9 +20,10 @@ from turul.privacy import Tokenizer, contains_sensitive
         ("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig_nature", "<secret>"),
         (
             "a -----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY----- b",
-            "a <secret> b",
+            # The line breaks stay, so that the lines after it keep their numbers.
+            "a <secret>\n\n b",
         ),
-        ("a -----BEGIN PRIVATE KEY-----\nMIIE cut off", "a <secret>"),
+        ("a -----BEGIN PRIVATE KEY-----\nMIIE cut off", "a <secret>\n"),
     ],
 )
 def test_sensitive_values_become_tokens(text, expected):

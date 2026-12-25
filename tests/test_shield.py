@@ -129,6 +129,48 @@ def test_people_are_known_for_the_whole_conversation():
     assert shield.clear("Okonkwo and nokonkwo").text == "<person:1> and <person:1>"
 
 
+def test_a_token_can_be_looked_up_but_a_secret_cannot():
+    shield = Shield([Person("Bao Nguyen", ("bao.nguyen",))])
+    text = "bao.nguyen wrote to a@example.org from 203.0.113.77, password=hunter22"
+    cleared = shield.clear(text).text
+    assert cleared == "<person:1> wrote to <email:1> from <ip:1>, password=<secret>"
+    assert (
+        shield.resolve(cleared)
+        == "Bao Nguyen wrote to a@example.org from 203.0.113.77, password=<secret>"
+    )
+    assert shield.resolve("<person:9> <email:0> <city:1>") == "<person:9> <email:0> <city:1>"
+
+
+def test_a_key_that_spans_lines_keeps_their_number():
+    key = "-----BEGIN PRIVATE KEY-----\nMIIE\nMIIF\n-----END PRIVATE KEY-----"
+    cleared = Shield().clear(f"one\n{key}\nsix")
+    assert cleared.text.splitlines()[5] == "six"
+    assert "MIIE" not in cleared.text
+
+
+def test_tokens_of_another_conversation_are_translated():
+    shield = Shield([Person("Dana Fox")])
+    assert shield.clear("Dana Fox, Dana").text == "<person:1>, <person:1>"
+    known = shield.known
+    shield.learn([Person("Bao Nguyen")])
+    assert shield.known > known
+    earlier = "<person:1> asked <person:2> and <person:2> asked <person:3> at <email:1>"
+    translated = shield.translate(earlier, {"<person:1>": "<person:2>"}).text
+    # The two that nobody can place anymore are new people, and never Dana Fox.
+    first, second, third, fourth, email = (
+        "<person:2>",
+        "<person:3>",
+        "<person:3>",
+        "<person:4>",
+        "<email:1>",
+    )
+    assert translated == f"{first} asked {second} and {third} asked {fourth} at {email}"
+    assert shield.resolve("<person:3>") == "<person:3>"
+    # Somebody who appears later does not get a number that is taken.
+    shield.learn([Person("Ngozi Okonkwo")])
+    assert shield.clear("Ngozi Okonkwo, x@example.org").text == "<person:5>, <email:2>"
+
+
 def test_cutting_never_leaves_half_a_token():
     cleared = Shield().clear("mail a@example.org now")
     assert cleared.text == "mail <email:1> now"
