@@ -45,6 +45,7 @@ MIGRATIONS = [
         created_at timestamptz not null default now(),
         finished_at timestamptz,
         expires_at timestamptz not null,
+        artifact uuid,
         claim uuid,
         claimed_until timestamptz,
         inference_started boolean not null default false,
@@ -262,6 +263,18 @@ class Database:
             ).fetchall()
         return {row["id"]: row["contributors"] for row in rows}
 
+    def artifact(self, owner: str, review: UUID) -> UUID:
+        """The one attempt whose artifacts belong to the published result."""
+        row = self._one(
+            "select artifact from reviews where owner = %s and id = %s and expires_at > now()",
+            (owner, review),
+        )
+        if row is None:
+            raise NotFound("no such review")
+        if row["artifact"] is None:
+            raise Conflict("this review has no result to look at", "no_result")
+        return row["artifact"]
+
     def cancel(self, owner: str, review: UUID) -> None:
         row = self._one(
             """update reviews set
@@ -366,7 +379,8 @@ class Database:
         with self._connection() as connection:
             done = connection.execute(
                 """update reviews set state = %s, result = %s, failure = %s, findings = %s,
-                     finished_at = now(), claim = null, claimed_until = null
+                     finished_at = now(), claimed_until = null, claim = null,
+                     artifact = case when %s = 'completed' then claim end
                    where id = %s and claim = %s and state = 'running'
                      and (%s <> 'completed' or not cancel_requested)
                      and (%s <> 'cancelled' or cancel_requested)""",
@@ -375,6 +389,7 @@ class Database:
                     Jsonb(result.model_dump(mode="json")) if result else None,
                     failure,
                     len(result.findings) if result else None,
+                    state,
                     claim.id,
                     claim.token,
                     state,

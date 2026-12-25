@@ -1,7 +1,8 @@
-"""MongoDB: expiring graph and evidence artifacts, scoped to one owner and review."""
+"""MongoDB: expiring graph and evidence artifacts, scoped to one owner."""
 
 from __future__ import annotations
 
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -20,6 +21,8 @@ class Artifacts:
 
     A manifest records how many items belong to the artifact, so an interrupted
     write is invisible and a partly expired one is reported instead of truncated.
+    Every attempt at a review writes its own artifact. PostgreSQL names the one that
+    was published, so a worker that lost its job cannot replace it.
     """
 
     def __init__(
@@ -43,11 +46,11 @@ class Artifacts:
     def migrate(self) -> None:
         for name in ("manifests", *KINDS):
             self._db[name].create_index("expires_at", expireAfterSeconds=0)
-            self._db[name].create_index([("owner", 1), ("review", 1), ("order", 1)])
-        self._db.edges.create_index([("owner", 1), ("review", 1), ("value.origin", 1)])
-        self._db.edges.create_index([("owner", 1), ("review", 1), ("value.target", 1)])
+            self._db[name].create_index([("owner", 1), ("artifact", 1), ("order", 1)])
+        self._db.edges.create_index([("owner", 1), ("artifact", 1), ("value.origin", 1)])
+        self._db.edges.create_index([("owner", 1), ("artifact", 1), ("value.target", 1)])
 
-    def write(self, owner: str, review: UUID, attempt: UUID, items: dict[str, list[dict]]) -> None:
+    def write(self, owner: str, artifact: UUID, items: dict[str, list[dict]]) -> None:
         expires = datetime.now(UTC) + self._retention
         try:
             for kind in KINDS:
@@ -56,8 +59,7 @@ class Artifacts:
                     self._db[kind].insert_many(
                         {
                             "owner": owner,
-                            "review": str(review),
-                            "attempt": str(attempt),
+                            "artifact": str(artifact),
                             "order": start + offset,
                             "expires_at": expires,
                             "value": value,
@@ -65,11 +67,10 @@ class Artifacts:
                         for offset, value in enumerate(values[start : start + BATCH])
                     )
             self._db.manifests.replace_one(
-                {"owner": owner, "review": str(review)},
+                {"owner": owner, "artifact": str(artifact)},
                 {
                     "owner": owner,
-                    "review": str(review),
-                    "attempt": str(attempt),
+                    "artifact": str(artifact),
                     "expires_at": expires,
                     "counts": {kind: len(items.get(kind, [])) for kind in KINDS},
                 },
@@ -78,18 +79,18 @@ class Artifacts:
         except PyMongoError:
             raise Unavailable("review artifacts could not be stored") from None
 
-    def manifest(self, owner: str, review: UUID) -> dict[str, Any]:
+    def manifest(self, owner: str, artifact: UUID) -> dict[str, Any]:
         try:
-            found = self._db.manifests.find_one({"owner": owner, "review": str(review)})
+            found = self._db.manifests.find_one({"owner": owner, "artifact": str(artifact)})
         except PyMongoError:
             raise Unavailable("review artifacts cannot be read") from None
         if not found or found["expires_at"] < datetime.now(UTC):
             raise Expired("the detailed evidence for this review has expired")
         return found
 
-    def read(self, owner: str, review: UUID, kind: str) -> tuple[list[dict], datetime]:
-        manifest = self.manifest(owner, review)
-        query = {"owner": owner, "review": str(review), "attempt": manifest["attempt"]}
+    def read(self, owner: str, artifact: UUID, kind: str) -> tuple[list[dict], datetime]:
+        manifest = self.manifest(owner, artifact)
+        query = {"owner": owner, "artifact": str(artifact)}
         try:
             values = [row["value"] for row in self._db[kind].find(query).sort("order", 1)]
         except PyMongoError:
@@ -98,18 +99,19 @@ class Artifacts:
             raise Expired("the detailed evidence for this review has expired")
         return values, manifest["expires_at"]
 
-    def one(self, owner: str, review: UUID, kind: str, field: str, value: Any) -> dict | None:
-        manifest = self.manifest(owner, review)
+    def one(self, owner: str, artifact: UUID, kind: str, field: str, value: Any) -> dict | None:
+        self.manifest(owner, artifact)
         row = self._db[kind].find_one(
             {
                 "owner": owner,
-                "review": str(review),
-                "attempt": manifest["attempt"],
+                "artifact": str(artifact),
                 f"value.{field}": value,
             }
         )
         return row["value"] if row else None
 
-    def discard(self, owner: str, review: UUID) -> None:
-        for name in ("manifests", *KINDS):
-            self._db[name].delete_many({"owner": owner, "review": str(review)})
+    def discard(self, owner: str, artifact: UUID) -> None:
+        """Remove what nobody will read. If that fails, it expires by itself."""
+        with suppress(PyMongoError):
+            for name in ("manifests", *KINDS):
+                self._db[name].delete_many({"owner": owner, "artifact": str(artifact)})

@@ -61,6 +61,18 @@ def test_a_review_is_claimed_pinned_and_published_once(database):
     done = database.get("alice", review)
     assert (done.state, done.title, done.findings) == ("completed", "Rename", 0)
     assert done.pins[0].head == "b" and done.result == EMPTY
+    assert database.artifact("alice", review) == claim.token
+    with pytest.raises(NotFound):
+        database.artifact("bob", review)
+
+
+def test_a_review_without_a_result_names_no_artifact(database):
+    review = submit(database)
+    with pytest.raises(Conflict):
+        database.artifact("alice", review)
+    database.finish(database.claim(LEASE), ReviewState.failed, failure="no")
+    with pytest.raises(Conflict):
+        database.artifact("alice", review)
 
 
 def test_reviews_are_invisible_to_other_owners(database):
@@ -228,33 +240,34 @@ def test_an_unmigrated_database_is_not_ready(empty_postgres):
 
 
 def test_artifacts_are_owner_scoped_and_hidden_until_complete(artifacts):
-    review = uuid4()
+    artifact = uuid4()
     nodes = [{"id": str(number)} for number in range(2500)]
     with pytest.raises(Expired):
-        artifacts.read("alice", review, "nodes")
-    artifacts.write("alice", review, uuid4(), {"nodes": nodes})
-    values, _ = artifacts.read("alice", review, "nodes")
-    assert values == nodes and artifacts.read("alice", review, "edges")[0] == []
-    assert artifacts.one("alice", review, "nodes", "id", "7") == {"id": "7"}
+        artifacts.read("alice", artifact, "nodes")
+    artifacts.write("alice", artifact, {"nodes": nodes})
+    values, _ = artifacts.read("alice", artifact, "nodes")
+    assert values == nodes and artifacts.read("alice", artifact, "edges")[0] == []
+    assert artifacts.one("alice", artifact, "nodes", "id", "7") == {"id": "7"}
     with pytest.raises(Expired):
-        artifacts.read("bob", review, "nodes")
+        artifacts.read("bob", artifact, "nodes")
 
 
 def test_an_interrupted_or_partly_expired_artifact_is_refused(artifacts, monkeypatch):
-    review = uuid4()
+    artifact = uuid4()
     monkeypatch.setattr(
         type(artifacts._db.manifests), "replace_one", lambda *a, **k: (_ for _ in ()).throw(OSError)
     )
     with pytest.raises(OSError):
-        artifacts.write("alice", review, uuid4(), {"nodes": [{"id": "1"}]})
+        artifacts.write("alice", artifact, {"nodes": [{"id": "1"}]})
     monkeypatch.undo()
     with pytest.raises(Expired):
-        artifacts.read("alice", review, "nodes")
-    artifacts.write("alice", review, uuid4(), {"nodes": [{"id": "2"}, {"id": "3"}]})
-    assert artifacts.read("alice", review, "nodes")[0] == [{"id": "2"}, {"id": "3"}]
+        artifacts.read("alice", artifact, "nodes")
+    artifact = uuid4()
+    artifacts.write("alice", artifact, {"nodes": [{"id": "2"}, {"id": "3"}]})
+    assert artifacts.read("alice", artifact, "nodes")[0] == [{"id": "2"}, {"id": "3"}]
     artifacts._db.nodes.delete_one({"value.id": "3"})
     with pytest.raises(Expired):
-        artifacts.read("alice", review, "nodes")
+        artifacts.read("alice", artifact, "nodes")
 
 
 # --- accounts -----------------------------------------------------------------
