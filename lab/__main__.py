@@ -11,8 +11,10 @@ import sys
 import time
 from pathlib import Path
 
+import httpx
+
 from .environment import PORT, ROOT, STATE, WINDOWS, Environment, LabError
-from .people import Person
+from .people import Person, typed
 from .simulator.core import MODES
 
 INTRODUCTION = """
@@ -30,7 +32,13 @@ In another terminal, from the repository:
   turul accounts link
   turul review 102 --profile backend
 
-Changes to try in 'backend': 101 to 106. 'python -m lab check' does all of this for you.
+Linking asks alice to agree once for each system, and to type two credentials:
+
+  aws         {key}, {secret}, {session}
+  personal    {model}
+
+'python -m lab check' links everything for alice and reviews three changes, so that only
+the sign-in is left. Changes to try in 'backend': 101 to 106.
 """
 
 CONTROLS = """
@@ -49,7 +57,12 @@ reset                           go back to the start, which also ends every sign
 
 
 def _introduce(lab: Environment) -> str:
+    aws, model = typed("alice", "aws"), typed("alice", "personal")
     return INTRODUCTION.format(
+        key=aws["access_key_id"],
+        secret=aws["secret_access_key"],
+        session=aws["session_token"],
+        model=model["token"],
         api=lab.api,
         simulator=lab.simulator,
         state=lab.state,
@@ -215,6 +228,15 @@ def main() -> int:
         options.run(options)
     except LabError as error:
         print(f"lab: {error}", file=sys.stderr)
+        return 1
+    except httpx.HTTPStatusError as error:
+        answer = error.response
+        print(
+            f"lab: {answer.url.path} answered {answer.status_code}: {answer.text}", file=sys.stderr
+        )
+        return 1
+    except httpx.HTTPError as error:
+        print(f"lab: {error}. 'python -m lab status' tells whether it runs", file=sys.stderr)
         return 1
     return 0
 

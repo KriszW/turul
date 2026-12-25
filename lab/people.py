@@ -13,6 +13,18 @@ FINAL = ("completed", "failed", "interrupted", "cancelled")
 DEVICE = "urn:ietf:params:oauth:grant-type:device_code"
 
 
+def typed(name: str, account: str) -> dict[str, str]:
+    """What a person types for an account that offers no sign-in."""
+    if account == "aws":
+        return {
+            "kind": "aws",
+            "access_key_id": f"sim-{name}-aws-token",
+            "secret_access_key": "simulated-aws-secret",
+            "session_token": "simulated-session",
+        }
+    return {"kind": "bearer", "token": f"sim-{name}-anthropic-token"}
+
+
 class Person:
     """``name`` is alice (reads everything), bob (not the storefront) or eve (nothing)."""
 
@@ -83,15 +95,8 @@ class Person:
                         "%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + answers[key]["expires_in"])
                     ),
                 }
-            elif account["accepts"] == ["aws"]:
-                body = {
-                    "kind": "aws",
-                    "access_key_id": f"sim-{self.name}-aws-token",
-                    "secret_access_key": "simulated-aws-secret",
-                    "session_token": "simulated-session",
-                }
             else:
-                body = {"kind": "bearer", "token": f"sim-{self.name}-anthropic-token"}
+                body = typed(self.name, account["name"])
             self.ask("PUT", f"/v1/accounts/{account['name']}", json=body).raise_for_status()
             linked.append(account["name"])
         return linked
