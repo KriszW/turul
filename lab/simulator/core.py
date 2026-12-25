@@ -254,6 +254,18 @@ def _deny(sim: Simulator, request: Request) -> Response:
     return reply({})
 
 
+@route("POST", r"/control/sign-out")
+def _sign_out(sim: Simulator, request: Request) -> Response:
+    """End a person's provider sign-ins early, for good unless they are ``renewable``."""
+    body = request.json()
+    for refresh, held in list(sim.renewals.items()):
+        if held["user"] == body["user"] and held["service"] != "oidc":
+            sim.sessions.pop(held["token"], None)
+            if not body.get("renewable"):
+                del sim.renewals[refresh]
+    return reply({})
+
+
 @route("POST", r"/control/fail")
 def _fail(sim: Simulator, request: Request) -> Response:
     sim.failures.append(request.json())

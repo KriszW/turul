@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import ssl
 import time
 from typing import Any
@@ -59,17 +60,20 @@ class Person:
         return self.ask("GET", url, params=params).raise_for_status().json()
 
     def link(self) -> list[str]:
-        """Link every account that is missing. One sign-in serves all that share it."""
+        """Link what is missing or has ended. One sign-in serves all that share it."""
         answers: dict[str, dict[str, Any]] = {}
         linked = []
         for account in self.get("/v1/accounts"):
-            if account["linked"]:
+            if account["linked"] and (account["renewable"] or not account["expires_at"]):
                 continue
             if details := account["sign_in"]:
-                key = details["token_url"]
+                key = json.dumps(details)
                 if key not in answers:
                     answers[key] = self._device(
-                        details["device_url"], key, details["client_id"], details["scope"]
+                        details["device_url"],
+                        details["token_url"],
+                        details["client_id"],
+                        details["scope"],
                     )
                 body = {
                     "kind": "bearer",

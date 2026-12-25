@@ -187,6 +187,35 @@ def test_expired_accounts_are_renewed_without_the_person(lab, person):
     assert accounts["orders"]["renewable"] and accounts["search"]["renewable"]
 
 
+def test_accounts_refused_before_they_expire_are_renewed_too(lab, person):
+    alice = person()
+    lab.control("sign-out", user="alice", renewable=True)
+    review = alice.review("backend", 102)
+    assert review["state"] == "completed", review["failure"]
+    assert not review["result"]["coverage"]["context_gaps"]
+    assert alice.link() == []
+
+
+def test_sign_ins_that_ended_are_asked_for_again(lab, person):
+    alice = person()
+    signed_in = {a["name"] for a in alice.get("/v1/accounts") if a["renewable"]}
+    lab.control("sign-out", user="alice")
+    review = alice.review("backend", 102)
+    assert review["state"] == "failed" and "again" in review["failure"], review["failure"]
+
+    def ended():
+        accounts = alice.get("/v1/accounts")
+        return {a["name"] for a in accounts if a["expires_at"] and not a["renewable"]}
+
+    # Two repositories share the sign-in, so finding out about one is enough for both.
+    assert {"orders", "search"} <= ended()
+    for name in signed_in:
+        refused = error(alice.ask("POST", f"/v1/accounts/{name}/check"))
+        assert refused == (403, "account_expired"), name
+    assert ended() == signed_in == set(alice.link()) and not ended()
+    assert alice.review("backend", 102)["state"] == "completed"
+
+
 def test_a_missing_context_system_is_a_gap_and_a_missing_source_a_failure(lab, person):
     alice = person()
     lab.control("fail", path="^/jira", status=500)

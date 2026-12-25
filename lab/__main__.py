@@ -184,7 +184,8 @@ def main() -> int:
         commands.add_parser(name, help=text).set_defaults(run=run)
     control = commands.add_parser("control", help="change how the simulated systems behave")
     control.add_argument(
-        "action", choices=["requests", "reset", "deny", "fail", "recover", "model", "live"]
+        "action",
+        choices=["requests", "reset", "deny", "sign-out", "fail", "recover", "model", "live"],
     )
     control.add_argument("values", nargs="*", metavar="name=value")
     control.set_defaults(run=_control)
