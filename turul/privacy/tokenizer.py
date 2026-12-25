@@ -9,12 +9,13 @@ is why ``tests/test_people.py`` states what is found and what is missed.
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Callable, Iterable
 from typing import Literal, NamedTuple
 
 from . import patterns
 from .names import AMBIGUOUS, GIVEN, NOBODY, ORDINARY, fold
-from .patterns import Detector, field_kind
+from .patterns import GROUP, ROLE, Detector, field_kind
 
 # Code has names such as ``token = read()`` that are not data, so it is treated with care.
 Style = Literal["text", "code"]
@@ -23,6 +24,8 @@ _WORD = re.compile(r"[^\W\d_]+(?:['\u2019-][^\W\d_]+)*")
 _BETWEEN = re.compile(r"[ \u00a0]|[ \u00a0][A-Z]\.[ \u00a0]")
 _CAMEL = re.compile(r"(?<!Mc)(?<!Mac)(?<!['\u2019-])\B[A-Z]")
 _ESCAPE = re.compile(r"\\u([0-9a-fA-F]{4})")
+# What directories add to a name: 'Kovács, Dóra (Legal)'.
+_SUFFIX = re.compile(r"\s*[(\[][^()\[\]]*[)\]]\s*$")
 _INVISIBLE = re.compile("[\u00ad\u200b-\u200f\u2060\ufeff]")
 
 # Matches of these can go on after the name, or not be a name at all.
@@ -34,6 +37,19 @@ _LOOSE = (
     patterns.SPEAKER,
 )
 _FULL = (patterns.CUE, patterns.SPEAKER)
+
+
+class _Flat(dict[int, str]):
+    """Letters without accents. Every one stays one, so that places in a text stay the same."""
+
+    def __missing__(self, code: int) -> str:
+        char = chr(code)
+        plain = fold(char)
+        self[code] = plain if len(plain) == 1 else char
+        return self[code]
+
+
+_FLAT = _Flat()
 
 
 class Person(NamedTuple):
@@ -66,10 +82,30 @@ class Tokenizer:
             self.learn(person)
 
     def learn(self, person: Person) -> None:
-        """Replace this person from now on, under every name they go by."""
-        token = self._person(person.name)
-        self._spell(person.name, token)
-        for alias in person.aliases:
+        """Replace this person from now on, under every name they go by.
+
+        Some senders have no name, or are not a person. Learning the words of
+        'Shop Support' would hide every 'support' in the text.
+        """
+        shared = False
+        name = _SUFFIX.sub("", person.name)
+        addresses = [part for part in (name, *person.aliases) if "@" in part]
+        boxes = [address.partition("@")[0] for address in addresses]
+        if "@" in name:
+            # 'klara.toth@shop.example' says how she is called, 'help.desk@' does not.
+            words = re.split(r"[._]", boxes[0])
+            name = " ".join(words) if len(words) > 1 and _given(words) else name
+        elif not _given(words := _WORD.findall(name)):
+            shared = any(map(_is_role, boxes))
+            if _is_role(name) or (shared and len(words) < 2):
+                return
+        token = self._person(name)
+        if shared:
+            # Either the name of a company or a person with a rare name: only as a whole.
+            self._remember(name, token)
+        else:
+            self._spell(name, token)
+        for alias in (person.name, *person.aliases):
             self._remember(alias, token)
 
     def __call__(self, text: str, style: Style = "text") -> tuple[str, int]:
@@ -199,8 +235,8 @@ class Tokenizer:
         if not plain or plain in NOBODY:
             return False
         if kind == "account":
-            return plain not in self._keep and not patterns.GROUP.search(value)
-        return kind != "person" or not patterns.GROUP.search(value)
+            return plain not in self._keep and not GROUP.search(value)
+        return kind != "person" or not GROUP.search(value)
 
     def _is_name(self, word: str) -> bool:
         """Whether a word can be part of a name: 'Kovács' or 'KOVACS', not 'OrderService'."""
@@ -217,7 +253,7 @@ class Tokenizer:
         while count < len(words) and self._is_name(words[count]):
             count += 1
         # 'Payments Team' stays whole, so that it is recognized as a group.
-        if count < len(words) and patterns.GROUP.search(words[count]):
+        if count < len(words) and GROUP.search(words[count]):
             count += 1
         return " ".join(words[:count]).rstrip(".")
 
@@ -232,11 +268,14 @@ class Tokenizer:
                 r"(?<![\w<])(?:" + "|".join(map(re.escape, longest)) + r")(?![\w>])", re.I
             )
 
-        def swap(match: re.Match[str]) -> str:
-            self._count += 1
-            return self._learned.get(match.group().lower(), "<person>")
-
-        return self._pattern.sub(swap, text)
+        # A name can be written without the accents it was learned with, and the other way.
+        flat = text if text.isascii() else text.translate(_FLAT)
+        parts, done = [], 0
+        for match in self._pattern.finditer(flat):
+            parts += [text[done : match.start()], self._learned.get(match[0].lower(), "<person>")]
+            done = match.end()
+        self._count += len(parts) // 2
+        return "".join([*parts, text[done:]])
 
     def _replace(self, kind: str, value: str) -> str:
         self._count += 1
@@ -255,7 +294,7 @@ class Tokenizer:
         """Remember the ways a name is written."""
         self._remember(name, token)
         words = _WORD.findall(name)
-        if len(words) < 2 or re.search(r"\d", name):
+        if len(words) < 2 or re.search(r"[\d@]", name):
             return
         self._remember(" ".join(words), token)
         self._remember(" ".join(reversed(words)), token)
@@ -281,7 +320,7 @@ class Tokenizer:
         """One token for a full name and for its parts, while only one person has them."""
         numbers = self._numbers.setdefault("person", {})
         # 'Anna Kovács', 'KOVACS, ANNA' and 'anna.kovacs' are one person, 'user1' and 'user2' two.
-        words = [] if re.search(r"\d", name) else sorted(map(fold, _WORD.findall(name)))
+        words = [] if re.search(r"[\d@]", name) else sorted(map(fold, _WORD.findall(name)))
         key = " ".join(words) or fold(name)
         if key not in numbers:
             owners = [self._people_with.get(word, set()) for word in words]
@@ -302,6 +341,14 @@ class Tokenizer:
         return f"<{kind}:{numbers.setdefault(plain, len(numbers) + 1)}>"
 
 
+def _given(words: Iterable[str]) -> bool:
+    return any(fold(word).split("-")[0] in GIVEN | AMBIGUOUS for word in words)
+
+
+def _is_role(name: str) -> bool:
+    return bool(GROUP.search(name) or ROLE.search(name))
+
+
 def _line_kind(name: str) -> str | None:
     kind = field_kind(name)
     return kind if kind in patterns.LINE_KINDS else None
@@ -316,7 +363,7 @@ def _within(match: re.Match[str], group: str | int, token: str, length: int | No
 
 
 def _readable(text: str) -> str:
-    """Without what hides letters: escapes in JSON logs and invisible characters."""
+    """Without what hides letters: escapes in JSON logs, invisible characters, loose accents."""
 
     def letter(match: re.Match[str]) -> str:
         char = chr(int(match[1], 16))
@@ -324,7 +371,7 @@ def _readable(text: str) -> str:
 
     if "\\u" in text:
         text = _ESCAPE.sub(letter, text)
-    return text if text.isascii() else _INVISIBLE.sub("", text)
+    return text if text.isascii() else unicodedata.normalize("NFC", _INVISIBLE.sub("", text))
 
 
 def contains_sensitive(text: str) -> bool:

@@ -234,5 +234,13 @@ SPEAKER = re.compile(
     r"(?:log|sign|see|find|open|pay|order|access|reach)))"
 )
 
+# Senders that are a function of a company. Their names are ordinary words.
+ROLE = re.compile(
+    r"(?i)(?:^|[\W_])(?:support|help ?desk|service|services|desk|office|info|hello|contact|sales"
+    r"|billing|invoices?|orders?|accounts?|accounting|finance|marketing|legal|privacy|security"
+    r"|hr|jobs|careers|press|news|newsletter|no[-_. ]?reply|donotreply|mailer|postmaster"
+    r"|webmaster|admin|alerts?|notifications?|updates|system|robot|automation|all|everyone)"
+    r"(?:$|[\W_])"
+)
 # A team is not a person, and who owns something is worth knowing.
 GROUP = re.compile(r"(?i)(?:^|[\W_])(?:team|squad|group|crew|department|guild|bot)s?(?:$|[\W_])")

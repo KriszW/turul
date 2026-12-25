@@ -6,6 +6,7 @@ has to move, and a limit cannot grow unnoticed.
 """
 
 import time
+import unicodedata
 
 import pytest
 
@@ -187,3 +188,48 @@ def test_large_logs_are_tokenized_in_reasonable_time():
     text, count = Tokenizer()(lines)
     assert count >= 20_000 and "user1.x" not in text
     assert time.perf_counter() - start < 20
+
+
+WORDS = "The shop support page is an example. Billing, legal and customer service answer. "
+
+
+@pytest.mark.parametrize(
+    "sender",
+    [
+        Person("support@shop.example"),
+        Person("Shop Support", ("support@shop.example",)),
+        Person("Customer Service", ("cs@shop.example",)),
+        Person("Example Shop", ("no-reply@shop.example",)),
+        Person("Billing"),
+        Person("Legal Team", ("legal@shop.example",)),
+        Person("help.desk@shop.example"),
+    ],
+)
+def test_a_sender_that_is_no_person_hides_no_words(sender):
+    text, _ = Tokenizer([sender])(WORDS + "support@shop.example wrote.")
+    assert text.startswith(WORDS) and "@" not in text
+
+
+@pytest.mark.parametrize(
+    "person",
+    [
+        Person("klara.toth@shop.example"),
+        Person("Tóth, Klára (Legal)", ("klara.toth@shop.example",)),
+        Person("Klára Tóth [External]", ("legal@shop.example",)),
+    ],
+)
+def test_a_person_is_known_from_an_address_or_a_directory_name(person):
+    text, _ = Tokenizer([person])(f"{WORDS}Tóth said so, and klara.toth@shop.example agreed.")
+    assert text.startswith(WORDS)
+    assert "Tóth" not in text and "klara" not in text
+
+
+def test_an_accent_that_is_a_character_of_its_own_hides_nobody():
+    text, count = Tokenizer()(unicodedata.normalize("NFD", "Then Dóra Kovács said yes."))
+    assert (text, count) == ("Then <person:1> said yes.", 1)
+
+
+def test_a_rare_name_at_a_shared_address_is_hidden_as_a_whole():
+    known = Tokenizer([Person("Bright Harbour", ("orders@harbour.example",))])
+    text, _ = known("Then Bright Harbour said yes. It was a bright day in the harbour.")
+    assert text == "Then <person:1> said yes. It was a bright day in the harbour."
