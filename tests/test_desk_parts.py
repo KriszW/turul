@@ -29,6 +29,9 @@ def test_what_a_question_names_is_looked_up_first():
         ("related", "OrderPlaced"),
     ]
     assert planned("Who calls POST /orders/{id}/cancel?")[0][0] == "related"
+    for now in ("Is production broken?", "Why are orders timing out?", "What was deployed?"):
+        assert planned(now) == [("state", "")]
+    assert planned("Why is an order written in one transaction?") == []
     # Numbers and long words alone are not names of anything.
     assert planned("Did 1234567 customers pay in February?") == []
 

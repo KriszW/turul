@@ -12,6 +12,7 @@ import re
 import threading
 from collections.abc import Callable, Collection, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, get_args
@@ -71,6 +72,13 @@ _CHANGE = re.compile(
     r"\b(changes?|pull requests?|merge requests?|prs?|mrs?)\s+[#!]?(\d{1,9})\b", re.I
 )
 _COMMIT = re.compile(r"\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b")
+# Questions about how things are now, rather than about why they are so.
+_NOW = re.compile(
+    r"\b(now|current(ly)?|today|yesterday|broken|down|outages?|incidents?|unhealthy|slow"
+    r"|running|runs|production|staging|fail(s|ed|ing|ures?)?|errors?|crash\w*|restart\w*"
+    r"|time ?outs?|tim(ed|ing) out|deploy\w*|releases?|released|builds?|versions?)\b",
+    re.I,
+)
 _NAME = re.compile(r"\b[A-Za-z]+(?:[A-Z][a-z0-9]+)+\b|\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b")
 
 
@@ -255,7 +263,7 @@ class Desk:
         passages = self.library.search(lookup.about, shelves, PASSAGES + 1) if shelves else []
         query = Search(tuple(words[:8]), since, until, MATCHES + 1)
         live = self._able(lookup, Searchable)
-        answers = self._each(live, lambda name: self._session.provider(name).search(query))
+        answers = self._each(live, lambda name: self._matches(name, query))
         items = [self._extract(found) for found in passages[:PASSAGES]]
         gaps = []
         cut = len(passages) > PASSAGES
@@ -268,6 +276,16 @@ class Desk:
                 self._fact(fact, passage(fact.text or "", words)) for fact in answer[:MATCHES]
             ]
         return Found(items=items, gaps=gaps, cut=cut)
+
+    def _matches(self, name: str, query: Search) -> list[Fact]:
+        """What a system finds. The best match comes with its remarks and links."""
+        provider: Any = self._session.provider(name)
+        found = provider.search(query)
+        if found:
+            # It may be gone a moment later. What was found is still true.
+            with suppress(TurulError):
+                found[0] = provider.item(found[0].reference)
+        return found
 
     def _extract(self, found: Extract) -> Item:
         return Item(
@@ -641,6 +659,8 @@ def opening(question: str) -> list[Lookup]:
     references += [f"change {match[2]}" for match in _CHANGE.finditer(question)]
     references += [f"commit {match.group()}" for match in _COMMIT.finditer(question)]
     found += [Lookup(tool="open", reference=item) for item in [*dict.fromkeys(references)][:4]]
+    if _NOW.search(question):
+        found.append(Lookup(tool="state"))
     names = [*exact(question), *(match.group() for match in _NAME.finditer(question))]
     names = [name for name in dict.fromkeys(names) if name not in references and " " not in name]
     return found + [Lookup(tool="related", about=name) for name in names[:3]]

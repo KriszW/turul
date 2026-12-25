@@ -2,7 +2,7 @@
 
 import pytest
 
-from turul.knowledge.passages import CHARACTERS, LINES, split, terms, vector, words
+from turul.knowledge.passages import CHARACTERS, LINES, keywords, split, terms, vector, words
 
 
 def test_names_are_found_whole_and_by_their_parts():
@@ -16,7 +16,7 @@ def test_names_are_found_whole_and_by_their_parts():
 
 def test_a_question_becomes_the_words_that_matter():
     assert terms("What does the refunds service do?") == ["'refund':*", "'servic':*"]
-    assert terms("Why are cancellations failing?") == ["'cancell':*", "'fail':*"]
+    assert terms("Why are cancellations failing?") == ["'cancel':*", "'fail':*"]
     assert terms("OrderPlaced") == ["'orderplac':*", "'order':*", "'plac':*"]
     assert terms("is it the") == [] == terms("")
     assert terms("id 42") == ["'id'", "'42'"]
@@ -61,3 +61,16 @@ def test_every_line_is_in_exactly_one_passage(text):
         assert p.text == "\n".join(lines[p.first - 1 : p.last])
         assert p.last - p.first < LINES
         assert len(p.text) <= CHARACTERS or p.first == p.last
+
+
+@pytest.mark.parametrize(
+    ("asked", "written"),
+    [("cancelled", "cancel"), ("orders", "order"), ("shipping", "ship"), ("running", "run")],
+)
+def test_other_forms_of_a_word_are_found(asked, written):
+    (word,) = keywords(asked)
+    assert written.startswith(word) and asked.startswith(word)
+
+
+def test_short_words_keep_their_last_letters():
+    assert keywords("billing passes") == ["bill", "pass"]

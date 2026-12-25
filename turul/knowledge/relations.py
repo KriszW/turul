@@ -239,7 +239,7 @@ class Relations:
             wanted = method.upper() if rest.startswith("/") else None
             return _ordered(link for link in self.links if _on_route(link, wanted, path))
         key = plain(name)
-        return _ordered(
+        found = _ordered(
             link
             for link in self.links
             if key
@@ -248,6 +248,8 @@ class Relations:
                 or any(end and key in end.names for end in (link.origin, link.target))
             )
         )
+        # The members of a type are the least interesting thing about it.
+        return sorted(found, key=lambda link: link.kind == "definition" and _member(link, key))
 
     def between(self, source: str | None = None) -> list[Link]:
         """What connects one repository with the others, or all of them."""
@@ -259,6 +261,10 @@ class Relations:
             and link.target
             and source in (None, link.origin.source, link.target.source)
         )
+
+
+def _member(link: Link, key: str) -> bool:
+    return not plain(link.name).endswith(key)
 
 
 def _on_route(link: Link, method: str | None, path: str) -> bool:

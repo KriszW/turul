@@ -163,3 +163,11 @@ def test_settings_are_linked_to_the_code_that_reads_them(world, relations):
     assert [(link.kind, link.origin.path, link.origin.first) for link in found] == [
         ("setting", "ledger/config.py", 2)
     ]
+
+
+def test_the_members_of_a_type_come_last(relations):
+    kinds = [(link.kind, link.name) for link in relations().about("OrderPlaced")]
+    first = kinds.index(("message", "orders.placed"))
+    assert ("definition", "OrderPlaced") in kinds[:first]
+    assert kinds.index(("definition", "OrderPlaced.OrderId")) > first
+    assert kinds[-1][0] == "definition" and "." in kinds[-1][1]

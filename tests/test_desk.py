@@ -96,6 +96,17 @@ def test_a_search_finds_code_documents_and_tickets(desk):
     assert not document.code and document.first >= 1 and document.total >= document.last
 
 
+def test_the_best_ticket_is_found_with_its_remarks(world, desk):
+    found = desk()
+    question = "May old services still read customerId after the rename to buyer?"
+    item = next(i for i in look(found, "search", about=question).items if i.place == "77")
+    assert "both names" in item.text
+    # Without the remarks there is still what the search itself found.
+    world.sim.failures.append({"path": "/workItems/77", "status": 503})
+    item = next(i for i in look(found, "search", about=question).items if i.place == "77")
+    assert "everywhere" in item.text and "both names" not in item.text
+
+
 def test_whatever_was_found_can_be_opened_again(desk):
     found = desk()
     for item in look(found, "search", about="cancel an order").items:

@@ -91,11 +91,20 @@ def _stem(word: str) -> str:
     if word.isascii() and word.isalpha():
         for ending, least in (("ations", 5), ("ation", 5), ("ings", 4), ("ing", 4), ("ies", 4)):
             if word.endswith(ending) and len(word) - len(ending) >= least:
-                return word[: -len(ending)]
+                return _single(word[: -len(ending)])
         for ending in ("es", "ed", "s", "e"):
             if word.endswith(ending) and len(word) - len(ending) >= 4:
-                return word[: -len(ending)]
+                return _single(word[: -len(ending)])
     return word
+
+
+def _single(word: str) -> str:
+    """Without a doubled last consonant, so that "cancelled" and "running" find "cancel" and "run".
+
+    Short words such as "bill" and "pass" are written that way themselves.
+    """
+    doubled = word[-1] == word[-2] and (len(word) > 4 or word[-1] not in "flsz")
+    return word[:-1] if doubled else word
 
 
 def split(path: str, text: str) -> list[Passage]:
