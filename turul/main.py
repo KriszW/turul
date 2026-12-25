@@ -89,11 +89,12 @@ def _open(settings: Settings) -> Parts:
         store.close()
         raise
     verify = tls(settings.ca_file)
-    accounts = Accounts(database, vault, settings.check_origin, verify)
+    signing_in = http_client(verify, 15, proxy=settings.proxy)
+    accounts = Accounts(database, vault, settings.check_origin, client=signing_in)
     env = ProviderEnv(
         verify=verify,
         check_origin=settings.check_origin,
-        client=http_client(verify),
+        client=http_client(verify, proxy=settings.proxy),
         p4_path=settings.p4_path,
     )
     gate = Gate(grants, accounts, env)
@@ -146,7 +147,9 @@ def _api(options: argparse.Namespace) -> None:
     except OSError:
         raise Invalid(f"cannot listen on {options.host} port {options.port}") from None
     parts = _open(settings)
-    oidc = Oidc(settings, tls(settings.ca_file)) if settings.oidc_issuer else None
+    verify = tls(settings.ca_file)
+    issuer = http_client(verify, 10, proxy=settings.proxy)
+    oidc = Oidc(settings, verify, issuer) if settings.oidc_issuer else None
     services = Services(
         settings=settings,
         context=parts.context,

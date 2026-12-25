@@ -64,6 +64,7 @@ class Settings(Contract):
     oidc_scope: str = "openid profile offline_access"
     allowed_origins: frozenset[str] = Field(default_factory=frozenset)
     ca_file: Path | None = None
+    proxy: str | None = None
     copilot_runtime: Path | None = None
     copilot_isolated: bool = False
     p4_path: str = "p4"
@@ -113,6 +114,7 @@ class Settings(Contract):
             "oidc_client_id": "TURUL_OIDC_CLIENT_ID",
             "oidc_scope": "TURUL_OIDC_SCOPE",
             "ca_file": "TURUL_CA_FILE",
+            "proxy": "TURUL_PROXY",
             "copilot_runtime": "TURUL_COPILOT_RUNTIME",
             "copilot_isolated": "TURUL_COPILOT_ISOLATED",
             "p4_path": "TURUL_P4_PATH",
@@ -124,6 +126,11 @@ class Settings(Contract):
         }
         values["postgres"] = need(env, "TURUL_POSTGRES")
         values["mongo"] = need(env, "TURUL_MONGO")
+        if env.get("TURUL_PROXY"):
+            try:
+                values["proxy"] = origin(env["TURUL_PROXY"])
+            except (Invalid, ValueError):
+                raise Invalid("TURUL_PROXY is an address such as http://egress:3128") from None
         if env.get("TURUL_ALLOWED_ORIGINS"):
             values["allowed_origins"] = frozenset(
                 origin(item.strip())

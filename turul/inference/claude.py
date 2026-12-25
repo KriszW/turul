@@ -59,6 +59,7 @@ class ClaudeAdapter:
                 trust_env=False,
                 follow_redirects=False,
                 verify=verify,
+                proxy=settings.proxy,
                 timeout=httpx2.Timeout(TIMEOUT, connect=15),
                 event_hooks={"request": [_only_needed_headers(key)]},
                 transport=transport,
@@ -84,7 +85,7 @@ class ClaudeAdapter:
         except anthropic.APITimeoutError:
             raise ModelError("the model did not answer in time") from None
         except anthropic.APIConnectionError as error:
-            if isinstance(error.__cause__, httpx2.ConnectError):
+            if isinstance(error.__cause__, (httpx2.ConnectError, httpx2.ProxyError)):
                 raise Rejected("the model service cannot be reached", temporary=True) from None
             raise ModelError("the connection to the model was lost") from None
         except (anthropic.AnthropicError, ValueError):

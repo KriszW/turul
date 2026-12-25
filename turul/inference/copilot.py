@@ -102,7 +102,7 @@ class _Exit(CopilotRequestHandler):
                 self._http.build_request("POST", request.url, headers=headers, content=body),
                 stream=True,
             )
-        except httpx.ConnectError:
+        except (httpx.ConnectError, httpx.ProxyError):
             return self._stop(Rejected("the model service cannot be reached", temporary=True))
         except httpx.TimeoutException:
             return self._stop(ModelError("the model did not answer in time"))
@@ -152,7 +152,11 @@ class CopilotAdapter:
         events: list[Any] = []
         with tempfile.TemporaryDirectory("-turul", ignore_cleanup_errors=True) as folder:
             async with httpx.AsyncClient(
-                trust_env=False, verify=verify, timeout=limits, transport=self._transport
+                trust_env=False,
+                verify=verify,
+                proxy=self._settings.proxy,
+                timeout=limits,
+                transport=self._transport,
             ) as http:
                 way_out = _Exit(self, http, system, payload, schema)
                 client = self._client(folder, way_out)
@@ -180,13 +184,16 @@ class CopilotAdapter:
 
     def _client(self, folder: str, way_out: _Exit) -> CopilotClient:
         runtime = self._settings.copilot_runtime
+        env = {name: value for name, value in os.environ.items() if name.upper() in ENVIRONMENT}
+        if self._settings.proxy:
+            env["HTTPS_PROXY"] = self._settings.proxy
         return CopilotClient(
             mode="empty",
             use_logged_in_user=False,
             github_token=None if self._options.endpoint else self._key,
             working_directory=folder,
             base_directory=folder,
-            env={name: value for name, value in os.environ.items() if name.upper() in ENVIRONMENT},
+            env=env,
             connection=RuntimeConnection.for_stdio(path=str(runtime)) if runtime else None,
             request_handler=way_out,
         )

@@ -15,7 +15,10 @@ def tls(ca_file: Path | None) -> ssl.SSLContext | bool:
 
 
 def http_client(
-    verify: ssl.SSLContext | bool = True, timeout: float = 20, connections: int = 64
+    verify: ssl.SSLContext | bool = True,
+    timeout: float = 20,
+    connections: int = 64,
+    proxy: str | None = None,
 ) -> httpx.Client:
     """No redirects, no ambient proxies or credentials, and no cookies.
 
@@ -26,6 +29,7 @@ def http_client(
         trust_env=False,
         follow_redirects=False,
         verify=verify,
+        proxy=proxy,
         cookies=CookieJar(DefaultCookiePolicy(allowed_domains=[])),
         timeout=httpx.Timeout(timeout, connect=5),
         limits=httpx.Limits(max_connections=connections),
