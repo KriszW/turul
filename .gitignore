@@ -1,0 +1,13 @@
+__pycache__/
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+build/
+
+# Generated local credentials and state
+.turul/
+lab/.state/
+
+clients/target/
+dist/

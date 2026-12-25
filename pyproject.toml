@@ -1,0 +1,57 @@
+[build-system]
+requires = ["setuptools>=80"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "turul"
+version = "0.2.0"
+description = "Self-hosted engineering context platform with evidence-based code review"
+requires-python = ">=3.12"
+license = { file = "LICENSE" }
+dependencies = [
+  "anthropic>=2.25,<3",
+  "cryptography>=46",
+  "fastapi>=0.168,<1",
+  "github-copilot-sdk>=1.0.35,<2",
+  "httpx>=0.29,<1",
+  "mcp>=2.4,<3",
+  "psycopg[binary]>=3.3,<4",
+  "pydantic>=2.14,<3",
+  "pyjwt[crypto]>=2.15,<3",
+  "pymongo>=4.20,<5",
+  "pyyaml>=6,<7",
+  "tree-sitter>=0.27,<0.28",
+  "tree-sitter-c-sharp>=0.25,<0.26",
+  "tree-sitter-go>=0.25,<0.26",
+  "tree-sitter-java>=0.23,<0.24",
+  "tree-sitter-javascript>=0.25,<0.26",
+  "tree-sitter-python>=0.25,<0.26",
+  "tree-sitter-typescript>=0.23,<0.24",
+  "uvicorn>=0.58,<1",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=9,<10", "ruff>=0.17,<0.18"]
+
+[tool.setuptools.packages.find]
+include = ["turul*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+markers = [
+  "integration: needs disposable PostgreSQL and MongoDB",
+  "runtime: needs the downloaded Copilot runtime",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S", "RUF"]
+ignore = ["S101", "B008", "RUF012"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S105", "S106", "S107", "S603", "S607"]
+"lab/*" = ["S105", "S106", "S107", "S603", "S607"]
