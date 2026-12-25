@@ -1,0 +1,125 @@
+"""Perforce adapter tests against recorded ``p4 -ztag -Mj`` output."""
+
+import json
+import subprocess
+
+import pytest
+from pydantic import ValidationError
+
+from tests.conftest import basic
+from turul.errors import Denied, NotFound, Unavailable
+from turul.providers.perforce import Perforce
+
+OPTIONS = {
+    "port": "ssl:perforce.example:1666",
+    "fingerprint": ":".join(["AB"] * 20),
+    "path": "//depot/ledger",
+}
+
+
+def lines(*rows):
+    return "\n".join(json.dumps(row) for row in rows).encode()
+
+
+def file(name, revision, digest, action="edit"):
+    return {
+        "depotFile": f"//depot/ledger/{name}",
+        "headRev": revision,
+        "headAction": action,
+        "digest": digest,
+        "fileSize": "3",
+    }
+
+
+ANSWERS = {
+    "changes -m1 -s submitted //depot/ledger/...": lines({"change": "12"}),
+    "changes -m1 -s submitted //depot/ledger/...@11": lines({"change": "11"}),
+    "changes -m1 -s submitted //depot/ledger/...@1": lines(
+        {"data": "no such changelist", "severity": 2, "generic": 17}
+    ),
+    "describe -S -s 12": lines({"change": "12", "status": "submitted", "desc": "Fix\nmore"}),
+    "describe -S -s 20": lines(
+        {"change": "20", "status": "pending", "desc": "Shelved", "depotFile0": "//x"}
+    ),
+    "describe -S -s 21": lines({"change": "21", "status": "pending", "desc": "Nothing shelved"}),
+    "fstat -Ol //depot/ledger/...@12": lines(
+        file("a.py", "2", "AA"), file("b.py", "1", "BB"), file("gone.py", "3", "", "delete")
+    ),
+    "fstat -Ol -Rs -e 20 //depot/ledger/...": lines(
+        {"desc": "Shelved"},
+        {"depotFile": "//depot/ledger/a.py", "action": "edit", "digest": "CC"},
+        {"depotFile": "//depot/ledger/b.py", "action": "delete"},
+        {"depotFile": "//depot/ledger/c.py", "action": "add", "digest": "DD"},
+    ),
+    "print -q //depot/ledger/a.py#2": b"one",
+    "print -q //depot/ledger/a.py@=20": b"two",
+}
+
+
+@pytest.fixture
+def depot(connect, monkeypatch):
+    commands = []
+
+    def process(self, args, environment, home):
+        commands.append((args, environment))
+        if args[0] == "trust":
+            return subprocess.CompletedProcess(args, 0, b"", b"")
+        key = " ".join(arg for arg in args if arg not in ("-ztag", "-Mj"))
+        if key not in ANSWERS:
+            denied = lines({"data": "You don't have permission for this operation", "severity": 3})
+            return subprocess.CompletedProcess(args, 1, denied, b"")
+        return subprocess.CompletedProcess(args, 0, ANSWERS[key], b"")
+
+    monkeypatch.setattr(Perforce, "_process", process)
+    provider = connect("perforce", OPTIONS, credential=basic("alice", "ticket-value"))
+    provider.commands = commands
+    return provider
+
+
+def test_submitted_revisions_are_pinned_changelists(depot):
+    depot.check()
+    change = depot.change(12)
+    assert (change.base, change.head, change.title) == ("11", "12", "Fix")
+    files = {entry.path: entry for entry in depot.files("12")}
+    assert set(files) == {"a.py", "b.py"}
+    assert depot.read("12", files["a.py"]) == b"one"
+
+
+def test_shelved_changes_overlay_a_pinned_base(depot):
+    change = depot.change(20)
+    assert (change.base, change.head) == ("12", "=20@12")
+    assert depot.resolve("=20") == depot.resolve("@=20") == "=20@12"
+    files = {entry.path: entry for entry in depot.files(change.head)}
+    assert set(files) == {"a.py", "c.py"}
+    assert files["a.py"].digest == "shelf:20:CC"
+    assert depot.read(change.head, files["a.py"]) == b"two"
+
+
+def test_missing_and_denied_revisions_fail_closed(depot):
+    for missing in ("1", "=21", "=x"):
+        with pytest.raises(NotFound):
+            depot.resolve(missing)
+    with pytest.raises(Denied):
+        depot.files("99")
+
+
+def test_the_ticket_travels_only_in_the_process_environment(depot):
+    depot.files("12")
+    for args, environment in depot.commands:
+        assert "ticket-value" not in " ".join(args)
+        assert environment["P4PASSWD"] == "ticket-value"
+        assert environment["P4CONFIG"] == ""
+
+
+def test_only_tls_servers_with_a_known_fingerprint_are_allowed(connect):
+    for change in ({"port": "perforce.example:1666"}, {"fingerprint": "unknown"}, {"path": "//"}):
+        with pytest.raises(ValidationError):
+            connect("perforce", OPTIONS | change, credential=basic("alice", "x"))
+
+
+def test_an_absent_client_is_reported_as_unavailable(connect):
+    provider = connect(
+        "perforce", OPTIONS, credential=basic("alice", "x"), p4_path="no-such-p4-binary"
+    )
+    with pytest.raises(Unavailable):
+        provider.check()
