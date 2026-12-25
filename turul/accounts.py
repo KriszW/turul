@@ -1,0 +1,144 @@
+"""Linked provider and model accounts, opened only for the person who linked them."""
+
+from __future__ import annotations
+
+import json
+import ssl
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+
+import httpx
+from pydantic import SecretStr
+
+from .contracts import Account, BearerCredential, Credential, DeviceSignIn
+from .errors import Denied, Invalid, NotFound, Unavailable
+from .identity import Principal
+from .storage import Database
+from .vault import Vault
+from .workspace import Context
+
+EARLY = timedelta(minutes=2)
+
+
+class Accounts:
+    def __init__(
+        self,
+        database: Database,
+        vault: Vault,
+        check_origin: Callable[[str], str],
+        verify: ssl.SSLContext | bool = True,
+        client: httpx.Client | None = None,
+    ):
+        self._database = database
+        self._vault = vault
+        self._check_origin = check_origin
+        self._client = client or httpx.Client(
+            trust_env=False, follow_redirects=False, verify=verify, timeout=15
+        )
+
+    def describe(self, principal: Principal, context: Context, names: list[str]) -> list[Account]:
+        """The accounts a person needs. ``names`` must already be granted to them."""
+        linked = self._database.accounts(principal.owner)
+        found = []
+        for name in names:
+            if definition := context.providers.get(name):
+                kind, purpose, sign_in = definition.kind, "provider", definition.sign_in
+                accepts = list(definition.adapter.accepts)
+            else:
+                model = context.models[name]
+                kind, purpose, sign_in = model.sdk, "model", None
+                accepts = ["bearer"] if model.credential == "user" else []
+            if accepts:
+                row = linked.get(name)
+                found.append(
+                    Account(
+                        name=name,
+                        kind=kind,
+                        purpose=purpose,
+                        accepts=accepts,
+                        linked=row is not None,
+                        expires_at=row["expires_at"] if row else None,
+                        renewable=bool(row and row["renewable"]),
+                        sign_in=sign_in,
+                    )
+                )
+        return found
+
+    def link(self, principal: Principal, context: Context, name: str, value: Credential) -> None:
+        definition = context.providers.get(name)
+        if definition:
+            accepts = definition.adapter.accepts
+            sign_in = definition.sign_in
+        elif name in context.models and context.models[name].credential == "user":
+            accepts, sign_in = ("bearer",), None
+        else:
+            raise NotFound("no such account")
+        if value.kind not in accepts:
+            raise Invalid(f"'{name}' accepts {' or '.join(accepts) or 'no'} credentials")
+        if value.expires_at and value.expires_at <= datetime.now(UTC):
+            raise Invalid("this credential has already expired")
+        renewable = bool(isinstance(value, BearerCredential) and value.refresh_token and sign_in)
+        sealed = self._vault.seal(principal.owner, name, value)
+        self._database.put_account(principal.owner, name, sealed, value.expires_at, renewable)
+
+    def unlink(self, principal: Principal, name: str) -> None:
+        if not self._database.drop_account(principal.owner, name):
+            raise NotFound("this account is not linked")
+
+    def open(self, owner: str, name: str, sign_in: DeviceSignIn | None = None) -> Credential:
+        """Decrypt a credential, renewing it first when it is about to expire."""
+        row = self._database.account(owner, name)
+        if row is None:
+            raise Denied(f"link an account for '{name}' first", "account_not_linked")
+        soon = datetime.now(UTC) + EARLY
+        if row["expires_at"] is None or row["expires_at"] > soon:
+            return self._vault.open(owner, name, row["sealed"])
+        if not (row["renewable"] and sign_in):
+            if row["expires_at"] > datetime.now(UTC):
+                return self._vault.open(owner, name, row["sealed"])
+            raise Denied(f"the account linked for '{name}' has expired", "account_expired")
+        with self._database.locked_account(owner, name) as locked:
+            if locked.row is None:
+                raise Denied(f"link an account for '{name}' first", "account_not_linked")
+            current = self._vault.open(owner, name, locked.row["sealed"])
+            if locked.row["expires_at"] and locked.row["expires_at"] > soon:
+                return current
+            assert isinstance(current, BearerCredential)
+            renewed = self._renew(name, current, sign_in)
+            sealed = self._vault.seal(owner, name, renewed)
+            locked.replace(sealed, renewed.expires_at, bool(renewed.refresh_token))
+            return renewed
+
+    def _renew(
+        self, name: str, current: BearerCredential, sign_in: DeviceSignIn
+    ) -> BearerCredential:
+        assert current.refresh_token
+        self._check_origin(sign_in.token_url)
+        try:
+            answer = self._client.post(
+                sign_in.token_url,
+                data={
+                    "grant_type": "refresh_token",
+                    "refresh_token": current.refresh_token.get_secret_value(),
+                    "client_id": sign_in.client_id,
+                },
+                headers={"Accept": "application/json"},
+            )
+            if answer.status_code >= 500:
+                raise Unavailable(f"the sign-in service for '{name}' is not available")
+            body = answer.json()
+        except (httpx.HTTPError, json.JSONDecodeError, UnicodeDecodeError):
+            raise Unavailable(f"the sign-in service for '{name}' is not available") from None
+        token = body.get("access_token") if isinstance(body, dict) else None
+        if answer.status_code != 200 or not isinstance(token, str) or not token:
+            raise Denied(f"sign in to '{name}' again", "account_expired")
+        lifetime = body.get("expires_in")
+        expires = None
+        if isinstance(lifetime, int | float) and lifetime > 0:
+            expires = datetime.now(UTC) + timedelta(seconds=lifetime)
+        fresh = body.get("refresh_token")
+        return BearerCredential(
+            token=SecretStr(token),
+            refresh_token=SecretStr(fresh) if isinstance(fresh, str) else current.refresh_token,
+            expires_at=expires,
+        )

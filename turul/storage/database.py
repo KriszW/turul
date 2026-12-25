@@ -1,0 +1,496 @@
+"""PostgreSQL: review jobs, results, linked accounts and the usage ledger."""
+
+from __future__ import annotations
+
+from contextlib import AbstractContextManager
+from datetime import datetime, timedelta
+from typing import Any
+from uuid import UUID, uuid4
+
+import psycopg
+from psycopg import sql
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+from psycopg_pool import ConnectionPool
+
+from ..contracts import (
+    Pin,
+    Review,
+    ReviewRequest,
+    ReviewResult,
+    ReviewState,
+    ReviewSummary,
+    UsageRow,
+    UsageTotal,
+)
+from ..errors import Conflict, Invalid, NotFound, Unavailable
+
+MIGRATIONS = [
+    """
+    create table reviews (
+        id uuid primary key,
+        owner text not null,
+        profile text not null,
+        title text not null default '',
+        state text not null default 'queued',
+        request jsonb not null,
+        submission text,
+        workspace_revision text not null,
+        pins jsonb not null default '[]',
+        result jsonb,
+        failure text,
+        findings integer,
+        created_at timestamptz not null default now(),
+        finished_at timestamptz,
+        expires_at timestamptz not null,
+        claim uuid,
+        claimed_until timestamptz,
+        inference_started boolean not null default false,
+        cancel_requested boolean not null default false,
+        attempts integer not null default 0
+    );
+    create index reviews_queue on reviews (created_at) where state = 'queued';
+    create index reviews_claims on reviews (claimed_until) where state = 'running';
+    create index reviews_owner on reviews (owner, created_at desc, id desc);
+    create unique index reviews_submission on reviews (owner, submission);
+
+    create table principals (
+        review_id uuid primary key references reviews on delete cascade,
+        identity jsonb not null
+    );
+
+    create table accounts (
+        owner text not null,
+        name text not null,
+        sealed bytea not null,
+        expires_at timestamptz,
+        renewable boolean not null default false,
+        updated_at timestamptz not null default now(),
+        primary key (owner, name)
+    );
+
+    create table calls (
+        id uuid primary key,
+        owner text not null,
+        review_id uuid not null,
+        phase text not null,
+        sdk text not null,
+        model text not null,
+        started_at timestamptz not null default now(),
+        status text not null default 'started',
+        input_tokens bigint,
+        output_tokens bigint,
+        cache_read_tokens bigint,
+        cache_write_tokens bigint,
+        ai_credits double precision,
+        estimated_usd double precision
+    );
+    create index calls_owner on calls (owner, started_at desc);
+
+    create table heartbeats (
+        worker text primary key,
+        seen_at timestamptz not null default now()
+    );
+    """,
+]
+RUNTIME_TABLES = ("reviews", "principals", "accounts", "calls", "heartbeats")
+
+
+def migrate(dsn: str, runtime_role: str | None = None, runtime_password: str | None = None) -> None:
+    """Apply pending migrations and grant the runtime role data access only."""
+    with psycopg.connect(dsn) as connection:
+        connection.execute("select pg_advisory_xact_lock(7281)")
+        connection.execute("create table if not exists schema_version (version integer not null)")
+        row = connection.execute("select max(version) from schema_version").fetchone()
+        done = row[0] if row and row[0] is not None else 0
+        if done > len(MIGRATIONS):
+            raise Invalid("the database was created by a newer Turul")
+        for number, statements in enumerate(MIGRATIONS[done:], done + 1):
+            connection.execute(statements)
+            connection.execute("insert into schema_version values (%s)", (number,))
+        if runtime_role:
+            role = sql.Identifier(runtime_role)
+            exists = connection.execute(
+                "select 1 from pg_roles where rolname = %s", (runtime_role,)
+            ).fetchone()
+            verb = sql.SQL("alter" if exists else "create")
+            connection.execute(
+                sql.SQL("{} role {} login password {}").format(
+                    verb, role, sql.Literal(runtime_password or "")
+                )
+            )
+            tables = sql.SQL(", ").join(map(sql.Identifier, RUNTIME_TABLES))
+            connection.execute(
+                sql.SQL("grant select, insert, update, delete on {} to {}").format(tables, role)
+            )
+            connection.execute(sql.SQL("grant select on schema_version to {}").format(role))
+
+
+class Claim:
+    """A leased job. ``token`` fences every later write by this worker."""
+
+    def __init__(self, row: dict[str, Any]):
+        self.id: UUID = row["id"]
+        self.owner: str = row["owner"]
+        self.token: UUID = row["claim"]
+        self.request = ReviewRequest.model_validate(row["request"])
+        self.workspace_revision: str = row["workspace_revision"]
+        self.identity: dict[str, Any] = row["identity"]
+
+
+class Database:
+    def __init__(self, dsn: str, retention: timedelta = timedelta(days=14), size: int = 8):
+        self._retention = retention
+        self._pool = ConnectionPool(
+            dsn,
+            min_size=1,
+            max_size=size,
+            kwargs={"row_factory": dict_row, "connect_timeout": 5},
+            open=False,
+            timeout=10,
+        )
+
+    def open(self) -> Database:
+        self._pool.open()
+        return self
+
+    def close(self) -> None:
+        self._pool.close()
+
+    def _connection(self) -> AbstractContextManager[psycopg.Connection]:
+        return self._pool.connection()
+
+    def _one(self, query: str, values: Any = ()) -> dict[str, Any] | None:
+        with self._connection() as connection:
+            return connection.execute(query, values).fetchone()
+
+    def _run(self, query: str, values: Any = ()) -> int:
+        with self._connection() as connection:
+            return connection.execute(query, values).rowcount
+
+    def check(self) -> None:
+        try:
+            row = self._one("select max(version) as version from schema_version")
+        except (psycopg.Error, TimeoutError):
+            raise Unavailable("PostgreSQL is not ready") from None
+        if not row or row["version"] != len(MIGRATIONS):
+            raise Unavailable("the PostgreSQL schema has not been migrated")
+
+    # --- reviews --------------------------------------------------------------
+
+    def submit(
+        self,
+        owner: str,
+        identity: dict[str, Any],
+        request: ReviewRequest,
+        title: str,
+        workspace_revision: str,
+        submission: str | None = None,
+    ) -> UUID:
+        """Queue a review. Repeating a submission key returns the original review."""
+        review = uuid4()
+        body = request.model_dump(mode="json")
+        with self._connection() as connection:
+            row = connection.execute(
+                """insert into reviews
+                   (id, owner, profile, title, request, submission, workspace_revision, expires_at)
+                   values (%s, %s, %s, %s, %s, %s, %s, now() + %s)
+                   on conflict (owner, submission) do nothing returning id""",
+                (
+                    review,
+                    owner,
+                    request.profile,
+                    title,
+                    Jsonb(body),
+                    submission,
+                    workspace_revision,
+                    self._retention,
+                ),
+            ).fetchone()
+            if row is None:
+                row = connection.execute(
+                    "select id, request from reviews where owner = %s and submission = %s",
+                    (owner, submission),
+                ).fetchone()
+                assert row
+                if row["request"] != body:
+                    raise Conflict("this submission key was used for a different request")
+                return row["id"]
+            connection.execute("insert into principals values (%s, %s)", (review, Jsonb(identity)))
+        return review
+
+    def get(self, owner: str, review: UUID) -> Review:
+        row = self._one(
+            "select * from reviews where owner = %s and id = %s and expires_at > now()",
+            (owner, review),
+        )
+        if row is None:
+            raise NotFound("no such review")
+        return Review(
+            **_summary(row),
+            request=ReviewRequest.model_validate(row["request"]),
+            workspace_revision=row["workspace_revision"],
+            pins=[Pin.model_validate(pin) for pin in row["pins"]],
+            result=ReviewResult.model_validate(row["result"]) if row["result"] else None,
+        )
+
+    def list(
+        self, owner: str, limit: int, before: tuple[datetime, UUID] | None = None
+    ) -> list[ReviewSummary]:
+        created, review = before or (None, None)
+        with self._connection() as connection:
+            rows = connection.execute(
+                """select id, profile, title, state, created_at, finished_at, failure, findings
+                   from reviews
+                   where owner = %(owner)s and expires_at > now()
+                     and (%(created)s::timestamptz is null
+                          or (created_at, id) < (%(created)s, %(review)s::uuid))
+                   order by created_at desc, id desc limit %(limit)s""",
+                {"owner": owner, "created": created, "review": review, "limit": limit},
+            ).fetchall()
+        return [ReviewSummary(**_summary(row)) for row in rows]
+
+    def cancel(self, owner: str, review: UUID) -> None:
+        row = self._one(
+            """update reviews set
+                 cancel_requested = true,
+                 state = case when state = 'queued' then 'cancelled' else state end,
+                 finished_at = case when state = 'queued' then now() else finished_at end
+               where owner = %s and id = %s and state in ('queued', 'running') returning id""",
+            (owner, review),
+        )
+        if row is None:
+            self.get(owner, review)
+            raise Conflict("this review has already finished")
+
+    # --- worker ---------------------------------------------------------------
+
+    def claim(self, lease: timedelta) -> Claim | None:
+        """Lease the oldest queued review, after settling abandoned ones."""
+        with self._connection() as connection:
+            connection.execute(
+                """update reviews set
+                     state = case
+                       when cancel_requested then 'cancelled'
+                       when inference_started then 'interrupted'
+                       when attempts >= 3 then 'failed'
+                       else 'queued' end,
+                     failure = case
+                       when cancel_requested then null
+                       when inference_started then
+                         'The worker stopped after contacting a model. Submit again to retry.'
+                       when attempts >= 3 then 'The worker stopped repeatedly.' end,
+                     finished_at = case
+                       when cancel_requested or inference_started or attempts >= 3 then now() end,
+                     claim = null, claimed_until = null
+                   where id in (select id from reviews
+                                where state = 'running' and claimed_until < now()
+                                for update skip locked)"""
+            )
+            row = connection.execute(
+                """update reviews set state = 'running', claim = gen_random_uuid(),
+                     claimed_until = now() + %s, attempts = attempts + 1
+                   from principals
+                   where principals.review_id = reviews.id and reviews.id =
+                     (select id from reviews where state = 'queued' and expires_at > now()
+                      order by created_at limit 1 for update skip locked)
+                   returning reviews.*, principals.identity""",
+                (lease,),
+            ).fetchone()
+        return Claim(row) if row else None
+
+    def renew(self, claim: Claim, lease: timedelta) -> bool:
+        """Extend a lease. False means the job was cancelled or taken away."""
+        row = self._one(
+            """update reviews set claimed_until = now() + %s
+               where id = %s and claim = %s and state = 'running' returning cancel_requested""",
+            (lease, claim.id, claim.token),
+        )
+        return row is not None and not row["cancel_requested"]
+
+    def mark_inference(self, claim: Claim) -> bool:
+        """Record that a paid call may follow, unless the job was cancelled."""
+        return (
+            self._run(
+                """update reviews set inference_started = true
+                   where id = %s and claim = %s and state = 'running' and not cancel_requested""",
+                (claim.id, claim.token),
+            )
+            == 1
+        )
+
+    def pin(self, claim: Claim, pins: list[Pin], title: str) -> None:
+        self._run(
+            "update reviews set pins = %s, title = %s where id = %s and claim = %s",
+            (Jsonb([p.model_dump(mode="json") for p in pins]), title[:300], claim.id, claim.token),
+        )
+
+    def finish(
+        self,
+        claim: Claim,
+        state: ReviewState,
+        result: ReviewResult | None = None,
+        failure: str | None = None,
+    ) -> bool:
+        """Publish an outcome once, only while the lease is still ours."""
+        with self._connection() as connection:
+            done = connection.execute(
+                """update reviews set state = %s, result = %s, failure = %s, findings = %s,
+                     finished_at = now(), claim = null, claimed_until = null
+                   where id = %s and claim = %s and state = 'running'
+                     and (%s <> 'completed' or not cancel_requested)""",
+                (
+                    state,
+                    Jsonb(result.model_dump(mode="json")) if result else None,
+                    failure,
+                    len(result.findings) if result else None,
+                    claim.id,
+                    claim.token,
+                    state,
+                ),
+            ).rowcount
+        return done == 1
+
+    def heartbeat(self, worker: str) -> None:
+        self._run(
+            """insert into heartbeats values (%s, now())
+               on conflict (worker) do update set seen_at = now()""",
+            (worker,),
+        )
+
+    def workers_alive(self, within: timedelta) -> bool:
+        row = self._one(
+            "select exists(select 1 from heartbeats where seen_at > now() - %s) as ok", (within,)
+        )
+        return bool(row and row["ok"])
+
+    def purge(self) -> None:
+        self._run("delete from reviews where expires_at < now() and state <> 'running'")
+        self._run("delete from heartbeats where seen_at < now() - interval '1 day'")
+
+    # --- accounts -------------------------------------------------------------
+
+    def put_account(
+        self, owner: str, name: str, sealed: bytes, expires: datetime | None, renewable: bool
+    ) -> None:
+        self._run(
+            """insert into accounts (owner, name, sealed, expires_at, renewable)
+               values (%s, %s, %s, %s, %s)
+               on conflict (owner, name) do update set sealed = excluded.sealed,
+                 expires_at = excluded.expires_at, renewable = excluded.renewable,
+                 updated_at = now()""",
+            (owner, name, sealed, expires, renewable),
+        )
+
+    def account(self, owner: str, name: str) -> dict[str, Any] | None:
+        return self._one("select * from accounts where owner = %s and name = %s", (owner, name))
+
+    def accounts(self, owner: str) -> dict[str, dict[str, Any]]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "select name, expires_at, renewable from accounts where owner = %s", (owner,)
+            ).fetchall()
+        return {row["name"]: row for row in rows}
+
+    def drop_account(self, owner: str, name: str) -> bool:
+        return self._run("delete from accounts where owner = %s and name = %s", (owner, name)) == 1
+
+    def locked_account(self, owner: str, name: str) -> _LockedAccount:
+        """Serialize token renewal, because refresh tokens are often single use."""
+        return _LockedAccount(self._pool, owner, name)
+
+    # --- usage ----------------------------------------------------------------
+
+    def start_call(
+        self, call: UUID, owner: str, review: UUID, phase: str, sdk: str, model: str
+    ) -> None:
+        self._run(
+            """insert into calls (id, owner, review_id, phase, sdk, model)
+               values (%s, %s, %s, %s, %s, %s) on conflict (id) do nothing""",
+            (call, owner, review, phase, sdk, model),
+        )
+
+    def finish_call(self, call: UUID, status: str, usage: dict[str, Any]) -> None:
+        """Settle a call once. A repeated delivery of the same event changes nothing."""
+        names = (
+            "input_tokens",
+            "output_tokens",
+            "cache_read_tokens",
+            "cache_write_tokens",
+            "ai_credits",
+            "estimated_usd",
+        )
+        self._run(
+            """update calls set status = %s, input_tokens = %s, output_tokens = %s,
+                 cache_read_tokens = %s, cache_write_tokens = %s, ai_credits = %s,
+                 estimated_usd = %s
+               where id = %s and status = 'started'""",
+            (status, *(usage.get(name) for name in names), call),
+        )
+
+    def usage(self, owner: str, review: UUID | None, limit: int) -> list[UsageRow]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                """select id as call_id, review_id, phase, sdk, model, started_at, status,
+                     input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+                     ai_credits, estimated_usd
+                   from calls where owner = %s and (%s::uuid is null or review_id = %s)
+                   order by started_at desc, id limit %s""",
+                (owner, review, review, limit),
+            ).fetchall()
+        return [UsageRow.model_validate(row) for row in rows]
+
+    def usage_totals(self, owner: str, review: UUID | None) -> list[UsageTotal]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                """select sdk, model, count(*) as calls,
+                     count(*) filter (where input_tokens is null or output_tokens is null)
+                       as calls_without_usage,
+                     coalesce(sum(input_tokens), 0)::bigint as input_tokens,
+                     coalesce(sum(output_tokens), 0)::bigint as output_tokens,
+                     coalesce(sum(cache_read_tokens), 0)::bigint as cache_read_tokens,
+                     coalesce(sum(cache_write_tokens), 0)::bigint as cache_write_tokens,
+                     sum(ai_credits) as ai_credits, sum(estimated_usd) as estimated_usd,
+                     count(*) filter (where estimated_usd is null) as calls_without_estimate
+                   from calls where owner = %s and (%s::uuid is null or review_id = %s)
+                   group by sdk, model order by sdk, model""",
+                (owner, review, review),
+            ).fetchall()
+        return [UsageTotal.model_validate(row) for row in rows]
+
+
+class _LockedAccount:
+    def __init__(self, pool: ConnectionPool, owner: str, name: str):
+        self._context = pool.connection()
+        self._key = (owner, name)
+
+    def __enter__(self) -> _LockedAccount:
+        self._connection = self._context.__enter__()
+        self.row = self._connection.execute(
+            "select * from accounts where owner = %s and name = %s for update", self._key
+        ).fetchone()
+        return self
+
+    def __exit__(self, *details: Any) -> None:
+        self._context.__exit__(*details)
+
+    def replace(self, sealed: bytes, expires: datetime | None, renewable: bool) -> None:
+        self._connection.execute(
+            """update accounts set sealed = %s, expires_at = %s, renewable = %s, updated_at = now()
+               where owner = %s and name = %s""",
+            (sealed, expires, renewable, *self._key),
+        )
+
+
+def _summary(row: dict[str, Any]) -> dict[str, Any]:
+    names = (
+        "id",
+        "profile",
+        "title",
+        "state",
+        "created_at",
+        "finished_at",
+        "failure",
+        "findings",
+    )
+    return {name: row[name] for name in names}

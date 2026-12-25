@@ -1,0 +1,115 @@
+"""MongoDB: expiring graph and evidence artifacts, scoped to one owner and review."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import UUID
+
+import pymongo
+from pymongo.errors import PyMongoError
+
+from ..errors import Expired, Unavailable
+
+KINDS = ("nodes", "edges", "facts", "diffs")
+BATCH = 1000
+
+
+class Artifacts:
+    """Items are written first and the manifest last.
+
+    A manifest records how many items belong to the artifact, so an interrupted
+    write is invisible and a partly expired one is reported instead of truncated.
+    """
+
+    def __init__(
+        self, uri: str, database: str = "turul", retention: timedelta = timedelta(days=14)
+    ):
+        self._client: Any = pymongo.MongoClient(
+            uri, tz_aware=True, serverSelectionTimeoutMS=5000, appname="turul"
+        )
+        self._db = self._client.get_default_database(database)
+        self._retention = retention
+
+    def close(self) -> None:
+        self._client.close()
+
+    def check(self) -> None:
+        try:
+            self._db.command("ping")
+        except PyMongoError:
+            raise Unavailable("MongoDB is not ready") from None
+
+    def migrate(self) -> None:
+        for name in ("manifests", *KINDS):
+            self._db[name].create_index("expires_at", expireAfterSeconds=0)
+            self._db[name].create_index([("owner", 1), ("review", 1), ("order", 1)])
+        self._db.edges.create_index([("owner", 1), ("review", 1), ("value.origin", 1)])
+        self._db.edges.create_index([("owner", 1), ("review", 1), ("value.target", 1)])
+
+    def write(self, owner: str, review: UUID, attempt: UUID, items: dict[str, list[dict]]) -> None:
+        expires = datetime.now(UTC) + self._retention
+        try:
+            for kind in KINDS:
+                values = items.get(kind, [])
+                for start in range(0, len(values), BATCH):
+                    self._db[kind].insert_many(
+                        {
+                            "owner": owner,
+                            "review": str(review),
+                            "attempt": str(attempt),
+                            "order": start + offset,
+                            "expires_at": expires,
+                            "value": value,
+                        }
+                        for offset, value in enumerate(values[start : start + BATCH])
+                    )
+            self._db.manifests.replace_one(
+                {"owner": owner, "review": str(review)},
+                {
+                    "owner": owner,
+                    "review": str(review),
+                    "attempt": str(attempt),
+                    "expires_at": expires,
+                    "counts": {kind: len(items.get(kind, [])) for kind in KINDS},
+                },
+                upsert=True,
+            )
+        except PyMongoError:
+            raise Unavailable("review artifacts could not be stored") from None
+
+    def manifest(self, owner: str, review: UUID) -> dict[str, Any]:
+        try:
+            found = self._db.manifests.find_one({"owner": owner, "review": str(review)})
+        except PyMongoError:
+            raise Unavailable("review artifacts cannot be read") from None
+        if not found or found["expires_at"] < datetime.now(UTC):
+            raise Expired("the detailed evidence for this review has expired")
+        return found
+
+    def read(self, owner: str, review: UUID, kind: str) -> tuple[list[dict], datetime]:
+        manifest = self.manifest(owner, review)
+        query = {"owner": owner, "review": str(review), "attempt": manifest["attempt"]}
+        try:
+            values = [row["value"] for row in self._db[kind].find(query).sort("order", 1)]
+        except PyMongoError:
+            raise Unavailable("review artifacts cannot be read") from None
+        if len(values) != manifest["counts"][kind]:
+            raise Expired("the detailed evidence for this review has expired")
+        return values, manifest["expires_at"]
+
+    def one(self, owner: str, review: UUID, kind: str, field: str, value: Any) -> dict | None:
+        manifest = self.manifest(owner, review)
+        row = self._db[kind].find_one(
+            {
+                "owner": owner,
+                "review": str(review),
+                "attempt": manifest["attempt"],
+                f"value.{field}": value,
+            }
+        )
+        return row["value"] if row else None
+
+    def discard(self, owner: str, review: UUID) -> None:
+        for name in ("manifests", *KINDS):
+            self._db[name].delete_many({"owner": owner, "review": str(review)})
