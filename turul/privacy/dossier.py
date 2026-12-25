@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field, StringConstraints
 
 from ..contracts import Category, Contract, Rollout, Severity, Signal
 from ..errors import PrivacyViolation
-from .detect import contains_sensitive
+from .tokenizer import contains_sensitive
 
 
 def _alias(prefix: str) -> Any:

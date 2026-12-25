@@ -1,6 +1,5 @@
 """The boundary between what a person may read and what a model may receive."""
 
-from .detect import Tokenizer, contains_sensitive
 from .dossier import (
     Aliases,
     Dossier,
@@ -9,10 +8,12 @@ from .dossier import (
     VerifyAnswer,
     seal,
 )
+from .tokenizer import Person, Tokenizer, contains_sensitive
 
 __all__ = [
     "Aliases",
     "Dossier",
+    "Person",
     "ReviewAnswer",
     "Sealed",
     "Tokenizer",
