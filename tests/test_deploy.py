@@ -11,6 +11,7 @@ import shutil
 import socket
 import ssl
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import httpx
@@ -307,6 +308,75 @@ def test_an_upgrade_keeps_reviews_and_accounts(deployment, person):
     again = person("alice")
     assert again.get(f"/v1/reviews/{review['id']}")["result"] == review["result"]
     assert again.review("rules-only", 101)["state"] == "completed"
+
+
+def test_definitions_change_with_a_restart(deployment, person):
+    alice = person("alice")
+    profile = deployment.folder / "config" / "context" / "profiles" / "rules-only.yaml"
+    good = profile.read_text("utf-8")
+
+    def described():
+        found = alice.get("/v1/profiles")
+        return next(item["description"] for item in found if item["name"] == "rules-only")
+
+    before = described()
+    try:
+        profile.write_text(re.sub("(?m)^description:.*$", "description: Changed", good), "utf-8")
+        assert described() == before, "a running server keeps what it was checked with"
+        deployment.compose("restart", "api", "worker")
+        deployment.up()
+        assert described() == "Changed"
+        assert alice.review("rules-only", 102)["state"] == "completed"
+    finally:
+        profile.write_text(good, "utf-8", newline="\n")
+        deployment.compose("restart", "api", "worker")
+        deployment.up()
+    assert described() == before
+
+
+def test_more_workers_share_the_queue(deployment, person):
+    alice = person("alice")
+    try:
+        deployment.compose("up", "-d", "--wait", "--no-recreate", "--scale", "worker=3")
+        assert len(deployment.compose("ps", "-q", "worker").stdout.split()) == 3
+        with ThreadPoolExecutor(6) as pool:
+            done = [*pool.map(lambda _: alice.review("rules-only", 102), range(6))]
+        assert {review["state"] for review in done} == {"completed"}
+        logs = deployment.compose("logs", "--no-color", "worker").stdout
+        busy = {
+            line.split("|")[0].strip()
+            for line in logs.splitlines()
+            if any(review["id"] in line for review in done)
+        }
+        assert len(busy) > 1, "several workers took part"
+    finally:
+        deployment.up()
+
+
+def test_a_replaced_certificate_is_used_after_a_restart(deployment):
+    folder = deployment.folder
+    issue(folder / "renewed", "turul.test")
+    trust = ssl.create_default_context(cafile=folder / "renewed" / "ca.pem")
+
+    def served():
+        return httpx.get(f"{GATEWAY}/health", verify=trust, timeout=10).status_code
+
+    def use(source):
+        for name in ("server.pem", "server.key"):
+            target = folder / "secrets" / "tls" / name
+            target.chmod(0o644)
+            shutil.copy(folder / source / name, target)
+            target.chmod(0o444)
+        deployment.compose("restart", "gateway")
+        deployment.up()
+
+    with pytest.raises(httpx.ConnectError):
+        served()
+    try:
+        use("renewed")
+        assert served() == 200
+    finally:
+        use("issued")
 
 
 def test_a_backup_restores_a_lost_installation(deployment, person):
