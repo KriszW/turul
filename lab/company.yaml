@@ -1,0 +1,283 @@
+# What happened at a small synthetic shop, as its systems tell it.
+#
+# Nobody and nothing here is real. ``ago`` is in days before now. ``{email}`` and similar are
+# canaries: they belong to customers and must never reach a model.
+
+people:
+  dora: {name: Dóra Kovács, login: dkovacs, mail: dora.kovacs@shop.example}
+  marcus: {name: Marcus Feld, login: mfeld, mail: marcus.feld@shop.example}
+  priya: {name: Priya Raman, login: praman, mail: priya.raman@shop.example}
+
+# Oldest first. ``before`` is what files were before a commit: text, null for a file that did
+# not exist, or the number of a proposed change that has the same text.
+commits:
+  orders:
+    - who: marcus
+      ago: 320
+      message: Start the order service
+    - who: priya
+      ago: 151
+      message: |
+        Write an order and its totals in one transaction
+
+        During the database outage on the night of the spring sale we stored 31 orders without
+        totals, and the ledger never booked them. With one transaction there is either both or
+        nothing. See SHOP-7.
+      before:
+        src/OrderStore.cs: |
+          namespace Shop.Orders;
+
+          public class OrderStore
+          {
+              private readonly Database _database;
+
+              public OrderStore(Database database)
+              {
+                  _database = database;
+              }
+
+              public async Task<string> InsertAsync(string customerId, long totalCents)
+              {
+                  var id = Guid.NewGuid().ToString("n");
+                  await _database.ExecuteAsync("insert into orders values (@id)", id);
+                  await _database.ExecuteAsync("insert into order_totals values (@id)", id);
+                  return id;
+              }
+
+              public Task<Order> FindAsync(string id)
+              {
+                  return _database.SingleAsync("select * from orders where id = @id", id);
+              }
+
+              public Task SetStatusAsync(string id, string status)
+              {
+                  return _database.ExecuteAsync("update orders set status = @status", id, status);
+              }
+          }
+    - who: dora
+      ago: 92
+      message: |
+        Ask for a sign-in before an order is cancelled
+
+        A link in a confirmation mail was enough until now. See SHOP-12.
+      before:
+        src/OrdersController.cs: 102
+        docs/ordering.md: null
+    - who: priya
+      ago: 33
+      message: Test that placing an order publishes it
+      before:
+        tests/OrderServiceTests.cs: null
+  ledger:
+    - who: priya
+      ago: 210
+      message: |
+        Book every placed order in the journal
+
+        One entry at a time, because the bank export needs them in order.
+
+# What was said about proposed changes. Their files are in ``lab/shop``.
+changes:
+  orders:
+    101:
+      who: marcus
+      ago: 9
+      body: The platform team calls it buyer everywhere now, see work item 77.
+      remarks:
+        - who: priya
+          ago: 8.5
+          text: Shipping and the ledger read customerId from this event. Did you tell them?
+    102:
+      who: marcus
+      ago: 6
+      body: |
+        Support gets about ten calls a week from people who want to cancel. With this they can use
+        the link in their confirmation mail.
+      remarks:
+        - who: dora
+          ago: 5.8
+          about: [src/OrdersController.cs, 39]
+          text: |
+            Please keep the sign-in here. In spring Ilona Varga forwarded her confirmation mail and
+            a stranger cancelled her order with the link. That is why only staff may cancel.
+        - who: priya
+          ago: 5.5
+          text: |
+            I agree with Dóra. If we want this for customers, they have to sign in first. The
+            customer from SHOP-12 can still be reached at {phone} if you want to hear the story.
+    104:
+      who: marcus
+      ago: 3
+      body: The payment provider asked us to charge when the order is placed, not at night.
+
+# Tickets of the product backlog, in Jira.
+tickets:
+  SHOP-7:
+    title: The ledger misses the totals of some orders
+    type: Bug
+    status: Done
+    priority: Highest
+    who: priya
+    assignee: priya
+    ago: 150
+    labels: [ledger, orders]
+    text: |
+      31 orders of the spring sale have no totals, so the ledger did not book them. Marcus found
+      out that the database went away between two inserts.
+    links:
+      - [blocks, SHOP-15]
+    comments:
+      - who: priya
+        ago: 150.5
+        text: Fixed by writing both rows in one transaction. The missing entries were added by hand.
+  SHOP-12:
+    title: Protect order cancellation
+    type: Story
+    status: In Progress
+    priority: High
+    who: dora
+    assignee: marcus
+    ago: 5
+    labels: [orders, security]
+    text: Only staff may cancel. Asked by {email}.
+    links:
+      - [relates to, SHOP-15]
+    comments:
+      - who: dora
+        ago: 93
+        text: |
+          Ilona Varga called from {phone}. She forwarded her confirmation mail to a friend, it was
+          passed on, and somebody cancelled her order with the link.
+      - who: priya
+        ago: 92.5
+        text: The link has to go. Until customers can sign in, only our staff cancels orders.
+      - who: marcus
+        ago: 5
+        mentions: [dora]
+        text: I still want a way for customers to do this themselves. I opened change 102 for it.
+  SHOP-15:
+    title: Write down the refund deadline
+    type: Task
+    status: To Do
+    priority: Medium
+    who: dora
+    ago: 21
+    labels: [refunds]
+    text: |
+      The help pages do not say how long customers have to ask for their money back. Legal has to
+      decide first.
+    comments: []
+  SHOP-19:
+    title: Show the parcel number on the order page
+    type: Story
+    status: To Do
+    priority: Low
+    who: marcus
+    ago: 14
+    labels: [storefront, shipping]
+    text: Shipping publishes a label for each order. The storefront should show its number.
+    comments: []
+
+# Work items of the platform team, in Azure Boards.
+items:
+  77:
+    title: Rename customer to buyer
+    type: User Story
+    state: Closed
+    who: priya
+    assignee: marcus
+    ago: 9
+    tags: naming; events
+    text: <div>Use <b>buyer</b> everywhere.</div><p>All services.</p>
+    links:
+      - [Related, _apis/wit/workItems/81]
+      - [Pull Request, "vstfs:///Git/PullRequestId/shop%2forders%2f101"]
+    comments:
+      - who: priya
+        ago: 10
+        text: <div>Old consumers have to read <b>both names</b> until the end of the quarter.</div>
+  81:
+    title: Rebuild the search index without downtime
+    type: Bug
+    state: Active
+    who: marcus
+    ago: 40
+    tags: search
+    text: <div>Searches answer nothing for about four minutes during a rebuild.</div>
+    comments: []
+
+  # In another project, which the context files do not name.
+  90:
+    project: people
+    title: Plan the salaries of next year
+    type: Task
+    state: Active
+    who: dora
+    ago: 12
+    tags: ""
+    text: <div>Not for engineering.</div>
+    comments: []
+
+# The handbook, in Notion.
+pages:
+  page-ordering:
+    title: Ordering handbook
+    ago: 60
+    blocks:
+      - text: Orders are immutable.
+        inside:
+          - text: Nested rule.
+      - text: Cancelling keeps history.
+  page-oncall:
+    title: On-call handbook
+    ago: 45
+    blocks:
+      - type: heading_1
+        text: Orders time out
+      - type: bulleted_list_item
+        text: Look for a session that holds a lock on order_totals. Writers wait behind it.
+      - type: bulleted_list_item
+        text: End that session first. Rolling back does not release the lock.
+      - type: heading_1
+        text: The search index is empty
+      - type: bulleted_list_item
+        text: Wait four minutes if a rebuild is running. It is a known bug, work item 81.
+
+# What deployments say about the versions they brought.
+notes:
+  1.1.0: Asks for a sign-in before an order is cancelled.
+  1.2.0: Adds an index on order_totals so that the ledger can read totals faster.
+
+# What containers wrote, and what the cluster reported.
+pods:
+  - name: orders-api-5f7c9d-kq2wd
+    app: orders
+    ago: 4
+    container: api
+    lines:
+      - [1.5, "INFO Placed order 7d10 for {email} in 38 ms"]
+      - [0.6, "INFO Placed order 7e42 in 41 ms"]
+      - [0.248, "WARN Waiting for a lock on order_totals"]
+      - [0.247, "ERROR Timeout after 30000 ms while writing order_totals, order 8f2c of {email}"]
+      - [0.2, "ERROR Timeout after 30000 ms while writing order_totals, order 8f31, caller {ip}"]
+      - [0.05, "ERROR Timeout after 30000 ms while writing order_totals, order 8f77"]
+  - name: orders-api-5f7c9d-x8r5n
+    app: orders
+    ago: 4
+    container: api
+    before:
+      - [0.24, "ERROR Timeout after 30000 ms while writing order_totals, order 8f2e"]
+      - [0.231, "FATAL The connection pool is empty, stopping"]
+    lines:
+      - [0.23, "INFO Listening on port 8080"]
+      - [0.1, "ERROR Timeout after 30000 ms while writing order_totals, order 8f60"]
+  - name: mailer-6b8f4-7tqzp
+    app: mailer
+    ago: 20
+    container: mailer
+    lines:
+      - [0.3, "INFO Sent a confirmation to {email}"]
+events:
+  - [0.231, Warning, BackOff, Pod, orders-api-5f7c9d-x8r5n, 3, Back-off restarting the container]
+  - [0.255, Normal, ScalingReplicaSet, Deployment, orders-api, 1, Scaled up a replica set]
+  - [0.7, Normal, Pulled, Pod, mailer-6b8f4-7tqzp, 1, Container image already present]

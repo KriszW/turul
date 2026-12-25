@@ -114,7 +114,8 @@ class World:
         """Push files to the main branch, or to the branch of a numbered change."""
         found = self.repository(name)
         branch = f"change/{change}" if change else "main"
-        revision = found.commit(found.commits[found.branches[branch]] | files, branch)
+        parent = found.branches[branch]
+        revision = found.commit(found.commits[parent] | files, f"Update {branch}", parent)
         found.branches[branch] = revision
         if change:
             found.changes[change].head = revision

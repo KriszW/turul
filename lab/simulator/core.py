@@ -14,9 +14,11 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from .company import load_company, stamp
 from .repositories import Repository, load_shop
 
 
@@ -126,6 +128,7 @@ class Simulator:
         self.base_url = base_url
         self.lock = threading.RLock()
         self.shop: dict[str, Repository] = shop or load_shop()
+        self.company = load_company()
         self.clock: Callable[[], float] = time.time
         self.reset()
 
@@ -144,6 +147,10 @@ class Simulator:
             self.renewals: dict[str, dict[str, str]] = {}
             self.model: dict[str, Any] = {"mode": "careful"}
             self.live: dict[str, Any] = {}
+
+    def at(self, ago: float) -> datetime:
+        """The time some days before now."""
+        return stamp(self.clock(), ago)
 
     def client(self, **kwargs: Any) -> Any:
         """An in-memory httpx client connected to this simulator."""
