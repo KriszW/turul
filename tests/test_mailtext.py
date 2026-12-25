@@ -204,6 +204,9 @@ def test_a_subject_has_no_marks_of_answers(text, title):
 def test_large_messages_are_read_in_reasonable_time():
     before = datetime.now(UTC)
     page("<div>" * 20_000 + "x" * 200_000 + "<blockquote>" * 200)
+    # Every level makes a line longer, and every cell belongs to the same line.
+    page("<blockquote>a" * 70_000)
+    page("<td>a" * 200_000)
     text = "\n".join(["From: a", ":" * 200, "- " * 200, "> x y"] * 5000)
     conversation([mail(text), mail(text, hours=1)])
     people([mail("A" * 100_000 + " <"), mail("Aa " * 50_000)])

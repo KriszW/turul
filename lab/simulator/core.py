@@ -109,6 +109,7 @@ SERVICES = (
     "adx",
     "prometheus",
     "microsoft-mail",
+    "gmail",
     "anthropic",
 )
 MODES = (

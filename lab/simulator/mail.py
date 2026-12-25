@@ -1,11 +1,14 @@
-"""Mailboxes: Microsoft 365."""
+"""Mailboxes: Microsoft 365 and Gmail."""
 
 from __future__ import annotations
 
 import base64
+import hashlib
 import re
 from dataclasses import dataclass
 from datetime import datetime
+from email.headerregistry import Address
+from email.message import EmailMessage
 from html import escape
 from typing import Any
 
@@ -82,11 +85,11 @@ def _outlook(own: str, page: str, last: Letter | None) -> tuple[str, str]:
 STYLES = {"gmail": _gmail, "outlook": _outlook}
 
 
-def letters(sim: Simulator, box: str) -> list[Letter]:
+def letters(sim: Simulator, box: str, system: str = "microsoft-mail") -> list[Letter]:
     """Every mail in a mailbox, the oldest first."""
     found = []
     for name, thread in sim.company["mail"].items():
-        if box not in thread["in"]:
+        if box not in thread["in"] or thread.get("system", "microsoft-mail") != system:
             continue
         last = None
         for number, row in enumerate(thread["messages"]):
@@ -112,6 +115,31 @@ def letters(sim: Simulator, box: str) -> list[Letter]:
 
 def _named(who: Human) -> str:
     return f"{who.name} {who.mail}"
+
+
+def written(letter: Letter) -> EmailMessage:
+    """A mail as it travels between servers."""
+    mail = EmailMessage()
+    mail["From"] = _address(letter.who)
+    mail["To"] = [_address(who) for who in letter.to]
+    if letter.cc:
+        mail["Cc"] = [_address(who) for who in letter.cc]
+    mail["Subject"] = letter.subject
+    mail["Date"] = letter.at
+    mail["Message-ID"] = f"<{letter.id}@mail.example>"
+    before = [f"<{letter.thread}-{n}@mail.example>" for n in range(int(letter.id.split("-")[-1]))]
+    if before:
+        mail["In-Reply-To"] = before[-1]
+        mail["References"] = " ".join(before)
+    mail.set_content(letter.text)
+    mail.add_alternative(letter.html, subtype="html")
+    for name in letter.files:
+        mail.add_attachment(b"%PDF-", maintype="application", subtype="pdf", filename=name)
+    return mail
+
+
+def _address(who: Human) -> Address:
+    return Address(who.name, addr_spec=who.mail)
 
 
 # --- Microsoft 365 --------------------------------------------------------------
@@ -213,3 +241,79 @@ def graph_files(sim: Simulator, request: Request, owner: str, message: str) -> R
             files = [{"name": name, "isInline": False} for name in letter.files]
             return reply({"value": [*files, {"name": "image001.png", "isInline": True}]})
     raise Stop(404)
+
+
+# --- Gmail ----------------------------------------------------------------------
+
+_WORD = r"(?:\w+|\{\w+(?: \w+)+\})"
+GMAIL = re.compile(
+    rf"(?P<words>{_WORD}(?: {_WORD})*) -in:drafts"
+    r"(?: after:(?P<since>\d+))?(?: before:(?P<until>\d+))?"
+)
+LABELS = {"junkemail": "SPAM", "deleteditems": "TRASH", "drafts": "DRAFT"}
+
+
+def gmail_id(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()[:16]
+
+
+@route("GET", r"/gmail/v1/users/me/profile", "gmail")
+def gmail_profile(sim: Simulator, request: Request) -> Response:
+    return reply({"emailAddress": sim.company["people"][request.user].mail})
+
+
+@route("GET", r"/gmail/v1/users/me/messages", "gmail")
+def gmail_messages(sim: Simulator, request: Request) -> Response:
+    asked = GMAIL.fullmatch(request.one("q"))
+    if not asked or not 1 <= int(request.one("maxResults")) <= 500:
+        raise Stop(400)
+    since, until = int(asked["since"] or 0), int(asked["until"] or 2**40)
+    wanted = [{*re.findall(r"\w+", part)} for part in re.findall(_WORD, asked["words"])]
+    rows = []
+    for letter in letters(sim, request.user, "gmail")[::-1]:
+        # It knows words but not how they begin.
+        texts = f"{letter.subject} {_named(letter.who)} {letter.text}".casefold()
+        known = {*re.findall(r"\w+", texts)}
+        if (
+            letter.folder not in LABELS
+            and since < letter.at.timestamp() < until
+            and all(forms & known for forms in wanted)
+        ):
+            rows.append({"id": gmail_id(letter.id), "threadId": gmail_id(letter.thread)})
+    rows = rows[: int(request.one("maxResults"))]
+    return reply({"messages": rows} if rows else {"resultSizeEstimate": 0})
+
+
+def _payload(part: Any) -> dict[str, Any]:
+    found = {
+        "mimeType": part.get_content_type(),
+        "filename": part.get_filename() or "",
+        # Google decodes what is encoded in headers.
+        "headers": [{"name": name, "value": str(value)} for name, value in part.items()],
+    }
+    if part.is_multipart():
+        return found | {"parts": [_payload(inside) for inside in part.iter_parts()]}
+    raw = part.get_payload(decode=True)
+    if part.get_filename():
+        return found | {"body": {"attachmentId": gmail_id(part.get_filename()), "size": len(raw)}}
+    return found | {"body": {"data": base64.urlsafe_b64encode(raw).decode(), "size": len(raw)}}
+
+
+@route("GET", r"/gmail/v1/users/me/threads/([0-9a-f]+)", "gmail")
+def gmail_thread(sim: Simulator, request: Request, key: str) -> Response:
+    fields = request.one("fields")
+    if (request.one("format"), fields) != ("full", "messages(labelIds,internalDate,payload)"):
+        raise Stop(400)
+    # Drafts and deleted mails are a part of a conversation here.
+    rows = [
+        {
+            "labelIds": [LABELS.get(letter.folder, "INBOX")],
+            "internalDate": str(int(letter.at.timestamp() * 1000)),
+            "payload": _payload(written(letter)),
+        }
+        for letter in letters(sim, request.user, "gmail")
+        if gmail_id(letter.thread) == key
+    ]
+    if not rows:
+        raise Stop(404)
+    return reply({"messages": rows})

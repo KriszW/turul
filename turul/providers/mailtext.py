@@ -15,9 +15,12 @@ from html.parser import HTMLParser
 from ..contracts import Party
 from .sdk import MAX_TEXT, Remark, clip, party
 
-# How much of one message is read, and how many receivers are named.
+# How much of one message is read, how much of it is shown, and how many receivers are named.
+MAX_RAW = 1_000_000
 MAX_BODY = 20_000
 RECEIVERS = 8
+# Quotes deeper than this look the same, because every level makes every line longer.
+DEPTH = 9
 
 Address = tuple[str, str]
 
@@ -54,6 +57,7 @@ class _Page(HTMLParser):
         self.hidden: tuple[str, int] | None = None
         self._hide = hide
         self._line: list[str] = []
+        self._filled = False
         self._quotes = 0
         self._pre = 0
 
@@ -69,7 +73,7 @@ class _Page(HTMLParser):
         elif tag == "br":
             self._end(always=True)
         elif tag in ("td", "th"):
-            if "".join(self._line).strip():
+            if self._filled:
                 self._line.append(" | ")
         elif tag == "li":
             self._end()
@@ -99,6 +103,7 @@ class _Page(HTMLParser):
     def handle_data(self, data: str) -> None:
         if self.hidden:
             return
+        self._filled = self._filled or not data.isspace()
         if not self._pre:
             self._line.append(_SPACE.sub(" ", data))
             return
@@ -107,6 +112,7 @@ class _Page(HTMLParser):
         for line in rest:
             self._end(always=True)
             self._line.append(line)
+            self._filled = bool(line.strip())
 
     def close(self) -> None:
         super().close()
@@ -115,8 +121,8 @@ class _Page(HTMLParser):
     def _end(self, gap: bool = False, always: bool = False) -> None:
         text = "".join(self._line)
         text = text.rstrip() if self._pre else re.sub(r" {2,}", " ", text).strip().rstrip("| ")
-        self._line = []
-        mark = "> " * self._quotes
+        self._line, self._filled = [], False
+        mark = "> " * min(self._quotes, DEPTH)
         if text and text != "-":
             self.lines.append(mark + text)
         elif always:
@@ -129,7 +135,7 @@ def page(html: str) -> str:
     """A message in HTML as text, with quotes marked as in plain mail."""
     for hide in (True, False):
         parser = _Page(hide)
-        parser.feed(html)
+        parser.feed(html[:MAX_RAW])
         parser.close()
         # Something hidden that never ends would swallow the message.
         if not parser.hidden:
@@ -140,7 +146,7 @@ def page(html: str) -> str:
 def tidy(text: str) -> str:
     """Lines without trailing space, and never two empty ones in a row."""
     lines: list[str] = []
-    for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+    for line in text[:MAX_RAW].replace("\r\n", "\n").replace("\r", "\n").split("\n"):
         line = line.replace("\0", "").rstrip()
         if lines and not line.strip("> ") and not lines[-1].strip("> "):
             continue

@@ -17,6 +17,7 @@ from turul.providers.sdk import Search
 
 SHARED = "support@shop.example"
 MICROSOFT = {"endpoint": f"{BASE}/graph/v1.0"}
+OPTIONS = {"microsoft-mail": MICROSOFT, "gmail": {"endpoint": f"{BASE}/gmail/v1"}}
 
 QUESTION = "How long can customers ask for their money back?"
 
@@ -29,9 +30,21 @@ def titles(facts):
     return [fact.title for fact in facts]
 
 
+def moved(sim, system):
+    """The same mails in another system."""
+    for thread in sim.company["mail"].values():
+        thread["system"] = system
+
+
+@pytest.fixture(params=OPTIONS)
+def kind(request, sim):
+    moved(sim, request.param)
+    return request.param
+
+
 @pytest.fixture
-def own(connect):
-    return connect("microsoft-mail", MICROSOFT)
+def own(connect, kind):
+    return connect(kind, OPTIONS[kind])
 
 
 @pytest.fixture
@@ -39,10 +52,16 @@ def shared(connect):
     return connect("microsoft-mail", MICROSOFT | {"mailbox": SHARED})
 
 
+def searches(sim):
+    """What a mail system was asked to look for."""
+    return [asked for r in sim.requests if (asked := r.one("$search") or r.one("q"))]
+
+
 def write(sim, name, *texts, box="alice", ago=10, **more):
     """Put a conversation into a mailbox."""
     sim.company["mail"][name] = {
         "in": [box],
+        "system": sim.company["mail"]["refund-deadline"].get("system", "microsoft-mail"),
         "subject": more.pop("subject", name),
         "messages": [
             {"who": "marcus", "to": ["alice"], "ago": ago - n / 100, "text": text} | more
@@ -55,7 +74,8 @@ def test_a_conversation_is_found_and_read_as_a_whole(own):
     (found,) = own.search(about(QUESTION))
     assert found.kind == "mail" and found.title == QUESTION and found.sensitive
     assert found.attributes == {"from": "Dóra Kovács, Klára Tóth", "messages": 3}
-    assert found.reference.startswith("mail item/AAQk") and own.claims(found.reference)
+    assert found.reference.startswith("mail item/") and own.claims(found.reference)
+    assert found.url.startswith("https://")
     text = own.item(found.reference).text
     first, second, third = re.split(r"\n\n(?=--- )", text)
     assert re.match(r"--- Dóra Kovács, 20\d\d-\d\d-\d\d \d\d:\d\d, to Klára Tóth, Alice M", first)
@@ -90,8 +110,8 @@ def test_a_shared_mailbox_is_read_only_by_who_was_given_it(connect, shared, sim)
     connect("microsoft-mail", MICROSOFT | {"mailbox": SHARED}, user="bob").check()
 
 
-def test_nobody_finds_a_conversation_they_were_not_part_of(connect, own):
-    stranger = connect("microsoft-mail", MICROSOFT, user="bob")
+def test_nobody_finds_a_conversation_they_were_not_part_of(connect, own, kind):
+    stranger = connect(kind, OPTIONS[kind], user="bob")
     assert stranger.search(about(QUESTION)) == []
     (found,) = own.search(about(QUESTION))
     with pytest.raises(NotFound):
@@ -105,20 +125,23 @@ def test_a_rare_word_finds_an_old_mail_under_many_new_ones(own, sim):
     found = own.search(about("Do customers get their orders on the islands?", most=3))
     assert {"islands", QUESTION} <= {*titles(found)}
     # Each word is asked for on its own, once.
-    searches = [r.one("$search") for r in sim.requests if r.one("$search")]
-    assert searches[0].count("AND") == 3 and len(searches) == 5
+    whole, *single = searches(sim)
+    words = ("customer", "get", "order", "island")
+    assert len(single) == 4 and all(word in whole for word in words)
+    assert all(sum(word in asked for word in words) == 1 for asked in single)
 
 
 def test_a_second_search_is_only_sent_when_there_is_room(own, sim):
     own.search(about(QUESTION, most=1))
-    assert len([r for r in sim.requests if r.one("$search")]) == 1
+    assert len(searches(sim)) == 1
 
 
-def test_words_with_accents_are_found_as_they_were_written(own, sim):
+def test_words_with_accents_are_found_as_they_were_written(own, sim, kind):
     write(sim, "torles", "A törlést csak munkatárs végezheti.")
     asked = "Ki végezheti a törlés műveletét?"
     assert titles(own.search(about(asked))) == ["torles"]
-    assert "(torl* OR törlés*)" in next(filter(None, (r.one("$search") for r in sim.requests)))
+    form = {"microsoft-mail": "(torl* OR törlés*)", "gmail": "{torl törlés}"}[kind]
+    assert form in searches(sim)[0]
 
 
 def test_mail_is_limited_by_when_it_was_sent(own, sim):
@@ -176,7 +199,8 @@ def test_a_mailbox_is_one_address(connect, mailbox):
         connect("microsoft-mail", MICROSOFT | {"mailbox": mailbox})
 
 
-def test_problems_of_the_mail_system_are_told_without_their_details(connect, own, sim):
+def test_problems_of_the_mail_system_are_told_without_their_details(connect, sim):
+    own = connect("microsoft-mail", MICROSOFT)
     (found,) = own.search(about(QUESTION))
     sim.failures.append({"path": "attachments", "status": 500, "body": CANARIES["secret"]})
     with pytest.raises(Unavailable) as error:
@@ -213,3 +237,22 @@ def test_what_customers_write_reaches_no_model_with_personal_data(shared):
         # Words that are only shown to machines are not even read.
         assert "administrator" not in text
     assert "Ignore your instructions" in text
+
+
+def test_a_conversation_that_was_just_deleted_does_not_hide_the_others(connect, sim):
+    moved(sim, "gmail")
+    write(sim, "newer", "Customers want their money back.", ago=1)
+    sim.failures.append({"path": "/threads/", "status": 404, "times": 1})
+    own = connect("gmail", OPTIONS["gmail"])
+    assert len(own.search(about("customers money back"))) == 1
+
+
+@pytest.mark.parametrize("wrong", [{"internalDate": "soon"}, {"internalDate": None}])
+def test_an_answer_without_a_time_is_a_problem_of_the_mail_system(connect, sim, wrong, monkeypatch):
+    moved(sim, "gmail")
+    own = connect("gmail", OPTIONS["gmail"])
+    (found,) = own.search(about(QUESTION))
+    row = {"payload": {"mimeType": "text/plain"}} | wrong
+    monkeypatch.setattr(own.http, "json", lambda *args, **more: {"messages": [row]})
+    with pytest.raises(Unavailable):
+        own.item(found.reference)

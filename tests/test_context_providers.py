@@ -50,6 +50,7 @@ CASES = {
         "queries": {"latency": {"title": "Latency", "query": "up"}},
     },
     "microsoft-mail": {"endpoint": f"{BASE}/graph/v1.0"},
+    "gmail": {"endpoint": f"{BASE}/gmail/v1"},
 }
 
 

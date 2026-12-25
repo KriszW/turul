@@ -5,19 +5,22 @@ One provider file is one mailbox, so that a mailbox can be given, refused and mi
 
 from __future__ import annotations
 
+import base64
 import math
 import re
 from abc import abstractmethod
 from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
+from email import message as mime
 from functools import cached_property
 from typing import Any
 
 from pydantic import Field
 
 from ..contracts import Fact
-from ..errors import Denied, Invalid, NotFound
+from ..errors import Denied, Invalid, NotFound, Unavailable
+from .mailparts import message
 from .mailtext import Address, Message, conversation, in_order, page, people, person, subject, tidy
 from .sdk import (
     FactProvider,
@@ -41,9 +44,10 @@ SPARE = 5
 # How many messages of a conversation are read, and how many requests one mailbox gets at once.
 MESSAGES = 100
 AT_ONCE = 4
+MAX_PAGE = 32_000_000
 DAY = timedelta(days=1)
 
-# When the newest mail that was found in each conversation was sent.
+# The conversations that were found. The higher the number, the newer the mail that was found.
 type Hits = dict[str, float]
 # The messages of a conversation, and whether there are more.
 type Read = tuple[list[Message], bool]
@@ -153,7 +157,6 @@ class MicrosoftMail(Mailbox):
     kind = "microsoft-mail"
     options_model = MicrosoftMailOptions
     PAGE = 10
-    MAX_PAGE = 32_000_000
     FIELDS = (
         "id,subject,from,toRecipients,ccRecipients,receivedDateTime,isDraft,hasAttachments,"
         "parentFolderId,body,webLink"
@@ -231,7 +234,7 @@ class MicrosoftMail(Mailbox):
                     "$top": self.PAGE,
                     "$skip": len(rows),
                 },
-                max_bytes=self.MAX_PAGE,
+                max_bytes=MAX_PAGE,
             )
             found = items(answer, "value")
             rows += found
@@ -270,3 +273,93 @@ class MicrosoftMail(Mailbox):
             for file in items(answer, "value")
             if not pick(file, "isInline")
         )
+
+
+# --- Gmail ----------------------------------------------------------------------
+
+
+class GmailOptions(HttpOptions):
+    endpoint: str = "https://gmail.googleapis.com/gmail/v1"
+
+
+@register
+class Gmail(Mailbox):
+    """The mailbox of the person who asks. Google shares no other one with an application."""
+
+    kind = "gmail"
+    options_model = GmailOptions
+    DEPTH = 30
+    _KEY = re.compile(r"[0-9a-f]{1,32}")
+    _LEFT_OUT = frozenset(("DRAFT", "SPAM", "TRASH"))
+    _HEADERS = frozenset(
+        "from to cc subject date content-type content-disposition content-id".split()
+    )
+
+    def check(self) -> None:
+        self.http.json("/users/me/profile")
+
+    def _hits(self, searches: Sequence[Sequence[str]], query: Search) -> list[Hits]:
+        # Whole seconds, and it is not said whether these two are a part of the time.
+        times = [f"after:{int(query.since.timestamp()) - 1}"] if query.since else []
+        times += [f"before:{int(query.until.timestamp()) + 2}"] if query.until else []
+
+        def ask(words: Sequence[str]) -> Hits:
+            forms = [query.forms(word, whole=True) for word in words]
+            parts = [f"{{{' '.join(some)}}}" if len(some) > 1 else some[0] for some in forms]
+            answer = self.http.json(
+                "/users/me/messages",
+                params={"q": " ".join([*parts, "-in:drafts", *times]), "maxResults": LISTED},
+            )
+            hits: Hits = {}
+            # Only ids are listed, the newest one first. Without any, there is no list.
+            for place, row in enumerate(pick(answer, "messages", default=[])):
+                hits.setdefault(need(row, "threadId"), -place)
+            return hits
+
+        return _each(ask, searches)
+
+    def _read(self, keys: Sequence[str], files: bool = False) -> list[Read]:
+        return _each(lambda key: self._thread(key, files), keys)
+
+    def _thread(self, key: str, files: bool) -> Read:
+        if not self._KEY.fullmatch(key):
+            return [], False
+        try:
+            answer = self.http.json(
+                f"/users/me/threads/{key}",
+                params={"format": "full", "fields": "messages(labelIds,internalDate,payload)"},
+                max_bytes=MAX_PAGE,
+            )
+        except NotFound:
+            return [], False
+        rows = [
+            row
+            for row in items(answer, "messages")
+            if not self._LEFT_OUT.intersection(pick(row, "labelIds", default=[]))
+        ]
+        url = f"https://mail.google.com/mail/#all/{key}"
+        found = []
+        for row in rows[-MESSAGES:]:
+            try:
+                mail, at = self._mail(pick(row, "payload")), int(need(row, "internalDate")) / 1000
+            except ValueError:
+                raise Unavailable("a provider returned a mail that cannot be read") from None
+            found.append(message(mail, moment(at), url, files))
+        return found, len(rows) > MESSAGES
+
+    def _mail(self, row: Any, depth: int = 0) -> mime.Message:
+        """The mail as it was before Google took it apart, but without the files in it."""
+        mail = mime.Message()
+        for field in pick(row, "headers", default=[]):
+            name, value = pick(field, "name"), pick(field, "value")
+            if str(name).lower() in self._HEADERS:
+                mail[str(name)] = str(value)
+        if "content-type" not in mail:
+            mail["Content-Type"] = str(pick(row, "mimeType", default="text/plain"))
+        if (inside := pick(row, "parts")) and depth < self.DEPTH:
+            mail.set_payload([self._mail(part, depth + 1) for part in inside])
+        else:
+            data = str(pick(row, "body", "data", default=""))
+            raw = base64.urlsafe_b64decode(data + "=" * (-len(data) % 4))
+            mail.set_payload(raw.decode("ascii", "surrogateescape"))
+        return mail
