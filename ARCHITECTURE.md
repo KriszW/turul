@@ -267,7 +267,7 @@ Committed source, tickets, logs and telemetry are not stored. They are read agai
 whoever opens them. Uncommitted files are the exception: they exist nowhere else and
 stay with their review until it expires (D35). The target stores repository files and
 documents in the index (D61), so its database needs the same protection as the
-repositories. Tickets, logs and telemetry stay live, except
+repositories. Tickets, mail, logs and telemetry stay live, except
 for the tokenized excerpts that are kept with an answer until it expires (D66).
 
 ## Validation strategy
@@ -313,7 +313,7 @@ charge. A usage observer failure must not change the review.
 | 15 | Verification and MCP | Counterexample rejection, labeled replay and authorized agent output |
 | 16 | PII tokenizer for text | Canaries of every kind absent at both SDKs; measured misses; failure holds text back |
 | 17 | Lasting index | Only new content is read; nobody finds content outside their own listing |
-| 18 | Wider sources | Search, comments, history, schemas, logs and telemetry against simulators |
+| 18 | Wider sources | Search, comments, history, schemas, mail, logs and telemetry against simulators |
 | 19 | Questions | Cited answer, follow-up, "not found", lost access and hostile text |
 | 20 | Context packs and agent tools | Needed evidence within the size limit, through MCP |
 | 21 | Ask and explore in every interface | Whole journeys in the CLI, TUI and desktop |
