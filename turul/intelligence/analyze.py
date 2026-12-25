@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from .graph import SourceGraph
@@ -33,10 +33,19 @@ def supported(path: str) -> bool:
     return walker_for(path) is not None or is_manifest(path)
 
 
+Parse = Callable[[Sequence[tuple[str, bytes]], dict[str, str]], list[FileGraph]]
+
+
+def parse_here(files: Sequence[tuple[str, bytes]], settings: dict[str, str]) -> list[FileGraph]:
+    """For source that is trusted, such as fixtures. Reviews use ``isolated.Parsers``."""
+    return [parse_file(path, data, settings) for path, data in files]
+
+
 class Analyzer:
     """Parses each distinct file once, however many revisions contain it."""
 
-    def __init__(self) -> None:
+    def __init__(self, parse: Parse = parse_here) -> None:
+        self._parse_files = parse
         self._parsed: dict[tuple[str, str, str], FileGraph] = {}
 
     def pair(self, source: str, base: Snapshot, head: Snapshot) -> Analyzed:
@@ -68,15 +77,16 @@ class Analyzer:
     def _parse(self, snapshot: Snapshot) -> dict[str, FileGraph]:
         settings = _settings(snapshot.files)
         scope = repr(sorted(settings.items()))
-        found = {}
-        for path, data in snapshot.files.items():
-            if walker_for(path) is None:
-                continue
-            key = (path, hashlib.sha256(data).hexdigest(), scope)
-            if key not in self._parsed:
-                self._parsed[key] = parse_file(path, data, settings)
-            found[path] = self._parsed[key]
-        return found
+        keys = {
+            path: (path, hashlib.sha256(data).hexdigest(), scope)
+            for path, data in snapshot.files.items()
+            if walker_for(path)
+        }
+        fresh = [path for path, key in keys.items() if key not in self._parsed]
+        graphs = self._parse_files([(path, snapshot.files[path]) for path in fresh], settings)
+        for path, graph in zip(fresh, graphs, strict=True):
+            self._parsed[keys[path]] = graph
+        return {path: self._parsed[key] for path, key in keys.items()}
 
 
 def _broken(files: Mapping[str, FileGraph]) -> list[str]:
