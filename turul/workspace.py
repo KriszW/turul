@@ -81,6 +81,12 @@ class Context(Contract):
     models: dict[Slug, ModelFile]
     profiles: dict[Slug, ProfileFile]
 
+    def binding(self, name: str) -> str:
+        """Identifies what a provider name points at, so results can tell when it moves."""
+        found = self.providers[name]
+        target = [found.kind, found.options.model_dump(mode="json")]
+        return hashlib.sha256(json.dumps(target, sort_keys=True).encode()).hexdigest()[:24]
+
     def profile_providers(self, name: str) -> list[str]:
         """Every provider a profile reads, including sources behind document providers."""
         profile = self.profiles[name]

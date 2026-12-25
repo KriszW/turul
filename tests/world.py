@@ -1,0 +1,113 @@
+"""The lab context, its people and their linked accounts, connected in memory."""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+import yaml
+
+from lab.simulator import Simulator
+from tests.conftest import BASE
+from turul.access import Gate
+from turul.accounts import Accounts
+from turul.contracts import AwsCredential, BearerCredential
+from turul.identity import Grants, Principal
+from turul.providers.sdk import ProviderEnv
+from turul.vault import Vault
+from turul.workspace import Context, load_context
+
+LAB = Path(__file__).parent.parent / "lab" / "context"
+SERVICES = {
+    "azure-repos": "azure-devops",
+    "azure-boards": "azure-devops",
+    "azure-pipelines": "azure-devops",
+    "helm": "kubernetes",
+}
+
+
+class Shelf:
+    """Linked accounts in memory, for tests that are not about the database."""
+
+    def __init__(self):
+        self.rows = {}
+
+    def put_account(self, owner, name, sealed, expires, renewable):
+        self.rows[(owner, name)] = {
+            "sealed": sealed,
+            "expires_at": expires,
+            "renewable": renewable,
+        }
+
+    def account(self, owner, name):
+        return self.rows.get((owner, name))
+
+    def drop_account(self, owner, name):
+        return self.rows.pop((owner, name), None) is not None
+
+
+def copy_context(target: Path) -> Path:
+    shutil.copytree(LAB, target)
+    for path in target.rglob("*.yaml"):
+        path.write_text(path.read_text("utf-8").replace("https://localhost:9443", BASE), "utf-8")
+    return target
+
+
+class World:
+    def __init__(self, sim: Simulator, folder: Path, database=None):
+        self.sim = sim
+        self.folder = copy_context(folder / "context")
+        self.grants_file = folder / "grants.yaml"
+        self.context = self.load()
+        self.grant("alice")
+        self.grants = Grants(self.grants_file)
+        self.accounts = Accounts(
+            database or Shelf(), Vault([b"k" * 32]), lambda url: url, client=sim.client()
+        )
+        self.env = ProviderEnv(client=sim.client(), sleep=lambda seconds: None)
+        self.time = 0.0
+        self.gate = self.new_gate()
+
+    def new_gate(self) -> Gate:
+        return Gate(self.grants, self.accounts, self.env, lambda: self.time)
+
+    def load(self) -> Context:
+        return load_context(self.folder, lambda url: url, production=True)
+
+    def grant(self, *subjects: str, without: tuple[str, ...] = (), profiles=None) -> None:
+        names = [name for name in self.context.providers if name not in without]
+        every = list(self.context.profiles) if profiles is None else profiles
+        grants = [{"subject": s, "profiles": every, "providers": names} for s in subjects]
+        self.grants_file.write_text(yaml.safe_dump({"version": 1, "grants": grants}), "utf-8")
+
+    @staticmethod
+    def person(name: str = "alice") -> Principal:
+        return Principal(issuer="https://id.test", audience="turul", subject=name, method="oidc")
+
+    def link(self, person: str = "alice", without: tuple[str, ...] = ()) -> Principal:
+        """Link every account the way a person would, using their own tokens."""
+        principal = self.person(person)
+        for name, definition in self.context.providers.items():
+            if name in without or not definition.adapter.accepts:
+                continue
+            token = f"sim-{person}-{SERVICES.get(definition.kind, definition.kind)}-token"
+            value = BearerCredential(token=token)
+            if definition.adapter.accepts == ("aws",):
+                value = AwsCredential(
+                    access_key_id=token,
+                    secret_access_key="simulated-aws-secret",
+                    session_token="session",
+                )
+            self.accounts.link(principal, self.context, name, value)
+        return principal
+
+    def bindings(self, *names: str) -> dict[str, str]:
+        return {name: self.context.binding(name) for name in names}
+
+    def edit(self, path: str, old: str, new: str) -> None:
+        """Change a context file and load the workspace again."""
+        file = self.folder / path
+        text = file.read_text("utf-8")
+        assert old in text
+        file.write_text(text.replace(old, new), "utf-8")
+        self.context = self.load()
