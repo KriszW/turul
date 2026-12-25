@@ -193,7 +193,7 @@ pub fn graph(graph: &GraphView) -> String {
             format!(
                 "{} {} {} ({}, {}:{})",
                 named(&edge.origin),
-                edge.kind.line(),
+                edge.relation(),
                 named(&edge.target),
                 edge.resolution,
                 edge.path.line(),

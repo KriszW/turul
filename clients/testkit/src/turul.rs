@@ -4,7 +4,7 @@
 //! text is hostile on purpose: whatever shows it must stay harmless.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 use serde_json::{Value, json};
 
@@ -189,7 +189,47 @@ fn answer(world: &mut World, request: &Request) -> Answer {
     {
         return Answer::error(401, "unauthenticated", "the token is not valid");
     }
+    if let Some(refused) = beyond_the_contract(request) {
+        return refused;
+    }
     api(world, request, &call)
+}
+
+/// Refuses numbers and names in a query that the real server would refuse too.
+fn beyond_the_contract(request: &Request) -> Option<Answer> {
+    static CONTRACT: LazyLock<Value> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../openapi.json")).expect("the contract is JSON")
+    });
+    let is_asked = |path: &str| {
+        let (path, asked) = (path.split('/'), request.path.split('/'));
+        path.clone().count() == asked.clone().count()
+            && path
+                .zip(asked)
+                .all(|(part, asked)| part.starts_with('{') || part == asked)
+    };
+    let mut paths = CONTRACT["paths"].as_object()?.iter();
+    let (_, methods) = paths.find(|(path, _)| is_asked(path))?;
+    let parameters = methods[request.method.to_lowercase()]["parameters"].as_array();
+    let known: Vec<_> = parameters.into_iter().flatten().collect();
+    for pair in request.query.split('&').filter(|pair| !pair.is_empty()) {
+        let name = pair.split('=').next().unwrap_or_default();
+        let Some(parameter) = known.iter().find(|known| known["name"] == name) else {
+            return Some(Answer::error(422, "invalid", &format!("{name}: unknown")));
+        };
+        let schema = &parameter["schema"];
+        if schema["type"] == "integer" {
+            let value = request.field(name)?.parse::<u64>().unwrap_or(u64::MAX);
+            let allowed = schema["minimum"].as_u64()?..=schema["maximum"].as_u64()?;
+            if !allowed.contains(&value) {
+                return Some(Answer::error(
+                    422,
+                    "invalid",
+                    &format!("{name}: {allowed:?}"),
+                ));
+            }
+        }
+    }
+    None
 }
 
 fn token(world: &mut World, request: &Request) -> Answer {
@@ -498,6 +538,8 @@ fn result() -> Value {
                  "status": "completed", "detail": ""},
                 {"phase": "review", "name": "concurrency", "model": "reviewer",
                  "status": "failed", "detail": "the model did not answer"},
+                {"phase": "review", "name": "data", "model": "reviewer",
+                 "status": "skipped", "detail": "nothing in this change to examine"},
             ],
             "unresolved_calls": 4,
             "context_gaps": ["builds: the build server did not answer"],
@@ -574,7 +616,7 @@ fn graph() -> Value {
             node("n2", "orders", "method", "OrdersController.Get", "changed"),
             node("n3", "storefront", "function", "loadOrder", "unchanged"),
         ],
-        "edges": [edge("n2", "n1", "serves", "exact"), edge("n3", "n1", "calls", "inferred")],
+        "edges": [edge("n2", "n1", "handles", "exact"), edge("n3", "n1", "request", "inferred")],
         "truncated": false,
         "expires_at": "2026-04-04T05:06:07Z",
     })

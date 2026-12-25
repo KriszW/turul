@@ -374,6 +374,7 @@ fn a_review_is_waited_for_and_shown() {
             "concurrency",
             "the build server did not answer",
             "Calls through reflection",
+            "not reviewed for data: nothing in this change to examine",
             "1 claim refuted",
         ],
     );
@@ -507,7 +508,7 @@ fn everything_about_a_review_can_be_shown() {
         ),
         (
             "graph 6f1c",
-            &["removed", "loadOrder calls GET /orders/{} (inferred"],
+            &["removed", "loadOrder requests GET /orders/{} (inferred"],
         ),
         (
             "usage",

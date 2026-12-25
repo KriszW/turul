@@ -1026,7 +1026,7 @@ impl App {
             ),
             Section::Usage => self.load(
                 |app| app.open.as_mut().map(|open| &mut open.usage),
-                move |client| client.usage(Some(id), 200),
+                move |client| client.usage(Some(id), 100),
                 |_| {},
             ),
         }

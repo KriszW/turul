@@ -5,7 +5,7 @@ use std::io::{BufRead, IsTerminal, Write as _};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use turul_sdk::accounts::{LinkGroup, LinkPlan};
-use turul_sdk::describe::{Remedy, count};
+use turul_sdk::describe::{NO_ACCOUNTS, Remedy, count};
 use turul_sdk::error::Result;
 use turul_sdk::models::{Account, CredentialKind, SignInMethod};
 use turul_sdk::requests::Credential;
@@ -217,7 +217,7 @@ fn list(accounts: &[Account], json: bool) -> Result<()> {
         return print_json(&accounts);
     }
     if accounts.is_empty() {
-        return print("This server needs no accounts.\n");
+        return print(&format!("{NO_ACCOUNTS}\n"));
     }
     let rows: Vec<_> = accounts
         .iter()

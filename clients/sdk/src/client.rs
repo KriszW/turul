@@ -588,7 +588,7 @@ impl Client {
             Details {
                 query: &[
                     ("review", review.map(|review| review.to_string())),
-                    ("limit", Some(limit.to_string())),
+                    ("limit", Some(limit.clamp(1, 100).to_string())),
                 ],
                 ..Details::default()
             },

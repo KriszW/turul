@@ -6,7 +6,7 @@ use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
 use turul_sdk::app::{Gate, Section, unfinished};
-use turul_sdk::describe::{count, short, when};
+use turul_sdk::describe::{NO_ACCOUNTS, count, short, when};
 use turul_sdk::git::Uncommitted;
 use turul_sdk::models::{ProfileSummary, ReviewState, Severity};
 use turul_sdk::text::clean_line;
@@ -397,7 +397,7 @@ impl Ui {
         }
         let accounts = self.app.accounts.value.as_deref().unwrap_or_default();
         if self.app.accounts.value.is_some() && accounts.is_empty() {
-            head.push(Line::from("This server needs no accounts."));
+            head.push(Line::from(NO_ACCOUNTS));
         }
         let mut foot = Vec::new();
         if let Some(account) = self.account() {

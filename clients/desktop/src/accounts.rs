@@ -3,6 +3,7 @@
 use eframe::egui;
 use egui::{Frame, RichText, Ui};
 use turul_sdk::app::Question;
+use turul_sdk::describe::NO_ACCOUNTS;
 use turul_sdk::models::Account;
 
 use crate::Window;
@@ -40,7 +41,7 @@ impl Window {
         }
         let accounts = self.app.accounts.value.clone().unwrap_or_default();
         if self.app.accounts.value.is_some() && accounts.is_empty() {
-            ui.label("This server needs no accounts.");
+            ui.label(NO_ACCOUNTS);
         }
         ui.add_space(4.0);
         let act = pane(ui, "accounts", |ui| {

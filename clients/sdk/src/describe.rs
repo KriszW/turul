@@ -7,7 +7,8 @@ use jiff::tz::TimeZone;
 use uuid::Uuid;
 
 pub use self::parts::{
-    AGENT_EVIDENCE, ESTIMATES, FILE_CUT, NO_CONTEXT, NO_GRAPH, NO_USAGE, NodeLink, Rank, tokens,
+    AGENT_EVIDENCE, ESTIMATES, FILE_CUT, NO_ACCOUNTS, NO_CONTEXT, NO_GRAPH, NO_USAGE, NodeLink,
+    Rank, tokens,
 };
 use crate::accounts::LinkPlan;
 use crate::error::{Error, Kind};
@@ -205,7 +206,7 @@ impl ReviewResult {
     pub fn gaps(&self) -> Vec<String> {
         let mut gaps = Vec::new();
         for pass in &self.coverage.passes {
-            if pass.status != PassStatus::Completed {
+            if pass.status == PassStatus::Failed {
                 let detail = pass.detail.line();
                 let detail = if detail.is_empty() {
                     detail
@@ -263,7 +264,30 @@ impl ReviewResult {
             }
             line
         }));
+        lines.extend(self.skipped());
         lines
+    }
+
+    /// Topics that nobody looked at, which is normal when a change does not touch them.
+    fn skipped(&self) -> Vec<String> {
+        let passes = &self.coverage.passes;
+        let mut reasons: Vec<(String, Vec<String>)> = Vec::new();
+        for pass in passes {
+            let mut same = passes.iter().filter(|other| other.name == pass.name);
+            if !same.all(|other| other.status == PassStatus::Skipped) {
+                continue;
+            }
+            let (reason, name) = (pass.detail.line(), pass.name.to_string());
+            match reasons.iter_mut().find(|(known, _)| *known == reason) {
+                Some((_, names)) if names.contains(&name) => {}
+                Some((_, names)) => names.push(name),
+                None => reasons.push((reason, vec![name])),
+            }
+        }
+        let skipped = |(reason, names): (String, Vec<String>)| {
+            format!("not reviewed for {}: {reason}", names.join(", "))
+        };
+        reasons.into_iter().map(skipped).collect()
     }
 }
 

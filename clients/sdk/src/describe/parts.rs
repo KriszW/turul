@@ -2,12 +2,13 @@
 
 use super::{count, lasted, thousands, when};
 use crate::models::{
-    Assessment, Diff, DiffFile, DiffRow, Evidence, Fact, Finding, GraphNode, GraphView, NodeChange,
-    ProfileSummary, Review, ReviewResult, Side, UsageReport, UsageRow, UsageTotal,
+    Assessment, Diff, DiffFile, DiffRow, Evidence, Fact, Finding, GraphEdge, GraphNode, GraphView,
+    NodeChange, ProfileSummary, Review, ReviewResult, Side, UsageReport, UsageRow, UsageTotal,
 };
 use crate::text::Text;
 
 pub const AGENT_EVIDENCE: &str = "Only this may reach a coding agent: no names, paths or source.";
+pub const NO_ACCOUNTS: &str = "There are no accounts for you to link on this server.";
 pub const NO_CONTEXT: &str = "This review looked at no tickets, builds, releases or telemetry.";
 pub const NO_GRAPH: &str = "This change is related to nothing Turul knows.";
 pub const NO_USAGE: &str = "No model was used.";
@@ -247,6 +248,21 @@ pub struct NodeLink<'a> {
     pub about: String,
 }
 
+impl GraphEdge {
+    /// What the origin does with the target, so that the three read as a sentence.
+    pub fn relation(&self) -> String {
+        let kind = self.kind.line();
+        let relation = match kind.as_str() {
+            "call" | "construct" | "read" | "request" | "use" => return kind + "s",
+            "publish" => "publishes",
+            // Messages flow from the topic to whoever subscribes.
+            "subscribe" => "reaches",
+            _ => return kind,
+        };
+        relation.into()
+    }
+}
+
 impl NodeLink<'_> {
     pub fn name(&self) -> String {
         let name = self.other.map(|node| node.name.line());
@@ -257,12 +273,12 @@ impl NodeLink<'_> {
 impl GraphView {
     /// What points at a node and what it points to, under a title each.
     pub fn links(&self, id: &Text) -> [(&'static str, Vec<NodeLink<'_>>); 2] {
-        let links = |other: fn(&crate::models::GraphEdge) -> (&Text, &Text)| {
+        let links = |other: fn(&GraphEdge) -> (&Text, &Text)| {
             let ends = self.edges.iter().map(move |edge| (other(edge), edge));
             ends.filter(|((own, _), _)| *own == id)
                 .map(|((_, other), edge)| NodeLink {
                     other: self.nodes.iter().find(|node| node.id == *other),
-                    about: format!("{} ({})", edge.kind.line(), edge.resolution),
+                    about: format!("{} ({})", edge.relation(), edge.resolution),
                 })
                 .collect()
         };
