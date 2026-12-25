@@ -1,0 +1,119 @@
+"""Synthetic people who use Turul the way its clients do: sign in, link, review."""
+
+from __future__ import annotations
+
+import ssl
+import time
+from typing import Any
+
+import httpx
+
+FINAL = ("completed", "failed", "interrupted", "cancelled")
+DEVICE = "urn:ietf:params:oauth:grant-type:device_code"
+
+
+class Person:
+    """``name`` is alice (reads everything), bob (not the storefront) or eve (nothing)."""
+
+    def __init__(self, name: str, api: str, verify: ssl.SSLContext | bool = True):
+        self.name = name
+        self.api = api
+        self.web = httpx.Client(verify=verify, trust_env=False, timeout=60)
+        self.token = ""
+
+    def close(self) -> None:
+        self.web.close()
+
+    # --- signing in -------------------------------------------------------------------
+
+    def _device(self, start: str, exchange: str, client: str, scope: str) -> dict[str, Any]:
+        """A device sign-in, where the person also visits the page and agrees."""
+        asked = self.web.post(start, data={"client_id": client, "scope": scope})
+        code = asked.raise_for_status().json()
+        page = code["verification_uri"]
+        agreed = self.web.post(page, data={"user_code": code["user_code"], "user": self.name})
+        agreed.raise_for_status()
+        form = {"grant_type": DEVICE, "device_code": code["device_code"], "client_id": client}
+        return self.web.post(exchange, data=form).raise_for_status().json()
+
+    def sign_in(self) -> Person:
+        about = self.web.get(f"{self.api}/v1/auth").raise_for_status().json()
+        well_known = f"{about['issuer']}/.well-known/openid-configuration"
+        issuer = self.web.get(well_known).raise_for_status().json()
+        answer = self._device(
+            issuer["device_authorization_endpoint"],
+            issuer["token_endpoint"],
+            about["client_id"],
+            about["scope"],
+        )
+        self.token = answer["access_token"]
+        return self
+
+    # --- using the API ----------------------------------------------------------------
+
+    def ask(self, method: str, path: str, **options: Any) -> httpx.Response:
+        headers = {"Authorization": f"Bearer {self.token}"} | options.pop("headers", {})
+        return self.web.request(method, f"{self.api}{path}", headers=headers, **options)
+
+    def get(self, url: str, **params: Any) -> Any:
+        return self.ask("GET", url, params=params).raise_for_status().json()
+
+    def link(self) -> list[str]:
+        """Link every account that is missing. One sign-in serves all that share it."""
+        answers: dict[str, dict[str, Any]] = {}
+        linked = []
+        for account in self.get("/v1/accounts"):
+            if account["linked"]:
+                continue
+            if details := account["sign_in"]:
+                key = details["token_url"]
+                if key not in answers:
+                    answers[key] = self._device(
+                        details["device_url"], key, details["client_id"], details["scope"]
+                    )
+                body = {
+                    "kind": "bearer",
+                    "token": answers[key]["access_token"],
+                    "refresh_token": answers[key]["refresh_token"],
+                    "expires_at": time.strftime(
+                        "%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + answers[key]["expires_in"])
+                    ),
+                }
+            elif account["accepts"] == ["aws"]:
+                body = {
+                    "kind": "aws",
+                    "access_key_id": f"sim-{self.name}-aws-token",
+                    "secret_access_key": "simulated-aws-secret",
+                    "session_token": "simulated-session",
+                }
+            else:
+                body = {"kind": "bearer", "token": f"sim-{self.name}-anthropic-token"}
+            self.ask("PUT", f"/v1/accounts/{account['name']}", json=body).raise_for_status()
+            linked.append(account["name"])
+        return linked
+
+    def submit(self, profile: str = "backend", change: int = 101, **more: Any) -> str:
+        body = {"profile": profile, "selection": {"change": change}, **more}
+        return self.ask("POST", "/v1/reviews", json=body).raise_for_status().json()["id"]
+
+    def submit_pending(self, profile: str, base: str, files: dict[str, str | None]) -> str:
+        """Ask for a review of files that were never committed, on top of ``base``."""
+        body = {
+            "profile": profile,
+            "selection": {"base": base, "head": base},
+            "pending": [{"path": path, "text": text} for path, text in files.items()],
+        }
+        return self.ask("POST", "/v1/reviews", json=body).raise_for_status().json()["id"]
+
+    def wait(self, review: str, seconds: float = 120) -> dict[str, Any]:
+        deadline = time.monotonic() + seconds
+        while True:
+            found = self.get(f"/v1/reviews/{review}")
+            if found["state"] in FINAL:
+                return found
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"the review is still {found['state']}")
+            time.sleep(0.2)
+
+    def review(self, *arguments: Any, **options: Any) -> dict[str, Any]:
+        return self.wait(self.submit(*arguments, **options))

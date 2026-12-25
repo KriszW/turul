@@ -8,6 +8,7 @@ build/
 # Generated local credentials and state
 .turul/
 lab/.state/
+lab/.state.log
 
 clients/target/
 dist/
