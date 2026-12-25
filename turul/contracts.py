@@ -233,6 +233,7 @@ class Pin(Contract):
 
 
 class PassReport(Contract):
+    phase: Literal["review", "verify"]
     name: Category
     model: str
     status: Literal["completed", "skipped", "failed"]
@@ -444,10 +445,17 @@ class AgentFinding(Contract):
     facts: list[Annotated[str, StringConstraints(pattern=r"^f\d{1,5}$")]]
 
 
+class AgentSource(Contract):
+    id: Annotated[str, StringConstraints(pattern=r"^s\d{1,3}$")]
+    role: Literal["primary", "related"]
+    changed: bool = False
+
+
 class AgentEvidence(Contract):
     """Closed-vocabulary evidence. It contains no names, paths, text or identifiers."""
 
     notice: Literal["names_paths_and_source_withheld"] = "names_paths_and_source_withheld"
+    sources: list[AgentSource]
     findings: list[AgentFinding]
     facts: list[dict[str, str | int | bool | list[str]]]
 
