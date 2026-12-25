@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio.constants
 import json
 import logging
 import os
@@ -168,6 +169,8 @@ def _api(options: argparse.Namespace) -> None:
             timeout_graceful_shutdown=STOP_SECONDS,
         )
     )
+    # Idle clients rarely answer the end of a TLS connection. Each would delay a restart.
+    asyncio.constants.SSL_SHUTDOWN_TIMEOUT = 2.0
     log.info("the API is starting")
     try:
         with suppress(KeyboardInterrupt):
