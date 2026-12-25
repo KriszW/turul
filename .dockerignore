@@ -6,6 +6,7 @@
 !lab/**
 !tests/**
 !clients/openapi.json
-!deploy/**
+!deploy/requirements.txt
+!deploy/egress/start.sh
 **/__pycache__
 lab/.state*
