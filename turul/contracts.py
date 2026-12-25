@@ -18,7 +18,7 @@ from pydantic import (
 )
 
 Slug = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9-]{0,47}$")]
-Ref = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9@][A-Za-z0-9._/@+-]{0,199}$")]
+Ref = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9@][A-Za-z0-9._/@=+-]{0,199}$")]
 TicketKey = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")]
 RepoPath = Annotated[str, StringConstraints(min_length=1, max_length=1024)]
 
@@ -299,8 +299,26 @@ class ReviewPage(Contract):
 # --- human-only detail ----------------------------------------------------
 
 
+Signal = Literal[
+    "work_open",
+    "work_done",
+    "build_passed",
+    "build_failed",
+    "build_running",
+    "release_succeeded",
+    "release_failed",
+    "release_pending",
+    "workload_ready",
+    "workload_degraded",
+]
+
+
 class Fact(Contract):
-    """One observation from a context provider, for the authorized person only."""
+    """One observation from a context provider, for the authorized person only.
+
+    Reviewers may only ever learn the closed ``signal`` and whether a changed
+    configuration key is among ``keys``.
+    """
 
     provider: Slug
     kind: str
@@ -308,6 +326,10 @@ class Fact(Contract):
     reference: str
     attributes: dict[str, str | int | float | bool | None] = Field(default_factory=dict)
     text: str | None = None
+    signal: Signal | None = None
+    source: Slug | None = None
+    keys: list[str] = Field(default_factory=list)
+    keys_complete: bool = False
     observed_at: datetime
     sensitive: bool = False
     redacted: int = 0
