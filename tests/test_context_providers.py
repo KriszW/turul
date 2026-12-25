@@ -49,6 +49,7 @@ CASES = {
         "endpoint": f"{BASE}/prometheus",
         "queries": {"latency": {"title": "Latency", "query": "up"}},
     },
+    "microsoft-mail": {"endpoint": f"{BASE}/graph/v1.0"},
 }
 
 

@@ -108,6 +108,7 @@ SERVICES = (
     "kubernetes",
     "adx",
     "prometheus",
+    "microsoft-mail",
     "anthropic",
 )
 MODES = (

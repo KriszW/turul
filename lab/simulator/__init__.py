@@ -3,6 +3,7 @@
 from . import (  # noqa: F401  (register routes)
     delivery,
     hosts,
+    mail,
     models,
     oidc,
     runtime,
