@@ -5176,7 +5176,6 @@ dependencies = [
  "keyring-core",
  "serde",
  "serde_json",
- "sha2 0.10.9",
  "turul-testkit",
  "ureq",
  "url",
@@ -5189,6 +5188,7 @@ dependencies = [
 name = "turul-testkit"
 version = "0.2.0"
 dependencies = [
+ "graviola",
  "rcgen",
  "rustls",
  "rustls-graviola",
