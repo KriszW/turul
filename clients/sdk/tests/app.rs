@@ -213,6 +213,26 @@ fn linking_everything_needs_one_sign_in_and_then_asks_for_the_rest() {
 }
 
 #[test]
+fn accounts_can_be_linked_before_their_list_is_there() {
+    for (asked, purpose) in [(names(&["code"]), "link code"), (vec![], "work-items")] {
+        let mut desk = desk();
+        desk.until("signed out", |app| matches!(app.gate, Gate::SignedOut));
+        let away = Answer::error(503, "unavailable", "away");
+        desk.turul.world().answer("GET /v1/accounts", away);
+        desk.app.sign_in();
+        desk.until("the failure", |app| app.accounts.error.is_some());
+        desk.turul.world().instead.clear();
+        desk.app.link(&asked);
+        desk.until("the question for these accounts", |app| {
+            let agreement = app.agreement.as_ref();
+            agreement.is_some_and(|agreement| agreement.purpose.contains(purpose))
+        });
+        assert!(desk.app.notice.is_none());
+        desk.until("the account", |app| app.linked().contains(&"code".into()));
+    }
+}
+
+#[test]
 fn accounts_are_checked_and_unlinked() {
     let mut desk = signed_in();
     desk.app.link(&names(&["code"]));

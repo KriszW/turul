@@ -218,15 +218,21 @@ impl Lab {
         let mut agreed = String::new();
         // A window may be read while it is drawn, or between two sign-ins.
         let mut quiet = 0;
-        until("done with the sign-ins", 90, || {
-            let shown = screen();
+        let mut shown = String::new();
+        let start = Instant::now();
+        while quiet < 6 {
+            assert!(
+                start.elapsed() < Duration::from_secs(90),
+                "never done with the sign-ins:\n{shown}"
+            );
+            std::thread::sleep(Duration::from_millis(250));
+            shown = screen();
             if let Some(code) = code(&shown).filter(|code| *code != agreed) {
                 self.agree(&shown, user);
                 agreed = code.to_owned();
             }
             quiet = if done(&shown) { quiet + 1 } else { 0 };
-            quiet == 6
-        });
+        }
     }
 
     /// One request, and what came back. The lab is close and simple, so nothing more is needed.

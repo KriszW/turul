@@ -638,9 +638,27 @@ impl App {
     /// Links accounts, or every missing one. Those that need a typed credential are
     /// asked about one at a time.
     pub fn link(&mut self, names: &[Text]) {
-        let accounts = self.accounts.value.as_deref().unwrap_or_default();
         let names: Vec<_> = names.iter().map(|name| name.raw().to_owned()).collect();
-        let plan = match LinkPlan::new(accounts, &names) {
+        if let Some(accounts) = &self.accounts.value {
+            let plan = LinkPlan::new(accounts, &names);
+            return self.link_by(plan);
+        }
+        // Somebody was faster than the list of accounts.
+        self.agree(
+            "Linking accounts".into(),
+            move |client, _, stop| {
+                let accounts = client.accounts()?;
+                if stop.is_stopped() {
+                    return Err(Error::stopped());
+                }
+                LinkPlan::new(&accounts, &names)
+            },
+            Self::link_by,
+        );
+    }
+
+    fn link_by(&mut self, plan: Result<LinkPlan>) {
+        let plan = match plan {
             Ok(plan) => plan,
             Err(error) => return self.complain(&error),
         };
