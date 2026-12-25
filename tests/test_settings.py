@@ -1,5 +1,4 @@
 import pytest
-from pydantic import ValidationError
 
 from turul.errors import Invalid
 from turul.settings import Settings, origin
@@ -37,12 +36,12 @@ def test_production_settings_accept_only_listed_https_origins():
     ],
 )
 def test_production_refuses_to_start_without_each_guard(missing):
-    with pytest.raises(ValidationError):
+    with pytest.raises(Invalid):
         Settings.from_env({k: v for k, v in PRODUCTION.items() if k != missing})
 
 
 def test_production_refuses_a_plain_http_issuer():
-    with pytest.raises(ValidationError):
+    with pytest.raises(Invalid):
         Settings.from_env(PRODUCTION | {"TURUL_OIDC_ISSUER": "http://login.example"})
 
 
@@ -59,6 +58,30 @@ def test_development_limits_plain_http_to_loopback():
 def test_ambiguous_origins_are_rejected(url):
     with pytest.raises(Invalid):
         origin(url)
+
+
+def test_connection_strings_can_come_from_mounted_files(tmp_path):
+    file = tmp_path / "postgres"
+    file.write_text("postgresql://from-file\n", "utf-8")
+    env = {k: v for k, v in BASE.items() if k != "TURUL_POSTGRES"}
+    found = Settings.from_env(env | {"TURUL_POSTGRES_FILE": str(file)})
+    assert found.postgres.get_secret_value() == "postgresql://from-file"
+    with pytest.raises(Invalid, match="either"):
+        Settings.from_env(BASE | {"TURUL_POSTGRES_FILE": str(file)})
+    with pytest.raises(Invalid, match="TURUL_POSTGRES is not set"):
+        Settings.from_env(env)
+    for content in (b"", b"\xff"):
+        file.write_bytes(content)
+        with pytest.raises(Invalid, match="TURUL_POSTGRES_FILE"):
+            Settings.from_env(env | {"TURUL_POSTGRES_FILE": str(file)})
+
+
+def test_mistakes_name_the_variable_and_never_the_value():
+    with pytest.raises(Invalid) as error:
+        Settings.from_env(BASE | {"TURUL_LEASE_SECONDS": "hunter2"})
+    assert "TURUL_LEASE_SECONDS" in error.value.message and "hunter2" not in error.value.message
+    with pytest.raises(Invalid, match="TURUL_CONTEXT is not set"):
+        Settings.from_env({k: v for k, v in BASE.items() if k != "TURUL_CONTEXT"})
 
 
 def test_connection_strings_are_not_shown_in_representations():

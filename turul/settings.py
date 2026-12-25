@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr, model_validator
+from pydantic import Field, SecretStr, ValidationError, model_validator
 
 from .contracts import Contract
 from .errors import Invalid
@@ -27,6 +27,27 @@ def origin(url: str) -> str:
 
 def is_loopback(url: str) -> bool:
     return urlsplit(url).hostname in ("127.0.0.1", "localhost", "::1")
+
+
+def secret(env: Mapping[str, str], name: str) -> str | None:
+    """A value from the environment, or from the file that ``<name>_FILE`` points at."""
+    if not (path := env.get(f"{name}_FILE")):
+        return env.get(name) or None
+    if env.get(name):
+        raise Invalid(f"set either {name} or {name}_FILE")
+    try:
+        value = Path(path).read_text("utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        raise Invalid(f"the file in {name}_FILE cannot be read") from None
+    if not value:
+        raise Invalid(f"the file in {name}_FILE is empty")
+    return value
+
+
+def need(env: Mapping[str, str], name: str) -> str:
+    if value := secret(env, name):
+        return value
+    raise Invalid(f"{name} is not set")
 
 
 class Settings(Contract):
@@ -83,8 +104,6 @@ class Settings(Contract):
         env = os.environ if env is None else env
         names = {
             "mode": "TURUL_MODE",
-            "postgres": "TURUL_POSTGRES",
-            "mongo": "TURUL_MONGO",
             "context": "TURUL_CONTEXT",
             "grants": "TURUL_GRANTS",
             "secrets": "TURUL_SECRETS",
@@ -103,10 +122,19 @@ class Settings(Contract):
         values: dict[str, object] = {
             field: env[name] for field, name in names.items() if env.get(name)
         }
+        values["postgres"] = need(env, "TURUL_POSTGRES")
+        values["mongo"] = need(env, "TURUL_MONGO")
         if env.get("TURUL_ALLOWED_ORIGINS"):
             values["allowed_origins"] = frozenset(
                 origin(item.strip())
                 for item in env["TURUL_ALLOWED_ORIGINS"].split(",")
                 if item.strip()
             )
-        return cls.model_validate(values)
+        try:
+            return cls.model_validate(values)
+        except ValidationError as error:
+            first = error.errors(include_input=False, include_url=False)[0]
+            where = names.get(str(first["loc"][0]), "settings") if first["loc"] else "settings"
+            if first["type"] == "missing":
+                raise Invalid(f"{where} is not set") from None
+            raise Invalid(f"{where}: {first['msg']}") from None
