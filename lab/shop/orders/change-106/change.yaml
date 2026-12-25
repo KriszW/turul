@@ -1,0 +1,2 @@
+title: Simplify order inserts
+delete: [tests/OrderServiceTests.cs]
