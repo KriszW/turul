@@ -78,6 +78,17 @@ class Material:
     # Every changed file, including those that cannot be analyzed.
     changes: list[dict]
     excluded: int
+    selected: dict[str, Selected]
+
+    def unchanged(self, places: Iterable[tuple[str, str]]) -> list[dict]:
+        """Rows for files that did not change but are needed to understand a finding."""
+        known = {(row["source"], row["path"]) for row in self.changes}
+        found = []
+        for source, path in sorted({*places} - known):
+            item = self.selected[source]
+            if (old := item.before.get(path)) and (new := item.after.get(path)):
+                found.append(_row(item, path, "unchanged", old, _place(item.head, new)))
+        return found
 
 
 def validate(context: Context, request: ReviewRequest) -> ProfileFile:
@@ -185,6 +196,7 @@ class Collector:
             sources=coverage,
             changes=changes,
             excluded=sum(match_any(change["path"], profile.exclude) for change in changes),
+            selected={item.name: item for item in selected},
         )
 
     # --- repositories -----------------------------------------------------------------
@@ -219,19 +231,22 @@ class Collector:
         """The content of one file, or None if it is too large to analyze."""
         (name, entry), revision = item
         self._alive()
+        return (name, entry), self.read(name, revision, entry)
+
+    def read(self, name: str, revision: str, entry: FileEntry) -> bytes | None:
         if entry.size is not None and entry.size > MAX_FILE:
-            return (name, entry), None
+            return None
         key = (self._owner, self._context.binding(name), entry.path, entry.digest)
         data = self._contents.get(key)
         if data is None:
             try:
                 data = self._session.source(name).read(revision, entry)
             except TooLarge:
-                return (name, entry), None
+                return None
             except TurulError as error:
                 raise named(name, error) from None
             self._contents.put(key, data)
-        return (name, entry), data if len(data) <= MAX_FILE else None
+        return data if len(data) <= MAX_FILE else None
 
     def _snapshot(
         self,
@@ -329,31 +344,34 @@ class Collector:
         return [fact for facts, _ in answers for fact in facts], gaps, contributors
 
 
+def _place(revision: str, entry: FileEntry | None) -> dict | None:
+    return entry and {"revision": revision, "digest": entry.digest}
+
+
+def _row(item: Selected, path: str, status: str, old: FileEntry | None, head: dict | None) -> dict:
+    return {
+        "source": item.name,
+        "path": path,
+        "status": status,
+        "base": _place(item.base, old),
+        "head": head,
+    }
+
+
 def _changes(item: Selected, pending: Mapping[str, PendingFile]) -> list[dict]:
     """Which files differ, without their text."""
-
-    def place(revision: str, entry: FileEntry | None) -> dict | None:
-        return entry and {"revision": revision, "digest": entry.digest}
-
     found = []
     for path in sorted({*item.before, *item.after, *pending}):
         old, new = item.before.get(path), item.after.get(path)
-        head = place(item.head, new)
+        head = _place(item.head, new)
         if path in pending:
             head = None if pending[path].text is None else {"pending": True}
         elif old and new and old.digest == new.digest:
             continue
         if old is None and head is None:
             continue
-        found.append(
-            {
-                "source": item.name,
-                "path": path,
-                "status": "added" if old is None else "removed" if head is None else "modified",
-                "base": place(item.base, old),
-                "head": head,
-            }
-        )
+        status = "added" if old is None else "removed" if head is None else "modified"
+        found.append(_row(item, path, status, old, head))
     return found
 
 

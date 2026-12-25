@@ -102,10 +102,16 @@ def graph(notebook: Notebook) -> tuple[list[dict], list[dict]]:
 
 def artifacts(outcome: Outcome, material: Material) -> dict[str, list[dict]]:
     nodes, edges = graph(outcome.notebook)
+    # A consumer that breaks usually did not change, so its file is worth showing too.
+    cited = {
+        (item.source, item.path)
+        for finding in (*outcome.findings, *outcome.signals, *outcome.dismissed)
+        for item in finding.evidence
+    }
     return {
         "nodes": nodes,
         "edges": edges,
-        "changes": material.changes,
+        "changes": material.changes + material.unchanged(cited),
         "evidence": [outcome.evidence.model_dump(mode="json")],
     }
 

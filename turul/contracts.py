@@ -290,6 +290,8 @@ class ReviewSummary(Contract):
     finished_at: datetime | None = None
     failure: str | None = None
     findings: int | None = None
+    # True when access to the sources cannot be confirmed now, so details are left out.
+    withheld: bool = False
 
 
 class Review(ReviewSummary):
@@ -350,7 +352,8 @@ class ContextReport(Contract):
 
 class DiffFile(Contract):
     path: str
-    status: Literal["added", "removed", "modified"]
+    # Unchanged files are listed when a finding points at them.
+    status: Literal["added", "removed", "modified", "unchanged"]
     findings: int
 
 
@@ -369,6 +372,8 @@ class Diff(Contract):
     selected: int | None
     rows: list[DiffRow]
     truncated: bool = False
+    # Why there is less to see than expected, for example for a binary file.
+    note: str | None = None
 
 
 class GraphNode(Contract):

@@ -154,6 +154,19 @@ def test_what_is_stored_holds_no_source_and_models_see_no_names(lab):
         assert private not in sent
 
 
+def test_files_behind_a_finding_are_listed_even_if_they_did_not_change(lab):
+    done = lab.review()
+    artifact = lab.database.artifact(lab.alice.owner, done.id)
+    rows, _ = lab.artifacts.read(lab.alice.owner, artifact, "changes")
+    status = {(row["source"], row["path"]): row["status"] for row in rows}
+    cited = {(e.source, e.path) for finding in done.result.findings for e in finding.evidence}
+    assert cited <= status.keys() and len(status) == len(rows)
+    others = [row for row in rows if row["source"] != "orders"]
+    assert {row["status"] for row in others} == {"unchanged"}
+    assert all(row["base"] and row["head"] for row in others)
+    assert done.result.stats.files == sum(row["status"] != "unchanged" for row in rows) == 1
+
+
 def test_the_rules_work_without_a_model(lab):
     done = lab.review("rules-only", 102)
     assert [f.rule for f in done.result.findings] == ["authorization_removed"]
