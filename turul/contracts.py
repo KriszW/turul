@@ -141,6 +141,13 @@ class PendingFile(Contract):
     path: RepoPath
     text: str | None = Field(default=None, max_length=1_000_000)
 
+    @model_validator(mode="after")
+    def _inside(self) -> PendingFile:
+        parts = self.path.split("/")
+        if {"", ".", ".."} & {*parts} or any(char in self.path for char in "\\\0\r\n"):
+            raise ValueError("a pending path must be relative to the repository")
+        return self
+
 
 class ReviewRequest(Contract):
     profile: Slug

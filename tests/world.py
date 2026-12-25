@@ -8,6 +8,7 @@ from pathlib import Path
 import yaml
 
 from lab.simulator import Simulator
+from lab.simulator.repositories import Repository
 from tests.conftest import BASE
 from turul.access import Gate
 from turul.accounts import Accounts
@@ -103,6 +104,19 @@ class World:
 
     def bindings(self, *names: str) -> dict[str, str]:
         return {name: self.context.binding(name) for name in names}
+
+    def repository(self, name: str) -> Repository:
+        return self.sim.shop[name]
+
+    def commit(self, name: str, files: dict[str, bytes], change: int | None = None) -> str:
+        """Push files to the main branch, or to the branch of a numbered change."""
+        found = self.repository(name)
+        branch = f"change/{change}" if change else "main"
+        revision = found.commit(found.commits[found.branches[branch]] | files, branch)
+        found.branches[branch] = revision
+        if change:
+            found.changes[change].head = revision
+        return revision
 
     def edit(self, path: str, old: str, new: str) -> None:
         """Change a context file and load the workspace again."""
