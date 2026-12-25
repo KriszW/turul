@@ -1,6 +1,8 @@
+import os
 import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 
 import httpx
 import pytest
@@ -8,7 +10,7 @@ import pytest
 from tests.conftest import BASE
 from turul.contracts import BearerCredential
 from turul.errors import Denied, Invalid, NotFound, Refused, Unavailable
-from turul.providers.sdk import FactProvider, Transport, match_any, register
+from turul.providers.sdk import FactProvider, History, Transport, match_any, register
 
 HOSTS = [
     ("github", {"endpoint": f"{BASE}/github", "repository": "shop/orders"}),
@@ -103,6 +105,152 @@ def test_local_git_reads_committed_content_only(tmp_path, connect):
             source.resolve(ref)
     with pytest.raises(NotFound):
         source.change(1)
+
+
+# --- history and discussions -------------------------------------------------------
+
+
+def titles(facts):
+    return [fact.title for fact in facts]
+
+
+@pytest.mark.parametrize(("kind", "options"), HOSTS)
+def test_hosts_tell_why_code_is_as_it_is(connect, sim, kind, options):
+    source = connect(kind, options)
+    commits = source.history(History())
+    assert [fact.at for fact in commits] == sorted((fact.at for fact in commits), reverse=True)
+    assert commits[0].reference == f"commit {source.current()}"
+    (cancel,) = source.history(History(path="docs/ordering.md"))
+    assert cancel.title == "Ask for a sign-in before an order is cancelled"
+    assert cancel.source == "item" and cancel.url.endswith(cancel.reference.removeprefix("commit "))
+    (author,) = cancel.people
+    assert (author.role, author.name) == ("author", "Dóra Kovács")
+    assert "dora.kovacs@shop.example" in author.aliases
+
+    whole = source.item(cancel.reference)
+    message, _, files = whole.text.partition("\n\nFiles:\n")
+    assert "A link in a confirmation mail was enough until now. See SHOP-12." in message
+    assert [line.split(" ", 1)[1] for line in files.splitlines()] == [
+        "docs/ordering.md",
+        "src/OrdersController.cs",
+    ]
+
+
+@pytest.mark.parametrize(("kind", "options"), HOSTS)
+def test_history_is_limited_by_path_time_and_number(connect, sim, kind, options):
+    source = connect(kind, options)
+    every = source.history(History())
+    middle = every[1].at
+    assert titles(source.history(History(most=2))) == titles(every[:2])
+    assert titles(source.history(History(since=middle))) == titles(every[:2])
+    assert titles(source.history(History(until=middle))) == titles(every[1:])
+    assert source.history(History(since=sim.at(-1))) == []
+    assert source.history(History(path="no/such/file")) == []
+    assert 0 < len(source.history(History(path="src"))) < len(every)
+
+
+@pytest.mark.parametrize(("kind", "options"), HOSTS)
+def test_a_long_history_is_read_page_by_page(connect, sim, kind, options):
+    repository = sim.shop["orders"]
+    for number in range(150):
+        parent = repository.branches["main"]
+        files = repository.commits[parent] | {"n.txt": b"%d" % number}
+        head = repository.commit(files, f"Step {number}", parent)
+        repository.branches["main"] = head
+    found = titles(connect(kind, options).history(History(most=130)))
+    assert found == [f"Step {number}" for number in range(149, 19, -1)]
+
+
+@pytest.mark.parametrize(("kind", "options"), HOSTS)
+def test_a_discussion_has_everything_that_was_said(connect, kind, options):
+    change = connect(kind, options).item("change 102")
+    assert change.at and change.url and change.attributes["state"] in ("open", "opened", "active")
+    order = [
+        "Support gets about ten calls a week",
+        "src/OrdersController.cs:39\nPlease keep the sign-in here.",
+        "I agree with Dóra.",
+    ]
+    places = [change.text.index(part) for part in order]
+    assert places == sorted(places)
+    # Everybody who took part is known to the tokenizer.
+    names = {name for who in change.people for name in (who.name, *who.aliases)}
+    for person in ("mfeld", "dkovacs", "praman"):
+        first = {"mfeld": "Marcus", "dkovacs": "Dóra", "praman": "Priya"}[person]
+        assert person in names or any(name.startswith(first) for name in names)
+    assert {who.role for who in change.people} == {"author", "commenter"}
+
+
+@pytest.mark.parametrize(("kind", "options"), HOSTS)
+def test_commits_and_discussions_that_are_not_there_or_not_visible(connect, sim, kind, options):
+    source = connect(kind, options)
+    elsewhere = sim.shop["shipping"].branches["main"]
+    for missing in ("change 999", "commit " + "0" * 40, f"commit {elsewhere}"):
+        with pytest.raises(NotFound):
+            source.item(missing)
+    for nonsense in ("change one", "change", "commit ", "branch main", ""):
+        with pytest.raises(NotFound, match="cannot be opened"):
+            source.item(nonsense)
+    stranger = connect(kind, options, user="eve")
+    for attempt in (
+        lambda: stranger.history(History()),
+        lambda: stranger.item("change 102"),
+        lambda: stranger.item(f"commit {sim.shop['orders'].branches['main']}"),
+    ):
+        with pytest.raises((Denied, NotFound)) as error:
+            attempt()
+        assert "simulated upstream detail" not in str(error.value)
+
+
+def test_a_discussion_says_when_it_is_not_complete(connect, sim):
+    remark = sim.shop["orders"].changes[102].remarks[0]
+    sim.shop["orders"].changes[102].remarks = [remark] * 120
+    found = connect(*HOSTS[0]).item("change 102")
+    assert found.text.endswith("[there are more remarks]")
+
+
+def test_a_failed_part_of_a_discussion_is_not_hidden(connect, sim):
+    sim.failures.append({"path": "/pulls/102/comments", "status": 500})
+    with pytest.raises(Unavailable):
+        connect(*HOSTS[0]).item("change 102")
+
+
+def test_people_are_for_the_tokenizer_and_not_for_clients(connect):
+    change = connect(*HOSTS[1]).item("change 102")
+    assert change.people and "people" not in change.model_dump()
+
+
+def test_local_git_has_a_history_without_discussions(tmp_path, connect):
+    def git(*args):
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True)
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "ilona@example.invalid")
+    git("config", "user.name", "Ilona Varga")
+    for number, name in enumerate(["a.py", "docs/ő.md", "[x].py"], 1):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text("x", "utf-8")
+        git("add", ".")
+        when = f"2026-01-0{number}T10:00:00Z"
+        subprocess.run(
+            ["git", "-C", str(tmp_path), "commit", "-qm", f"Add {name}\n\nWhy {number}"],
+            check=True,
+            env=os.environ | {"GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when},
+        )
+    source = connect("git", {"path": str(tmp_path), "default_ref": "main"})
+    assert titles(source.history(History())) == ["Add [x].py", "Add docs/ő.md", "Add a.py"]
+    assert titles(source.history(History(path="docs"))) == ["Add docs/ő.md"]
+    # A path is a name and never a pattern.
+    assert titles(source.history(History(path="[x].py"))) == ["Add [x].py"]
+    assert source.history(History(path="*.py")) == []
+    second = datetime(2026, 1, 2, 10, tzinfo=UTC)
+    assert titles(source.history(History(since=second, until=second))) == ["Add docs/ő.md"]
+    (last,) = source.history(History(most=1))
+    whole = source.item(last.reference)
+    assert whole.text == "Add [x].py\n\nWhy 3\n\nFiles:\nA [x].py" and whole.at.day == 3
+    assert whole.people[0].aliases == ["ilona@example.invalid"]
+    for missing in ("commit --help", "commit " + "0" * 40, "change 1"):
+        with pytest.raises(NotFound):
+            source.item(missing)
 
 
 # --- transport -------------------------------------------------------------

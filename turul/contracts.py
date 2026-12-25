@@ -331,11 +331,19 @@ Signal = Literal[
 ]
 
 
+class Party(Contract):
+    """Somebody who has to do with a fact, such as its author."""
+
+    role: str
+    name: str
+    # Every other name they go by: addresses and account names.
+    aliases: list[str] = Field(default_factory=list)
+
+
 class Fact(Contract):
     """One observation from a context provider, for the authorized person only.
 
-    Reviewers may only ever learn the closed ``signal`` and whether a changed
-    configuration key is among ``keys``.
+    Models learn about it only what passed the tokenizer.
     """
 
     provider: Slug
@@ -344,6 +352,11 @@ class Fact(Contract):
     reference: str
     attributes: dict[str, str | int | float | bool | None] = Field(default_factory=dict)
     text: str | None = None
+    # When it happened, and where a person can look at it.
+    at: datetime | None = None
+    url: str | None = None
+    # For the tokenizer, which has to know every name. No client needs this list.
+    people: list[Party] = Field(default_factory=list, exclude=True)
     signal: Signal | None = None
     source: Slug | None = None
     keys: list[str] = Field(default_factory=list)

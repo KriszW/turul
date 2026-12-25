@@ -6,13 +6,14 @@ import os
 import socket
 import subprocess
 import time
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 
 from tests.conftest import basic
 from turul.errors import Conflict, Denied, NotFound, TurulError, Unavailable
-from turul.providers.sdk import Change
+from turul.providers.sdk import Change, History
 
 P4D = os.environ.get("TURUL_TEST_P4D")
 P4 = os.environ.get("TURUL_P4_PATH", "p4")
@@ -186,6 +187,35 @@ def test_a_submitted_change_is_read_at_its_revisions(depot, source):
     assert after["odd @#%.py"] == before["odd @#%.py"]
 
 
+def test_submitted_changes_are_the_history(depot, source):
+    provider = source()
+    second, first = provider.history(History())
+    assert (second.reference, second.title) == (f"commit {depot.second}", "Raise one")
+    assert (first.reference, first.title) == (f"commit {depot.first}", "Start")
+    assert second.people[0].name == "admin" and second.at and second.at >= first.at
+    assert [fact.title for fact in provider.history(History(path="gone.py", most=1))] == [
+        "Raise one"
+    ]
+    assert len(provider.history(History(path="odd @#%.py"))) == 1
+    assert len(provider.history(History(since=first.at, until=second.at))) == 2
+    later = second.at + timedelta(hours=1)
+    assert provider.history(History(since=later)) == []
+    assert provider.history(History(path="no-such-file.py")) == []
+
+
+def test_a_change_is_opened_with_its_text_and_files(depot, source, shelf):
+    provider = source()
+    whole = provider.item(f"commit {depot.second}")
+    assert whole.text.startswith("Raise one\n\nMore words\n\nFiles:\n")
+    files = set(whole.text.partition("Files:\n")[2].splitlines())
+    assert files == {"edit a.py", "edit keys.py", "delete gone.py"}
+    proposed = provider.item(f"change {shelf}")
+    assert (proposed.title, proposed.attributes["state"]) == ("Shelved work", "pending")
+    for missing in (f"commit {shelf}", "commit 999999", "change 999999"):
+        with pytest.raises(NotFound):
+            provider.item(missing)
+
+
 def test_expanded_keywords_do_not_look_like_edits(depot, source):
     provider = source()
     texts = set()
@@ -215,6 +245,9 @@ def test_a_user_without_access_sees_nothing(depot, source, shelf):
         provider.check,
         lambda: provider.change(depot.second),
         lambda: provider.change(shelf),
+        lambda: provider.history(History()),
+        lambda: provider.item(f"commit {depot.second}"),
+        lambda: provider.item(f"change {shelf}"),
         lambda: provider.files(str(depot.second)),
         lambda: provider.files(f"={shelf}@{depot.second}"),
     ):

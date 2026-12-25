@@ -2,13 +2,15 @@
 
 import json
 import subprocess
+from datetime import UTC, datetime
 
 import pytest
 from pydantic import ValidationError
 
 from tests.conftest import basic
-from turul.errors import Conflict, Denied, NotFound, Unavailable
+from turul.errors import Conflict, Denied, Invalid, NotFound, Unavailable
 from turul.providers.perforce import Perforce
+from turul.providers.sdk import History
 
 OPTIONS = {
     "port": "ssl:perforce.example:1666",
@@ -35,6 +37,15 @@ def file(name, revision, digest, action="edit"):
         "fileSize": "3",
     }
 
+
+def told(change, day, text, user="dkovacs"):
+    at = int(datetime(2026, 3, day, 12, tzinfo=UTC).timestamp())
+    return {"change": change, "time": str(at), "user": user, "status": "submitted", "desc": text}
+
+
+DORA = {"User": "dkovacs", "FullName": "Dóra Kovács", "Email": "dora.kovacs@shop.example"}
+SEVENTH = told("7", 7, "Write totals in one transaction\n\nThe ledger missed orders.\n")
+EIGHTH = told("8", 8, "Round totals", "build")
 
 ANSWERS = {
     "changes -m1 -s submitted //depot/ledger/...": lines({"change": "12"}),
@@ -63,6 +74,22 @@ ANSWERS = {
     "fstat -Ol //depot/ledger/...@13": lines(
         {"data": "//depot/ledger/...@13 - protected namespace - access denied.", "severity": 2}
     ),
+    "changes -l -m20 -s submitted //depot/ledger/...": lines(EIGHTH, SEVENTH),
+    "changes -l -m1 -s submitted //depot/ledger/a%23b.py //depot/ledger/a%23b.py/...": lines(
+        SEVENTH
+    ),
+    "changes -l -m300 -s submitted //depot/ledger/...@2026/03/06,@2026/03/08": lines(
+        EIGHTH, SEVENTH
+    ),
+    "changes -l -m20 -s submitted //depot/ledger/none //depot/ledger/none/...": b"",
+    "users build dkovacs": lines(DORA),
+    "users dkovacs": lines(DORA),
+    "describe -s 7": lines(SEVENTH | shelved("a.py", "AA") | shelved("b.py", "BB", 1, "add")),
+    "describe -s 20": lines({"change": "20", "status": "pending"} | shelved("a.py", "AA")),
+    "describe -s 22": lines(
+        {"change": "22", "status": "submitted", "depotFile0": "//depot/other/x.py", "digest0": "A"}
+    ),
+    "describe -S -s 7": lines(SEVENTH | shelved("a.py", "AA")),
     "print -q -K //depot/ledger/a.py#2": b"one",
     "print -q -K //depot/ledger/a.py@=20": b"two",
 }
@@ -114,6 +141,64 @@ def test_a_shelf_that_was_replaced_after_pinning_is_refused(depot, monkeypatch, 
     monkeypatch.setitem(ANSWERS, "describe -S -s 20", lines(row))
     with pytest.raises(Conflict, match="Submit it again"):
         depot.read("=20@12", files["a.py"])
+
+
+def test_submitted_changes_are_the_history(depot):
+    eighth, seventh = depot.history(History())
+    assert (seventh.title, seventh.reference) == ("Write totals in one transaction", "commit 7")
+    assert seventh.at == datetime(2026, 3, 7, 12, tzinfo=UTC)
+    (dora,) = seventh.people
+    assert (dora.name, dora.aliases) == ("Dóra Kovács", ["dkovacs", "dora.kovacs@shop.example"])
+    # A user that the server does not describe keeps the name they have.
+    assert [who.name for who in eighth.people] == ["build"]
+    (found,) = depot.history(History(path="a#b.py", most=1))
+    assert found.reference == "commit 7"
+    assert depot.history(History(path="none")) == []
+
+
+def test_history_compares_exact_times_whatever_zone_the_server_uses(depot):
+    noon = datetime(2026, 3, 7, 12, tzinfo=UTC)
+    (found,) = depot.history(History(since=noon, until=noon))
+    assert found.reference == "commit 7"
+
+
+def test_a_history_path_cannot_leave_the_depot_or_start_a_command(depot):
+    for path in ("../other", "a/../../other", "a\nb", "a\0b"):
+        with pytest.raises(Invalid):
+            depot.history(History(path=path))
+    with pytest.raises(Denied):
+        depot.history(History(path="secret"))
+
+
+def test_an_empty_history_of_a_hidden_depot_is_not_an_answer(depot, monkeypatch):
+    monkeypatch.setitem(ANSWERS, "changes -l -m20 -s submitted //depot/ledger/...", b"")
+    assert depot.history(History()) == []
+    monkeypatch.setitem(ANSWERS, "changes -m1 -s submitted //depot/ledger/...", b"")
+    with pytest.raises(NotFound):
+        depot.history(History())
+
+
+def test_people_that_may_not_be_read_do_not_hide_the_history(depot, monkeypatch):
+    monkeypatch.delitem(ANSWERS, "users build dkovacs")
+    assert [fact.people[0].name for fact in depot.history(History())] == ["build", "dkovacs"]
+
+
+def test_a_submitted_change_is_opened_with_its_files(depot):
+    whole = depot.item("commit 7")
+    assert whole.text.endswith("The ledger missed orders.\n\nFiles:\nedit a.py\nadd b.py")
+    assert whole.people[0].name == "Dóra Kovács"
+    talk = depot.item("change 7")
+    assert (talk.title, talk.text) == (
+        "Write totals in one transaction",
+        "The ledger missed orders.",
+    )
+    assert depot.item("change 20").attributes["state"] == "pending"
+    # Pending, in another place, and no number at all.
+    for missing in ("commit 20", "commit 22", "commit head", "commit -o", "change 22"):
+        with pytest.raises(NotFound):
+            depot.item(missing)
+    with pytest.raises(Denied):
+        depot.item("commit 99")
 
 
 def test_missing_and_denied_revisions_fail_closed(depot):

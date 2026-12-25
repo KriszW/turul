@@ -835,8 +835,20 @@
       },
       "Fact": {
         "additionalProperties": false,
-        "description": "One observation from a context provider, for the authorized person only.\n\nReviewers may only ever learn the closed ``signal`` and whether a changed\nconfiguration key is among ``keys``.",
+        "description": "One observation from a context provider, for the authorized person only.\n\nModels learn about it only what passed the tokenizer.",
         "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
           "attributes": {
             "additionalProperties": {
               "anyOf": [
@@ -949,6 +961,17 @@
           "title": {
             "title": "Title",
             "type": "string"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
           }
         },
         "required": [
@@ -1313,6 +1336,33 @@
           "model"
         ],
         "title": "ModelSummary",
+        "type": "object"
+      },
+      "Party": {
+        "additionalProperties": false,
+        "description": "Somebody who has to do with a fact, such as its author.",
+        "properties": {
+          "aliases": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Aliases",
+            "type": "array"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "name"
+        ],
+        "title": "Party",
         "type": "object"
       },
       "PassReport": {

@@ -1,5 +1,9 @@
 """The Engineering Context Provider SDK: capabilities, options and bounded transport.
 
+An adapter offers what its system can do: ``Shelf`` for texts that can be listed
+completely and indexed, ``Searchable`` for things that are searched where they are,
+``Tabular`` for logs and metrics, and ``SourceProvider`` for repositories.
+
 A provider is read-only and acts only with the requesting user's credential.
 Raise ``Denied`` or ``NotFound`` when the user cannot see something, ``Refused``
 when the provider does not know the credential any more, and
@@ -10,14 +14,17 @@ it were complete.
 from __future__ import annotations
 
 import json
+import math
+import re
 import ssl
 import threading
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections import Counter
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from fnmatch import fnmatchcase
 from importlib import import_module
 from pkgutil import iter_modules
@@ -33,6 +40,7 @@ from ..contracts import (
     Contract,
     Credential,
     Fact,
+    Party,
 )
 from ..errors import Denied, Invalid, NotFound, Refused, TooLarge, TurulError, Unavailable
 from ..web import http_client
@@ -40,6 +48,10 @@ from ..web import http_client
 Family = Literal["source", "work", "delivery", "cloud", "runtime", "operations"]
 CredentialKind = Literal["bearer", "basic", "aws"]
 MAX_BYTES = 8_000_000
+# The most characters of one ticket, document or discussion, and of one log.
+MAX_TEXT = 100_000
+MAX_LOG = 1_000_000
+MAX_LISTED = 300
 RETRY_STATUS = frozenset({429, 502, 503, 504})
 
 
@@ -205,6 +217,72 @@ class FactQuery:
 
 
 @dataclass(frozen=True)
+class Search:
+    """What to look for in another system. Words are plain and stand for their endings too."""
+
+    words: tuple[str, ...]
+    since: datetime | None = None
+    until: datetime | None = None
+    most: int = 10
+
+    def __post_init__(self) -> None:
+        if not all(re.fullmatch(r"\w+", word) for word in self.words):
+            raise Invalid("a search can only have plain words")
+
+
+@dataclass(frozen=True)
+class History:
+    """Which commits to list, newest first."""
+
+    path: str = ""
+    since: datetime | None = None
+    until: datetime | None = None
+    most: int = 20
+
+
+@dataclass(frozen=True)
+class Table:
+    """Something with rows: a table of logs, a prepared query or a metric."""
+
+    name: str
+    title: str
+    fields: tuple[str, ...]
+    # Whether rows can be selected by time.
+    timed: bool = True
+
+
+@dataclass(frozen=True)
+class Filter:
+    field: str
+    op: Literal["is", "not", "has", "over", "under"]
+    value: str
+
+
+@dataclass(frozen=True)
+class RowQuery:
+    """Rows of one table in a time range. It is all a model can say about a query."""
+
+    table: str
+    since: datetime
+    until: datetime
+    filters: tuple[Filter, ...] = ()
+    # Text that must be somewhere in a row.
+    text: str = ""
+    # Count rows by these fields instead of listing them. ``time`` counts over time.
+    group: tuple[str, ...] = ()
+    most: int = 100
+
+
+@dataclass(frozen=True)
+class Rows:
+    title: str
+    columns: tuple[str, ...]
+    rows: tuple[tuple[Any, ...], ...]
+    # True when there are more rows than these.
+    cut: bool = False
+
+
+@dataclass(frozen=True)
 class ProviderEnv:
     """What the host gives a provider. ``credential`` always belongs to the requester.
 
@@ -286,8 +364,68 @@ class Provider(ABC):
     def check(self) -> None:
         """Confirm the credential can currently read the configured scope."""
 
+    def item(self, reference: str) -> Fact:
+        """One thing again, as this person sees it now."""
+        raise NotFound("this cannot be opened")
 
-class SourceProvider(Provider):
+    def fact(self, kind: str, title: str, reference: str, **values: Any) -> Fact:
+        return Fact(
+            provider=self.name,
+            kind=kind,
+            title=title[:300],
+            reference=reference[:500],
+            observed_at=self.env.now(),
+            sensitive=values.pop("sensitive", self.sensitive),
+            **values,
+        )
+
+
+class Shelf(Provider):
+    """Texts that can be listed completely, so that they can be indexed."""
+
+    @abstractmethod
+    def current(self) -> str:
+        """Identifies the listing as it is now."""
+
+    @abstractmethod
+    def files(self, revision: str) -> list[FileEntry]:
+        """The complete listing, or an error. Digests identify content."""
+
+    @abstractmethod
+    def read(self, revision: str, entry: FileEntry) -> bytes: ...
+
+
+class Searchable(Provider):
+    """Things that are searched in their own system and never copied."""
+
+    @abstractmethod
+    def search(self, query: Search) -> list[Fact]:
+        """The best matches. Their references can be opened with ``item``."""
+
+
+class Tabular(Provider):
+    """Logs and metrics. Queries are built here, from tables that the operator approved."""
+
+    @abstractmethod
+    def tables(self) -> list[Table]: ...
+
+    @abstractmethod
+    def rows(self, query: RowQuery) -> Rows: ...
+
+    def table(self, query: RowQuery) -> Table:
+        """The table of a query, after checking that the query fits it."""
+        found = next((table for table in self.tables() if table.name == query.table), None)
+        if found is None:
+            raise Invalid(f"'{self.name}' has no such table")
+        used = {item.field for item in query.filters} | {*query.group} - {"time"}
+        if unknown := sorted(used - {*found.fields}):
+            raise Invalid(f"'{query.table}' has no field '{unknown[0]}'")
+        if query.until <= query.since:
+            raise Invalid("a time range must end after it starts")
+        return found
+
+
+class SourceProvider(Shelf):
     """Pinned revisions and their files. A revision is an opaque, immutable string."""
 
     family = "source"
@@ -309,11 +447,83 @@ class SourceProvider(Provider):
     def change(self, number: int) -> Change: ...
 
     @abstractmethod
-    def files(self, revision: str) -> list[FileEntry]:
-        """The complete listing, or an error. Digests identify content."""
+    def history(self, query: History) -> list[Fact]:
+        """Commits of the default branch, with their messages."""
 
     @abstractmethod
-    def read(self, revision: str, entry: FileEntry) -> bytes: ...
+    def commit(self, revision: str) -> Fact: ...
+
+    def discussion(self, number: int) -> Fact:
+        """A proposed change with its description and what was said about it."""
+        raise NotFound("this source has no numbered changes")
+
+    def current(self) -> str:
+        return self.resolve(self.default_ref)
+
+    def told(
+        self,
+        revision: str,
+        message: str,
+        who: list[Party],
+        at: datetime | None,
+        url: str | None = None,
+        files: Sequence[str] | None = None,
+    ) -> Fact:
+        """A commit as a fact. ``files`` are lines that say what happened to each file."""
+        message = message.strip()
+        parts = [message]
+        if files is not None:
+            parts += ["", "Files:", *files[:MAX_LISTED]]
+            if len(files) >= MAX_LISTED:
+                parts.append("[there can be more files]")
+        return self.fact(
+            "commit",
+            message.partition("\n")[0] or revision[:12],
+            f"commit {revision}",
+            attributes={"author": who[0].name if who else "", "revision": revision[:12]},
+            text=clip("\n".join(parts)),
+            at=at,
+            url=url,
+            people=who,
+            source=self.name,
+        )
+
+    def talked(
+        self,
+        number: int,
+        title: str,
+        state: str,
+        who: list[Party],
+        at: datetime | None,
+        body: str,
+        remarks: Iterable[Remark],
+        url: str | None = None,
+        cut: bool = False,
+    ) -> Fact:
+        """A proposed change and its discussion as a fact, oldest remark first."""
+        said = sorted(remarks, key=lambda item: item.at or datetime.min.replace(tzinfo=UTC))
+        parts = [body.strip(), *(item.text() for item in said if item.body.strip())]
+        if cut:
+            parts.append("[there are more remarks]")
+        return self.fact(
+            "change",
+            title or f"Change {number}",
+            f"change {number}",
+            attributes={"author": who[0].name if who else "", "state": state},
+            text=clip("\n\n".join(part for part in parts if part)),
+            at=at,
+            url=url,
+            people=[*who, *(person for item in said for person in item.who)],
+            source=self.name,
+        )
+
+    def item(self, reference: str) -> Fact:
+        kind, _, name = reference.partition(" ")
+        if kind == "commit" and name:
+            return self.commit(name)
+        if kind == "change" and name.isdecimal():
+            return self.discussion(int(name))
+        raise NotFound("this cannot be opened")
 
     def check(self) -> None:
         self.resolve(self.default_ref)
@@ -327,18 +537,14 @@ class FactProvider(Provider):
         return False
 
     @abstractmethod
-    def facts(self, query: FactQuery) -> list[Fact]: ...
+    def facts(self, query: FactQuery) -> list[Fact]:
+        """How things are now. Without a commit, what is most recent."""
 
-    def fact(self, kind: str, title: str, reference: str, **values: Any) -> Fact:
-        return Fact(
-            provider=self.name,
-            kind=kind,
-            title=title[:300],
-            reference=reference[:500],
-            observed_at=self.env.now(),
-            sensitive=values.pop("sensitive", self.sensitive),
-            **values,
-        )
+    def item(self, reference: str) -> Fact:
+        for fact in self.facts(FactQuery()):
+            if fact.reference == reference:
+                return fact
+        raise NotFound("this no longer exists, or it is not visible to you")
 
 
 _REGISTRY: dict[str, type[Provider]] = {}
@@ -371,6 +577,145 @@ def match_any(path: str, patterns: Iterable[str]) -> bool:
         fnmatchcase(path, pattern) or fnmatchcase(path, pattern.replace("**/", ""))
         for pattern in patterns
     )
+
+
+def moment(value: Any) -> datetime | None:
+    """A time from an answer: ISO text or seconds since 1970."""
+    try:
+        if isinstance(value, int | float) or (isinstance(value, str) and value.isdecimal()):
+            return datetime.fromtimestamp(float(value), UTC)
+        found = datetime.fromisoformat(value)
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+    return found if found.tzinfo else found.replace(tzinfo=UTC)
+
+
+def iso(value: datetime) -> str:
+    return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def link(value: Any) -> str | None:
+    """An address from an answer that is safe to offer to a person."""
+    text = str(value or "")
+    good = text.startswith(("https://", "http://")) and text.isprintable() and len(text) < 2000
+    return text if good and " " not in text else None
+
+
+def party(role: str, name: Any, *aliases: Any) -> list[Party]:
+    """A person, if an answer names one. The first name that exists is the main one."""
+    names = list(dict.fromkeys(str(item).strip() for item in (name, *aliases) if item))
+    return [Party(role=role, name=names[0], aliases=names[1:])] if names and names[0] else []
+
+
+def clip(text: str, most: int = MAX_TEXT) -> str:
+    """Text up to a length, which says so when some of it is missing."""
+    return text if len(text) <= most else f"{text[:most]}\n[cut after {most} characters]"
+
+
+@dataclass(frozen=True)
+class Remark:
+    """Something somebody said about a ticket or a change."""
+
+    who: list[Party]
+    at: datetime | None
+    body: str
+    # What it is about, such as a line of a file.
+    about: str = ""
+
+    def text(self) -> str:
+        when = self.at.strftime("%Y-%m-%d %H:%M") if self.at else ""
+        parts = [self.who[0].name if self.who else "", when, self.about]
+        return f"--- {', '.join(part for part in parts if part)}\n{self.body.strip()}"
+
+
+def _body(fact: Fact) -> str:
+    return " ".join([fact.reference, *map(str, fact.attributes.values()), fact.text or ""])
+
+
+def best(facts: Iterable[Fact], query: Search) -> list[Fact]:
+    """The facts with the rarest words of a search first, and the newest of equal ones."""
+    found = [*facts]
+    texts = [(fact.title.casefold(), _body(fact).casefold()) for fact in found]
+    total = [0.0] * len(found)
+    for word in {word.casefold() for word in query.words}:
+        begins = re.compile(rf"(?<![^\W_]){re.escape(word)}")
+        hits = [2 * bool(begins.search(t)) + bool(begins.search(b)) for t, b in texts]
+        weight = math.log(1 + len(found) / max(1, sum(map(bool, hits))))
+        total = [score + weight * hit for score, hit in zip(total, hits, strict=True)]
+    newest = [fact.at.timestamp() if fact.at else 0.0 for fact in found]
+    order = sorted(range(len(found)), key=lambda n: (-total[n], -newest[n]))
+    return [found[n] for n in order[: query.most]]
+
+
+def width(query: RowQuery) -> timedelta:
+    """How much time one step of a count over time covers, for at most 60 steps."""
+    span = query.until - query.since
+    for minutes in (1, 5, 15, 60, 360, 1440):
+        if span <= timedelta(minutes=60 * minutes):
+            return timedelta(minutes=minutes)
+    return timedelta(days=math.ceil(span / timedelta(days=60)))
+
+
+def select(
+    title: str,
+    fields: Sequence[str],
+    rows: Iterable[Mapping[str, Any]],
+    query: RowQuery,
+    cut: bool = False,
+) -> Rows:
+    """Filter, count and bound rows of a system that cannot do it. The newest come first."""
+    kept = [row for row in rows if _fits(row, query)]
+    if query.group:
+        step = width(query).total_seconds()
+
+        def key(row: Mapping[str, Any]) -> tuple[Any, ...]:
+            return tuple(
+                iso(moment(row["time"].timestamp() // step * step) or row["time"])
+                if name == "time" and row.get("time")
+                else row.get(name)
+                for name in query.group
+            )
+
+        counts = Counter(map(key, kept)).most_common()
+        if "time" in query.group:
+            counts.sort(key=lambda item: str(item[0][query.group.index("time")]))
+        found = [(*names, count) for names, count in counts]
+        columns = (*query.group, "count")
+    else:
+        kept.sort(key=lambda row: row.get("time") or query.since, reverse=True)
+        columns = tuple(fields)
+        found = [tuple(row.get(name) for name in fields) for row in kept[: query.most + 1]]
+    return Rows(title, columns, tuple(found[: query.most]), cut or len(found) > query.most)
+
+
+def _fits(row: Mapping[str, Any], query: RowQuery) -> bool:
+    if (at := row.get("time")) and not query.since <= at <= query.until:
+        return False
+    if query.text and not any(
+        query.text.casefold() in str(value).casefold() for value in row.values()
+    ):
+        return False
+    return all(_holds(str(row.get(item.field, "")).casefold(), item) for item in query.filters)
+
+
+def _holds(value: str, item: Filter) -> bool:
+    wanted = item.value.casefold()
+    if item.op in ("over", "under"):
+        try:
+            return float(value) > number(item) if item.op == "over" else float(value) < number(item)
+        except ValueError:
+            return False
+    return {"is": value == wanted, "not": value != wanted, "has": wanted in value}[item.op]
+
+
+def number(item: Filter) -> float:
+    try:
+        found = float(item.value)
+    except ValueError:
+        found = math.nan
+    if not math.isfinite(found):
+        raise Invalid(f"'{item.field}' can only be compared with a number")
+    return found
 
 
 def pick(value: Any, *keys: str | int, default: Any = None) -> Any:
@@ -407,18 +752,37 @@ __all__ = [
     "FactProvider",
     "FactQuery",
     "FileEntry",
+    "Filter",
+    "History",
     "HttpOptions",
     "Options",
     "Provider",
     "ProviderEnv",
+    "Remark",
+    "RowQuery",
+    "Rows",
+    "Search",
+    "Searchable",
+    "Shelf",
     "SourceProvider",
+    "Table",
+    "Tabular",
     "Transport",
     "TurulError",
+    "best",
+    "clip",
+    "iso",
     "items",
+    "link",
     "match_any",
+    "moment",
     "need",
+    "number",
+    "party",
     "pick",
     "provider_kinds",
     "register",
     "segment",
+    "select",
+    "width",
 ]
