@@ -31,6 +31,19 @@ class Denied(TurulError):
     status = 403
 
 
+class Refused(Denied):
+    """A provider no longer accepts a linked account. Only its owner can repair that."""
+
+    code = "account_refused"
+
+    def __init__(
+        self,
+        message: str = "the linked account was not accepted; link it again",
+        code: str | None = None,
+    ):
+        super().__init__(message, code)
+
+
 class NotFound(TurulError):
     code = "not_found"
     status = 404

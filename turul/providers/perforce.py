@@ -10,14 +10,12 @@ from typing import Any
 
 from pydantic import Field
 
-from ..errors import Conflict, Denied, Invalid, NotFound, Unavailable
+from ..errors import Conflict, Denied, Invalid, NotFound, Refused, Unavailable
 from .sdk import BasicCredential, Change, FileEntry, Options, SourceProvider, need, pick, register
 
+ENDED = ("password", "session has expired", "not logged in", "please login")
 DENIED = (
-    "password",
-    "session has expired",
-    "not logged in",
-    "please login",
+    *ENDED,
     "don't have permission",
     "has not been enabled",
     "protected namespace",
@@ -112,6 +110,8 @@ class Perforce(SourceProvider):
         return any(marker in text.lower() for marker in DENIED)
 
     def _fail(self, text: str) -> None:
+        if any(marker in text.lower() for marker in ENDED):
+            raise Refused
         if self._denied(text):
             raise Denied("the linked account cannot read this depot path", "upstream_denied")
         raise Unavailable("Perforce rejected a request")

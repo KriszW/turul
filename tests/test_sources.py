@@ -1,11 +1,13 @@
 import subprocess
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 import pytest
 
 from tests.conftest import BASE
 from turul.contracts import BearerCredential
-from turul.errors import Denied, Invalid, NotFound, Unavailable
+from turul.errors import Denied, Invalid, NotFound, Refused, Unavailable
 from turul.providers.sdk import FactProvider, Transport, match_any, register
 
 HOSTS = [
@@ -155,6 +157,68 @@ def test_transport_bounds_responses_and_hides_upstream_text():
     assert "secret" not in str(error.value) and error.value.__cause__ is None
     with pytest.raises(Unavailable):
         transport(lambda r: httpx.Response(200, content=b"<html>")).json("/x")
+
+
+def bearer(token):
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_a_refused_sign_in_is_renewed_once_and_the_request_repeated():
+    seen, renewals = [], []
+
+    def host(request):
+        seen.append((request.method, request.headers["Authorization"]))
+        fresh = request.headers["Authorization"] == "Bearer new"
+        return httpx.Response(200 if fresh else 401, json={"ok": 1})
+
+    def renew():
+        renewals.append(1)
+        return bearer("new")
+
+    http = transport(host, headers=bearer("old"), renew=renew)
+    assert http.post("/x", {}) == {"ok": 1} and http.json("/x") == {"ok": 1}
+    assert seen == [("POST", "Bearer old"), ("POST", "Bearer new"), ("GET", "Bearer new")]
+    assert len(renewals) == 1
+
+
+def test_requests_refused_together_share_one_renewal():
+    together, renewals = threading.Barrier(4, timeout=10), []
+
+    def host(request):
+        if request.headers["Authorization"] == "Bearer new":
+            return httpx.Response(200, json={"ok": 1})
+        together.wait()
+        return httpx.Response(401)
+
+    def renew():
+        renewals.append(1)
+        return bearer("new")
+
+    http = transport(host, headers=bearer("old"), renew=renew)
+    with ThreadPoolExecutor(4) as pool:
+        assert list(pool.map(http.json, ["/x"] * 4)) == [{"ok": 1}] * 4
+    assert len(renewals) == 1
+
+
+def test_a_refused_account_is_told_apart_from_a_missing_permission():
+    calls = []
+
+    def answer(status):
+        def host(request):
+            calls.append(status)
+            return httpx.Response(status)
+
+        return host
+
+    with pytest.raises(Refused) as error:
+        transport(answer(401)).json("/x")
+    assert error.value.code == "account_refused"
+    with pytest.raises(Refused):
+        transport(answer(401), renew=lambda: bearer("new")).json("/x")
+    with pytest.raises(Denied) as error:
+        transport(answer(403), renew=lambda: pytest.fail("renewed")).json("/x")
+    assert error.value.code == "upstream_denied"
+    assert calls == [401, 401, 401, 403]
 
 
 def test_registration_rejects_incomplete_and_duplicate_adapters():

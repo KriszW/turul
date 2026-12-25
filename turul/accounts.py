@@ -12,7 +12,7 @@ import httpx
 from pydantic import SecretStr
 
 from .contracts import Account, BearerCredential, Credential, DeviceSignIn
-from .errors import Denied, Invalid, NotFound, Unavailable
+from .errors import Denied, Invalid, NotFound, Refused, Unavailable
 from .identity import Principal
 from .storage import Database
 from .vault import Vault
@@ -20,6 +20,20 @@ from .web import http_client
 from .workspace import Context
 
 EARLY = timedelta(minutes=2)
+# What GitHub, GitLab and Entra answer when only the person can sign in again.
+ENDED = frozenset(
+    {
+        "invalid_grant",
+        "bad_refresh_token",
+        "interaction_required",
+        "login_required",
+        "consent_required",
+    }
+)
+
+
+class _Ended(Exception):
+    """The refresh token will never work again."""
 
 
 class Accounts:
@@ -97,20 +111,56 @@ class Accounts:
             if row["expires_at"] > datetime.now(UTC):
                 return self._vault.open(owner, name, row["sealed"])
             raise Denied(f"the account linked for '{name}' has expired", "account_expired")
+        return self._exchange(
+            owner,
+            name,
+            sign_in,
+            lambda row, _: row["expires_at"] is not None and row["expires_at"] <= soon,
+        )
+
+    def replace(
+        self, owner: str, name: str, sign_in: DeviceSignIn | None, refused: Credential
+    ) -> Credential:
+        """Exchange a credential that the provider refused before it was due to expire."""
+        row = self._database.account(owner, name)
+        if not (row and row["renewable"] and sign_in):
+            raise Refused
+        return self._exchange(owner, name, sign_in, lambda _, held: held == refused)
+
+    def _exchange(
+        self,
+        owner: str,
+        name: str,
+        sign_in: DeviceSignIn,
+        is_due: Callable[[dict[str, Any], Credential], bool],
+    ) -> Credential:
         with self._database.locked_accounts(owner) as locked:
             if not (row := locked.rows.get(name)):
                 raise Denied(f"link an account for '{name}' first", "account_not_linked")
             current = self._vault.open(owner, name, row["sealed"])
-            if row["expires_at"] is None or row["expires_at"] > soon:
+            if not is_due(row, current):
                 return current
-            assert isinstance(current, BearerCredential)
-            renewed = self._renew(name, current, sign_in)
+            if not (row["renewable"] and isinstance(current, BearerCredential)):
+                raise Denied(f"the account linked for '{name}' has expired", "account_expired")
             # One sign-in can serve several accounts, and renewing it ends the tokens of all.
-            for other, held in locked.rows.items():
-                if other == name or self._shares(owner, other, held, current):
+            shared = [
+                other
+                for other, held in locked.rows.items()
+                if other == name or self._shares(owner, other, held, current)
+            ]
+            try:
+                renewed = self._renew(name, current, sign_in)
+            except _Ended:
+                renewed = None
+            for other in shared:
+                if renewed is None:
+                    locked.end(other)
+                else:
                     sealed = self._vault.seal(owner, other, renewed)
                     locked.replace(other, sealed, renewed.expires_at, bool(renewed.refresh_token))
-            return renewed
+        if renewed is None:
+            raise Denied(f"sign in to '{name}' again", "account_expired")
+        return renewed
 
     def _shares(self, owner: str, name: str, row: dict[str, Any], used: BearerCredential) -> bool:
         if not row["renewable"]:
@@ -136,14 +186,17 @@ class Accounts:
                 },
                 headers={"Accept": "application/json"},
             )
-            if answer.status_code >= 500:
+            if answer.status_code >= 500 or answer.status_code == 429:
                 raise Unavailable(f"the sign-in service for '{name}' is not available")
             body = answer.json()
         except (httpx.HTTPError, json.JSONDecodeError, UnicodeDecodeError):
             raise Unavailable(f"the sign-in service for '{name}' is not available") from None
-        token = body.get("access_token") if isinstance(body, dict) else None
+        body = body if isinstance(body, dict) else {}
+        if str(body.get("error")) in ENDED:
+            raise _Ended
+        token = body.get("access_token")
         if answer.status_code != 200 or not isinstance(token, str) or not token:
-            raise Denied(f"sign in to '{name}' again", "account_expired")
+            raise Unavailable(f"the sign-in service for '{name}' did not renew the account")
         lifetime = body.get("expires_in")
         expires = None
         if isinstance(lifetime, int | float) and lifetime > 0:

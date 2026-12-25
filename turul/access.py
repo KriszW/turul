@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 
 from .accounts import Accounts
+from .contracts import Credential
 from .errors import Denied, NotFound, TurulError
 from .identity import Access, Grants, Principal, authorize
 from .providers.sdk import Provider, ProviderEnv, SourceProvider
@@ -51,7 +52,11 @@ class Session:
         credential = None
         if definition.adapter.accepts:
             credential = self._accounts.open(self._owner, name, definition.sign_in)
-        env = replace(self._env, credential=credential, source=self.source)
+
+        def renew(refused: Credential) -> Credential:
+            return self._accounts.replace(self._owner, name, definition.sign_in, refused)
+
+        env = replace(self._env, credential=credential, renew=renew, source=self.source)
         return definition.adapter(name, definition.options, env)
 
 

@@ -168,7 +168,10 @@ docker compose up -d
 | --- | --- |
 | `/ready` says `"worker": false` | The worker is stopped, or it still uses the previous context. Restart both. |
 | "is not in TURUL_ALLOWED_ORIGINS" | Add the address to `.env`, then `docker compose up -d`. |
-| "link an account for ... first" | That person has not linked the system, or their sign-in could not be renewed. |
+| "link an account for ... first" | That person has not linked the system. |
+| "sign in to ... again" | The system ended that person's sign-in. `turul accounts link` offers it again. |
+| "the linked account was not accepted" | The system refuses a token or password that cannot renew itself. The person replaces it with `turul accounts link NAME`. |
+| "did not renew the account" | The sign-in service failed or refused the client. Check `client_id` and `token_url` in the provider's file. The accounts are kept. |
 | "the source parser cannot be started" | The worker is out of memory or processes. |
 | "the source keeps stopping the parser" | More than five files crashed or stalled the parser. Exclude them in the profile. |
 | A review lists unparsed files | Turul makes no claims about those files. |

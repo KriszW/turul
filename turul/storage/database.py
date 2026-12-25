@@ -576,6 +576,15 @@ class _LockedAccounts:
             (sealed, expires, renewable, self._owner, name),
         )
 
+    def end(self, name: str) -> None:
+        """Keep the account as expired, so that its owner is asked to link it again."""
+        self._connection.execute(
+            """update accounts set expires_at = least(expires_at, now()), renewable = false,
+                 updated_at = now()
+               where owner = %s and name = %s""",
+            (self._owner, name),
+        )
+
 
 def _summary(row: dict[str, Any]) -> dict[str, Any]:
     names = (

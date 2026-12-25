@@ -19,7 +19,7 @@ from turul.contracts import (
     ReviewResult,
     ReviewState,
 )
-from turul.errors import Conflict, Denied, Expired, Invalid, NotFound, Unavailable
+from turul.errors import Conflict, Denied, Expired, Invalid, NotFound, Refused, Unavailable
 from turul.identity import Principal
 from turul.storage import Artifacts, Database, migrate
 from turul.storage.database import MAX_ACTIVE
@@ -453,14 +453,65 @@ def test_accounts_from_one_sign_in_are_renewed_together(accounts, people, sim):
     assert accounts.open(bob.owner, "orders").token.get_secret_value() == "of bob"
 
 
-def test_a_revoked_or_unreachable_sign_in_does_not_use_the_old_token(accounts, people, sim):
+def listed(accounts, person, *names):
+    return accounts.describe(person, accounts.context, list(names))
+
+
+def test_a_sign_in_that_ended_has_to_be_linked_again(accounts, people, sim):
     alice, _ = people
-    soon = datetime.now(UTC) + timedelta(seconds=5)
-    credential = BearerCredential(token="old", refresh_token="refresh.alice.x", expires_at=soon)
-    accounts.link(alice, accounts.context, "orders", credential)
-    with pytest.raises(Denied) as error:
-        accounts.open(alice.owner, "orders", SIGN_IN)
-    assert error.value.code == "account_expired"
-    sim.failures.append({"path": "/accounts/", "status": 503})
+    ended = signed_in(sim)
+    sim.renewals.clear()
+    for name in ("orders", "search"):
+        accounts.link(alice, accounts.context, name, ended)
+    accounts.link(alice, accounts.context, "shipping", BearerCredential(token="other"))
+    assert all(account.renewable for account in listed(accounts, alice, "orders", "search"))
+    for _ in range(2):
+        with pytest.raises(Denied) as error:
+            accounts.open(alice.owner, "orders", SIGN_IN)
+        assert error.value.code == "account_expired"
+    # Otherwise its owner would never be offered to repair it.
+    for account in listed(accounts, alice, "orders", "search"):
+        assert not account.renewable and account.expires_at <= datetime.now(UTC)
+    assert len([r for r in sim.requests if r.path == "/accounts/github/token"]) == 1
+    assert accounts.open(alice.owner, "shipping").token.get_secret_value() == "other"
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        {"status": 503},
+        {"status": 429},
+        {"status": 401, "body": '{"error": "invalid_client"}'},
+        {"status": 400, "body": '["not", "an", "object"]'},
+        {"status": 200, "body": "<html>"},
+    ],
+)
+def test_a_sign_in_service_that_fails_does_not_end_an_account(accounts, people, sim, failure):
+    alice, _ = people
+    accounts.link(alice, accounts.context, "orders", signed_in(sim))
+    sim.failures.append({"path": "/accounts/", **failure})
     with pytest.raises(Unavailable):
         accounts.open(alice.owner, "orders", SIGN_IN)
+    sim.failures.clear()
+    assert accounts.open(alice.owner, "orders", SIGN_IN).token.get_secret_value() in sim.sessions
+
+
+def test_a_refused_credential_is_replaced_once(accounts, people, sim):
+    alice, _ = people
+    later = datetime.now(UTC) + timedelta(hours=1)
+    refused = signed_in(sim).model_copy(update={"expires_at": later})
+    accounts.link(alice, accounts.context, "orders", refused)
+    first = accounts.replace(alice.owner, "orders", SIGN_IN, refused)
+    assert first.token.get_secret_value() in sim.sessions
+    # Whoever still holds the old one gets the new one, without ending it.
+    assert accounts.replace(alice.owner, "orders", SIGN_IN, refused) == first
+    assert len([r for r in sim.requests if r.path == "/accounts/github/token"]) == 1
+
+
+def test_a_typed_credential_survives_being_refused(accounts, people):
+    alice, _ = people
+    typed = BearerCredential(token="t")
+    accounts.link(alice, accounts.context, "orders", typed)
+    with pytest.raises(Refused):
+        accounts.replace(alice.owner, "orders", SIGN_IN, typed)
+    assert accounts.open(alice.owner, "orders") == typed

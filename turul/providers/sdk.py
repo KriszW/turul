@@ -1,7 +1,8 @@
 """The Engineering Context Provider SDK: capabilities, options and bounded transport.
 
 A provider is read-only and acts only with the requesting user's credential.
-Raise ``Denied`` or ``NotFound`` when the user cannot see something and
+Raise ``Denied`` or ``NotFound`` when the user cannot see something, ``Refused``
+when the provider does not know the credential any more, and
 ``Unavailable`` when the answer is unknown. Never return a partial listing as if
 it were complete.
 """
@@ -10,10 +11,12 @@ from __future__ import annotations
 
 import json
 import ssl
+import threading
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from fnmatch import fnmatchcase
 from importlib import import_module
@@ -31,7 +34,7 @@ from ..contracts import (
     Credential,
     Fact,
 )
-from ..errors import Denied, Invalid, NotFound, TooLarge, TurulError, Unavailable
+from ..errors import Denied, Invalid, NotFound, Refused, TooLarge, TurulError, Unavailable
 from ..web import http_client
 
 Family = Literal["source", "work", "delivery", "cloud", "runtime", "operations"]
@@ -58,6 +61,7 @@ class Transport:
         client: httpx.Client | None = None,
         max_bytes: int = MAX_BYTES,
         sleep: Callable[[float], None] = time.sleep,
+        renew: Callable[[], Mapping[str, str]] | None = None,
     ):
         self._base = base_url.rstrip("/")
         self._origin = urlsplit(self._base)[:2]
@@ -66,6 +70,26 @@ class Transport:
         self._max = max_bytes
         self._sleep = sleep
         self._client = client or http_client(verify)
+        self._renew = renew
+        self._renewing = threading.Lock()
+
+    @contextmanager
+    def _open(
+        self, method: str, url: str, headers: Mapping[str, str], **options: Any
+    ) -> Iterator[httpx.Response]:
+        """Send a request, and again with a renewed sign-in if the first one has ended."""
+        for final in (self._renew is None, True):
+            mine = self._headers
+            with self._client.stream(
+                method, url, headers={**mine, **headers}, auth=self._auth, **options
+            ) as response:
+                if final or response.status_code != 401:
+                    yield response
+                    return
+            with self._renewing:
+                # Another thread may have renewed it since this request was sent.
+                if self._headers is mine and self._renew:
+                    self._headers = dict(self._renew())
 
     def request(
         self,
@@ -85,14 +109,8 @@ class Transport:
         attempts = 3 if method == "GET" else 1
         for attempt in range(1, attempts + 1):
             try:
-                with self._client.stream(
-                    method,
-                    url,
-                    params=params,
-                    json=body,
-                    content=content,
-                    headers={**self._headers, **(headers or {})},
-                    auth=self._auth,
+                with self._open(
+                    method, url, headers or {}, params=params, json=body, content=content
                 ) as response:
                     if response.status_code in RETRY_STATUS and attempt < attempts:
                         self._sleep(_delay(response.headers.get("retry-after"), attempt))
@@ -120,13 +138,11 @@ class Transport:
 
     def tail(self, path: str, keep: int = 20_000, **kwargs: Any) -> str:
         """The end of a log. Logs are large and the failure is usually last."""
-        headers = {**self._headers, "Accept": "text/plain", **kwargs.pop("headers", {})}
+        headers = {"Accept": "text/plain", **kwargs.pop("headers", {})}
         url = self._base + path
         kept, size = b"", 0
         try:
-            with self._client.stream(
-                "GET", url, headers=headers, auth=self._auth, **kwargs
-            ) as response:
+            with self._open("GET", url, headers, **kwargs) as response:
                 _raise_for(response.status_code)
                 for chunk in response.iter_bytes():
                     size += len(chunk)
@@ -151,7 +167,9 @@ def _delay(header: str | None, attempt: int) -> float:
 def _raise_for(status: int) -> None:
     if 200 <= status < 300:
         return
-    if status in (401, 403):
+    if status == 401:
+        raise Refused
+    if status == 403:
         raise Denied("the linked account cannot access this provider resource", "upstream_denied")
     if status in (404, 410):
         raise NotFound("a provider resource is missing or not visible to this account")
@@ -188,9 +206,13 @@ class FactQuery:
 
 @dataclass(frozen=True)
 class ProviderEnv:
-    """What the host gives a provider. ``credential`` always belongs to the requester."""
+    """What the host gives a provider. ``credential`` always belongs to the requester.
+
+    ``renew`` replaces a credential that the provider refused, or raises ``Denied``.
+    """
 
     credential: Credential | None = None
+    renew: Callable[[Credential], Credential] | None = None
     verify: ssl.SSLContext | bool = True
     check_origin: Callable[[str], str] = lambda url: url
     client: httpx.Client | None = None
@@ -236,7 +258,13 @@ class Provider(ABC):
             verify=self.env.verify,
             client=self.env.client,
             sleep=self.env.sleep,
+            renew=self._renewed if self.env.renew and self.env.credential else None,
         )
+
+    def _renewed(self) -> dict[str, str]:
+        assert self.env.renew and self.env.credential
+        self.env = replace(self.env, credential=self.env.renew(self.env.credential))
+        return self._headers()
 
     def _headers(self) -> dict[str, str]:
         if isinstance(self.env.credential, BearerCredential):
