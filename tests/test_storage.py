@@ -52,7 +52,10 @@ def test_a_review_is_claimed_pinned_and_published_once(database):
     claim = database.claim(LEASE)
     assert claim.id == review and claim.identity == {"subject": "alice"}
     assert database.claim(LEASE) is None
-    database.pin(claim, [Pin(source="orders", base="a", head="b", role="primary")], "Rename")
+    pins = [Pin(source="orders", base="a", head="b", role="primary")]
+    database.pin(claim, pins, "Rename", {"orders": "binding"})
+    assert database.contributors("alice", [review]) == {review: {"orders": "binding"}}
+    assert database.contributors("bob", [review]) == {}
     assert database.finish(claim, ReviewState.completed, EMPTY)
     assert not database.finish(claim, ReviewState.failed, failure="late")
     done = database.get("alice", review)
@@ -108,6 +111,36 @@ def test_an_abandoned_review_is_retried_only_before_inference(database):
     assert database.claim(LEASE) is None
     stopped = database.get("alice", paid)
     assert stopped.state == "interrupted" and "Submit again" in stopped.failure
+
+
+def test_a_worker_that_shuts_down_gives_its_review_back(database):
+    review = submit(database)
+    for _ in range(5):
+        claim = database.claim(LEASE)
+        assert claim.id == review
+        database.release(claim)
+    claim = database.claim(LEASE)
+    database.mark_inference(claim)
+    database.release(claim)
+    assert database.claim(LEASE) is None
+    assert database.get("alice", review).state == "interrupted"
+
+
+def test_a_job_is_cancelled_only_when_someone_asked(database):
+    submit(database)
+    claim = database.claim(LEASE)
+    assert not database.finish(claim, ReviewState.cancelled)
+    assert database.finish(claim, ReviewState.failed, failure="stopped")
+
+
+def test_the_requesters_identity_is_dropped_once_it_is_no_longer_needed(database, postgres):
+    submit(database)
+    waiting = submit(database)
+    database.finish(database.claim(LEASE), ReviewState.failed, failure="stopped")
+    database.purge()
+    with psycopg.connect(postgres) as connection:
+        rows = connection.execute("select review_id from principals").fetchall()
+    assert rows == [(waiting,)]
 
 
 def test_a_review_that_keeps_crashing_workers_is_given_up(database):
@@ -172,8 +205,10 @@ def test_the_runtime_role_cannot_change_the_schema(postgres):
     database = Database(runtime).open()
     try:
         database.check()
-        database.heartbeat("w1")
-        assert database.workers_alive(LEASE)
+        database.heartbeat("w1", "old")
+        assert not database.workers_alive(LEASE, "new")
+        database.heartbeat("w1", "new")
+        assert database.workers_alive(LEASE, "new")
     finally:
         database.close()
     with psycopg.connect(runtime) as connection, pytest.raises(psycopg.Error):

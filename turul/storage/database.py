@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from contextlib import AbstractContextManager
 from datetime import datetime, timedelta
 from typing import Any
@@ -37,6 +38,7 @@ MIGRATIONS = [
         submission text,
         workspace_revision text not null,
         pins jsonb not null default '[]',
+        contributors jsonb not null default '{}',
         result jsonb,
         failure text,
         findings integer,
@@ -89,6 +91,7 @@ MIGRATIONS = [
 
     create table heartbeats (
         worker text primary key,
+        workspace_revision text not null,
         seen_at timestamptz not null default now()
     );
     """,
@@ -250,6 +253,15 @@ class Database:
             ).fetchall()
         return [ReviewSummary(**_summary(row)) for row in rows]
 
+    def contributors(self, owner: str, reviews: Sequence[UUID]) -> dict[UUID, dict[str, str]]:
+        """The providers each review was derived from. Whoever reads one needs all of them."""
+        with self._connection() as connection:
+            rows = connection.execute(
+                "select id, contributors from reviews where owner = %s and id = any(%s)",
+                (owner, [*reviews]),
+            ).fetchall()
+        return {row["id"]: row["contributors"] for row in rows}
+
     def cancel(self, owner: str, review: UUID) -> None:
         row = self._one(
             """update reviews set
@@ -319,10 +331,28 @@ class Database:
             == 1
         )
 
-    def pin(self, claim: Claim, pins: list[Pin], title: str) -> None:
+    def pin(
+        self, claim: Claim, pins: Sequence[Pin], title: str, contributors: dict[str, str]
+    ) -> None:
+        """Record what is reviewed, together with the providers needed to read about it."""
         self._run(
-            "update reviews set pins = %s, title = %s where id = %s and claim = %s",
-            (Jsonb([p.model_dump(mode="json") for p in pins]), title[:300], claim.id, claim.token),
+            """update reviews set pins = %s, title = coalesce(nullif(%s, ''), title),
+                 contributors = %s where id = %s and claim = %s""",
+            (
+                Jsonb([pin.model_dump(mode="json") for pin in pins]),
+                title[:300],
+                Jsonb(contributors),
+                claim.id,
+                claim.token,
+            ),
+        )
+
+    def release(self, claim: Claim) -> None:
+        """Give a job back when the worker shuts down. ``claim`` decides what happens to it."""
+        self._run(
+            """update reviews set claimed_until = now() - interval '1 second',
+                 attempts = attempts - 1 where id = %s and claim = %s and state = 'running'""",
+            (claim.id, claim.token),
         )
 
     def finish(
@@ -338,7 +368,8 @@ class Database:
                 """update reviews set state = %s, result = %s, failure = %s, findings = %s,
                      finished_at = now(), claim = null, claimed_until = null
                    where id = %s and claim = %s and state = 'running'
-                     and (%s <> 'completed' or not cancel_requested)""",
+                     and (%s <> 'completed' or not cancel_requested)
+                     and (%s <> 'cancelled' or cancel_requested)""",
                 (
                     state,
                     Jsonb(result.model_dump(mode="json")) if result else None,
@@ -347,25 +378,34 @@ class Database:
                     claim.id,
                     claim.token,
                     state,
+                    state,
                 ),
             ).rowcount
         return done == 1
 
-    def heartbeat(self, worker: str) -> None:
+    def heartbeat(self, worker: str, workspace_revision: str) -> None:
         self._run(
-            """insert into heartbeats values (%s, now())
-               on conflict (worker) do update set seen_at = now()""",
-            (worker,),
+            """insert into heartbeats values (%s, %s, now())
+               on conflict (worker) do update
+                 set seen_at = now(), workspace_revision = excluded.workspace_revision""",
+            (worker, workspace_revision),
         )
 
-    def workers_alive(self, within: timedelta) -> bool:
+    def workers_alive(self, within: timedelta, workspace_revision: str) -> bool:
+        """Whether a worker that uses the same context was seen recently."""
         row = self._one(
-            "select exists(select 1 from heartbeats where seen_at > now() - %s) as ok", (within,)
+            """select exists(select 1 from heartbeats
+                 where seen_at > now() - %s and workspace_revision = %s) as ok""",
+            (within, workspace_revision),
         )
         return bool(row and row["ok"])
 
     def purge(self) -> None:
         self._run("delete from reviews where expires_at < now() and state <> 'running'")
+        self._run(
+            """delete from principals using reviews
+               where reviews.id = review_id and state not in ('queued', 'running')"""
+        )
         self._run("delete from heartbeats where seen_at < now() - interval '1 day'")
 
     # --- accounts -------------------------------------------------------------

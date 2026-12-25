@@ -11,7 +11,7 @@ from pymongo.errors import PyMongoError
 
 from ..errors import Expired, Unavailable
 
-KINDS = ("nodes", "edges", "facts", "diffs")
+KINDS = ("nodes", "edges", "changes", "evidence")
 BATCH = 1000
 
 
