@@ -1,5 +1,0 @@
-FROM backend
-USER root
-RUN pip install --no-cache-dir '.[dev]' && mkdir /tls /trust && chown 12001 /tls /trust
-USER turul
-CMD ["python", "/drill.py", "serve"]

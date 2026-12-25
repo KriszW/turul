@@ -1,6 +1,0 @@
-*
-!pyproject.toml
-!turul
-!turul/**
-**/__pycache__
-**/*.pyc
