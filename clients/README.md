@@ -208,8 +208,9 @@ cargo test --workspace --locked
 ```
 
 The tests start their own server and use their own keyring entries, which they delete.
-Outside Windows, the test of the real keyring is ignored. With an unlocked keyring, run
-it with `cargo test -p turul-sdk --locked --lib -- --ignored`.
+Without a keyring, most tests of the programs are shown as ignored. Outside Windows, the
+test of the keyring itself always is. With an unlocked keyring, run it with
+`cargo test -p turul-sdk --locked --lib -- --ignored`.
 
 The journeys through the real server are ignored unless a [lab](../README.md#try-it) is
 running and named. They take about eight minutes:

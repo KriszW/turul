@@ -9,19 +9,15 @@ use turul_testkit::{Answer, Terminal, Turul, trials};
 const TURUL: &str = env!("CARGO_BIN_EXE_turul");
 
 fn main() {
-    let mut all = trials!(
-        true;
+    run(trials!(
+        Program::has_keyring(TURUL);
         a_server_that_does_not_answer_is_no_reason_to_hang,
         ctrl_c_leaves_at_any_time,
-    );
-    all.extend(trials!(
-        Program::has_keyring(TURUL);
         a_whole_visit_with_the_keyboard_alone,
         a_window_may_be_small_and_change,
         a_sign_in_that_ends_elsewhere_is_noticed,
         a_typed_credential_is_not_echoed,
     ));
-    run(all);
 }
 
 fn signed_in(turul: &Turul) -> Program {

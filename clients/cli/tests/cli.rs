@@ -16,6 +16,11 @@ fn main() {
         there_is_no_command_for_the_terminal_interface,
         a_server_must_be_chosen_and_be_safe,
     );
+    // Elsewhere the keyring belongs to the system and cannot be taken away.
+    all.extend(trials!(
+        cfg!(target_os = "linux");
+        without_a_keyring_nobody_is_asked_to_sign_in,
+    ));
     all.extend(trials!(
         Program::has_keyring(TURUL);
         signing_in_and_out,
@@ -103,6 +108,18 @@ fn a_server_must_be_chosen_and_be_safe() {
     let ran = program.run(&[&missing[..], &["status"]].concat());
     assert_has(&ran.err, &["nowhere.pem"]);
     assert_ne!(ran.code, 0);
+}
+
+fn without_a_keyring_nobody_is_asked_to_sign_in() {
+    let turul = Turul::start();
+    let mut program = Program::new(TURUL, turul.url());
+    program.set("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nowhere");
+    for command in [&["login"][..], &["whoami"], &["--json", "login"]] {
+        let ran = program.run(command).ends(1);
+        assert_has(&ran.err, &["the system keyring cannot be used"]);
+        assert_eq!(ran.out, "");
+    }
+    assert!(turul.stub.requests().is_empty());
 }
 
 // --- signing in ------------------------------------------------------------------------

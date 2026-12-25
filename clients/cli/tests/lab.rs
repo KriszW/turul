@@ -356,11 +356,13 @@ fn sign_ins_are_renewed_by_many_programs_at_once() {
 
 /// Runs the official MCP client, which starts the program like a coding agent does.
 fn agent(program: &Program, calls: &[Value]) -> Value {
-    let python =
-        ["Scripts/python.exe", "bin/python"].map(|path| Path::new(ROOT).join(".venv").join(path));
-    let python = python.into_iter().find(|path| path.exists());
-    let installed = if cfg!(windows) { "python" } else { "python3" };
-    let output = Command::new(python.unwrap_or_else(|| installed.into()))
+    let (own, installed) = if cfg!(windows) {
+        ("Scripts/python.exe", "python")
+    } else {
+        ("bin/python", "python3")
+    };
+    let own = Path::new(ROOT).join(".venv").join(own);
+    let output = Command::new(if own.exists() { own } else { installed.into() })
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/agent.py"))
         .arg(TURUL)
         .args(calls.iter().map(Value::to_string))
