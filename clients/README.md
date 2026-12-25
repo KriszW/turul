@@ -208,10 +208,11 @@ cargo test --workspace --locked
 ```
 
 The tests start their own server and use their own keyring entries, which they delete.
-On Linux without a Secret Service, one keyring test is ignored.
+Outside Windows, the test of the real keyring is ignored. With an unlocked keyring, run
+it with `cargo test -p turul-sdk --locked --lib -- --ignored`.
 
 The journeys through the real server are ignored unless a [lab](../README.md#try-it) is
-running and named. They take about ten minutes:
+running and named. They take about eight minutes:
 
 ```sh
 TURUL_TEST_LAB_URL=https://127.0.0.1:9444 cargo test --workspace --locked
