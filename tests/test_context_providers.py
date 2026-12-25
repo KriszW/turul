@@ -18,7 +18,7 @@ CASES = {
     "azure-pipelines": {
         "endpoint": f"{BASE}/azure-devops",
         "project": "shop",
-        "definitions": [5],
+        "definitions": [5, 6],
     },
     "octopus": {"endpoint": f"{BASE}/octopus", "space": "Spaces-1", "projects": ["orders"]},
     "aws": {
@@ -109,7 +109,7 @@ def test_builds_match_the_commit_and_logs_are_bounded_and_sensitive(connect, sim
     teamcity = connect("teamcity", CASES["teamcity"])
     branches = sim.shop["orders"].branches
     (passed,) = teamcity.facts(FactQuery(commits=(branches["change/103"],)))
-    assert (passed.signal, passed.text) == ("build_passed", None)
+    assert (passed.signal, passed.text) == ("build_passed", "Tests passed: 212")
     (failed,) = teamcity.facts(FactQuery(commits=(branches["change/102"],)))
     assert failed.signal == "build_failed" and failed.sensitive
     assert "Cancel_requires_staff" in failed.text and CANARIES["email"] in failed.text

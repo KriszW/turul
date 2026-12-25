@@ -4,6 +4,7 @@ options:
   endpoint: https://localhost:9443/notion
   pages:
   - page-ordering
+  - page-oncall
 sign_in:
   device_url: https://localhost:9443/accounts/notion/device
   token_url: https://localhost:9443/accounts/notion/token
