@@ -1,10 +1,17 @@
-# Queries are fixed here, and people run them with their own access. Prefer aggregates:
-# rows about single customers do not help a review.
+# People run these with their own access. Name the tables that questions may use; Turul
+# builds the queries. Leave out `columns` to allow every column of a table.
 kind: adx
 description: Aggregated request logs
 options:
   endpoint: https://example.westeurope.kusto.windows.net
   database: operations
+  tables:
+    requests:
+      title: Requests to the order service
+      table: Requests
+      time: timestamp
+      columns: [operation, status, duration, message]
+  # Prepared queries take no conditions. Use them for what a table alone cannot answer.
   queries:
     errors:
       title: Order errors of the last day, by operation

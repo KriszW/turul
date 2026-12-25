@@ -3,6 +3,11 @@ description: Aggregated request logs
 options:
   endpoint: https://localhost:9443/adx
   database: ops
+  tables:
+    requests:
+      title: Requests to the order service
+      table: Requests
+      time: Timestamp
   queries:
     cancellations:
       title: Recent cancellation errors

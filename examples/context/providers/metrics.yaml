@@ -2,6 +2,14 @@ kind: prometheus
 description: Order service metrics
 options:
   endpoint: https://prometheus.example.com
+  metrics:
+    requests:
+      title: Requests by route and status
+      metric: http_requests_total
+      kind: counter
+    connections:
+      title: Database connections in use
+      metric: db_connections_in_use
   queries:
     latency:
       title: Order latency, 95th percentile
