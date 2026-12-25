@@ -102,7 +102,7 @@ MAX_ACTIVE = 20
 RUNTIME_TABLES = ("reviews", "principals", "accounts", "calls", "heartbeats")
 
 
-def migrate(dsn: str, runtime_role: str | None = None, runtime_password: str | None = None) -> None:
+def migrate(dsn: str, runtime_role: str | None = None, runtime_password: str = "") -> None:
     """Apply pending migrations and grant the runtime role data access only."""
     with psycopg.connect(dsn) as connection:
         connection.execute("select pg_advisory_xact_lock(7281)")
@@ -122,7 +122,7 @@ def migrate(dsn: str, runtime_role: str | None = None, runtime_password: str | N
             verb = sql.SQL("alter" if exists else "create")
             connection.execute(
                 sql.SQL("{} role {} login password {}").format(
-                    verb, role, sql.Literal(runtime_password or "")
+                    verb, role, sql.Literal(runtime_password)
                 )
             )
             tables = sql.SQL(", ").join(map(sql.Identifier, RUNTIME_TABLES))

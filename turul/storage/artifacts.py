@@ -10,7 +10,7 @@ from uuid import UUID
 import pymongo
 from pymongo.errors import PyMongoError
 
-from ..errors import Expired, Unavailable
+from ..errors import Expired, Invalid, Unavailable
 
 KINDS = ("nodes", "edges", "changes", "evidence")
 BATCH = 1000
@@ -28,10 +28,13 @@ class Artifacts:
     def __init__(
         self, uri: str, database: str = "turul", retention: timedelta = timedelta(days=14)
     ):
-        self._client: Any = pymongo.MongoClient(
-            uri, tz_aware=True, serverSelectionTimeoutMS=5000, appname="turul"
-        )
-        self._db = self._client.get_default_database(database)
+        try:
+            self._client: Any = pymongo.MongoClient(
+                uri, tz_aware=True, serverSelectionTimeoutMS=5000, appname="turul"
+            )
+            self._db = self._client.get_default_database(database)
+        except (PyMongoError, ValueError):
+            raise Invalid("the MongoDB address is not valid") from None
         self._retention = retention
 
     def close(self) -> None:
@@ -43,10 +46,22 @@ class Artifacts:
         except PyMongoError:
             raise Unavailable("MongoDB is not ready") from None
 
-    def migrate(self) -> None:
-        for name in ("manifests", *KINDS):
-            self._db[name].create_index("expires_at", expireAfterSeconds=0)
-            self._db[name].create_index([("owner", 1), ("artifact", 1), ("order", 1)])
+    def migrate(self, runtime_role: str | None = None, runtime_password: str = "") -> None:
+        """Create the indexes, and a user who can only read and write this database."""
+        try:
+            for name in ("manifests", *KINDS):
+                self._db[name].create_index("expires_at", expireAfterSeconds=0)
+                self._db[name].create_index([("owner", 1), ("artifact", 1), ("order", 1)])
+            if runtime_role:
+                known = self._db.command("usersInfo", runtime_role)["users"]
+                self._db.command(
+                    "updateUser" if known else "createUser",
+                    runtime_role,
+                    pwd=runtime_password,
+                    roles=[{"role": "readWrite", "db": self._db.name}],
+                )
+        except PyMongoError:
+            raise Unavailable("MongoDB could not be prepared") from None
 
     def write(self, owner: str, artifact: UUID, items: dict[str, list[dict]]) -> None:
         expires = datetime.now(UTC) + self._retention

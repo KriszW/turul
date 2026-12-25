@@ -21,7 +21,7 @@ from turul.contracts import (
 )
 from turul.errors import Conflict, Denied, Expired, Invalid, NotFound, Unavailable
 from turul.identity import Principal
-from turul.storage import Database, migrate
+from turul.storage import Artifacts, Database, migrate
 from turul.storage.database import MAX_ACTIVE
 from turul.vault import Vault, new_key
 
@@ -243,6 +243,30 @@ def test_the_runtime_role_cannot_change_the_schema(postgres):
         database.close()
     with psycopg.connect(runtime) as connection, pytest.raises(psycopg.Error):
         connection.execute("drop table reviews")
+
+
+def test_the_artifact_user_reaches_only_its_own_database(mongo):
+    from pymongo import MongoClient
+    from pymongo.errors import OperationFailure
+    from pymongo.uri_parser import parse_uri
+
+    found = Artifacts(mongo)
+    try:
+        for password in ("first", "second"):
+            found.migrate("turul_app", password)
+        name = parse_uri(mongo)["database"]
+        user = found._db.command("usersInfo", "turul_app")["users"]
+        assert [role for item in user for role in item["roles"]] == [
+            {"role": "readWrite", "db": name}
+        ]
+        address = mongo.replace("mongodb://", "mongodb://turul_app:{}@")
+        with MongoClient(address.format("second")) as client:
+            client.get_default_database().command("ping")
+        with MongoClient(address.format("first")) as client, pytest.raises(OperationFailure):
+            client.get_default_database().command("ping")
+        found._db.command("dropUser", "turul_app")
+    finally:
+        found.close()
 
 
 def test_a_service_running_as_the_owner_is_noticed(database):
