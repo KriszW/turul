@@ -15,7 +15,7 @@ from dataclasses import dataclass, field, replace
 from typing import Literal, NamedTuple
 
 from ..contracts import Category, Fact, Rollout, Severity
-from .compare import Change, Delta
+from .compare import Change, Delta, renamed
 from .conventions import plain
 from .graph import FieldRead, Resolution, Shape, Site, SourceGraph, World
 from .model import Entity, Parameter, Reference
@@ -915,11 +915,9 @@ class Comparison:
     def _lost_awaits(
         self, source: str, change: Change, old: Entity, new: Entity
     ) -> Iterator[Candidate]:
-        def identity(item: Reference) -> tuple:
-            return item.name, item.receiver
-
+        names = self.deltas[source].names(old, new)
         awaited = {
-            identity(item)
+            (item.name, renamed(item.receiver, names))
             for item, _ in self.calls(self.base, source, old)
             if item.kind == "call" and item.awaited
         }
@@ -928,7 +926,7 @@ class Comparison:
                 reference.kind != "call"
                 or reference.awaited
                 or not reference.dropped
-                or identity(reference) not in awaited
+                or (reference.name, reference.receiver) not in awaited
             ):
                 continue
             targets = [

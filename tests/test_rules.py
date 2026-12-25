@@ -216,6 +216,12 @@ async def notify(db: Db):
         ("async with session.begin():", "if amount:", ["transaction_removed"]),
         ("async with lock:", "if db:", ["lock_removed"]),
         ('await db.run("update', 'db.run("update', ["await_removed"]),
+        # A new name for the parameter does not hide it.
+        (
+            "count(db: Db):\n    async with lock:\n        await db.run",
+            "count(other: Db):\n    async with lock:\n        other.run",
+            ["await_removed"],
+        ),
         (OUTBOX, '    await db.run("insert into outbox")\n', ["error_handling_removed"]),
         # The transaction moved into a helper that this function calls.
         (MOVE, f"    await both(db, session)\n\nasync def both(db: Db, session):\n{MOVE}", []),

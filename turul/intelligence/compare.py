@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from .graph import SourceGraph
-from .model import Entity
+from .model import Entity, Expr, Text
 
 ChangeKind = Literal["added", "removed", "changed"]
 Aspect = Literal[
@@ -46,6 +46,24 @@ def _stable(key: str) -> str:
     return DUPLICATE.sub("", key)
 
 
+def renamed(expr: Expr | None, names: dict[str, str]) -> Expr | None:
+    """An expression from before the change, written with the names used after it."""
+    match expr:
+        case ("name", str(name)):
+            return ("name", names.get(name, name))
+        case ("member", ("self",) as owner, str(name)):
+            return ("member", owner, names.get(name, name))
+        case (("member" | "result" | "parameter" | "box") as kind, inner, *rest):
+            return (kind, renamed(inner, names), *rest)
+    return expr
+
+
+def renamed_text(text: Text | None, names: dict[str, str]) -> Text | None:
+    if text is None:
+        return None
+    return tuple(part if isinstance(part, str) else renamed(part, names) for part in text)
+
+
 class Delta:
     """The entity-level difference of one source."""
 
@@ -58,6 +76,8 @@ class Delta:
         self.survivors: dict[str, Entity] = {}
         self.by_base: dict[str, Change] = {}
         self.by_head: dict[str, Change] = {}
+        # Base container -> old name -> new name of its renamed fields and variables.
+        self._names: dict[str, dict[str, str]] = defaultdict(dict)
         if base is not head:
             self._compare()
 
@@ -121,6 +141,12 @@ class Delta:
             change = Change(self.source, "removed", old, None, counterpart=new)
             if not self._empty_module(old):
                 self._record(change)
+        for change in self.changes:
+            old, new = change.before, change.counterpart
+            # Without a known type this could be another dependency under another name.
+            if change.kind == "removed" and old and new and old.kind in ("field", "variable"):
+                if old.type is not None and old.type == new.type:
+                    self._names[old.container][old.name] = new.name
         origins = {
             change.counterpart.key: change.before
             for change in self.changes
@@ -185,6 +211,23 @@ class Delta:
             return self.survivors[base_key]
         change = self.by_base.get(base_key)
         return change.counterpart if change else None
+
+    def names(self, old: Entity, new: Entity) -> dict[str, str]:
+        """Old name -> new name of what a function can see and only got another name."""
+        scopes, key = [], old.container
+        while key and len(scopes) < 12:
+            scopes.append(self._names.get(key, {}))
+            entity = self.base.entities.get(key)
+            key = entity.container if entity else ""
+        found: dict[str, str] = {}
+        for scope in reversed(scopes):
+            found |= scope
+        before, after = old.parameters or [], new.parameters or []
+        for index, item in enumerate(before):
+            other = after[index] if len(before) == len(after) else item
+            same = item.type is not None and item.type == other.type
+            found[item.name] = other.name if same else item.name
+        return found
 
     def touching(self, key: str, side: Literal["base", "head"]) -> Change | None:
         """The change to an entity or to the nearest declaration that encloses it."""

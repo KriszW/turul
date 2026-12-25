@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any, get_args
 
 from ..contracts import Category, Fact
-from ..intelligence.compare import Change, signature
+from ..intelligence.compare import Change, renamed, renamed_text, signature
 from ..intelligence.conventions import plain
 from ..intelligence.graph import Resolution, Site, World
 from ..intelligence.model import Entity, Reference
@@ -347,14 +347,21 @@ class Notebook:
     def links(self, source: str, change: Change) -> list[Link]:
         """What a changed function refers to now, and what it no longer refers to."""
 
+        old = change.before or (change.counterpart if change.kind == "added" else None)
+        new = change.after or (change.counterpart if change.kind == "removed" else None)
+        names = self.comparison.deltas[source].names(old, new) if old and new else {}
+
         def identity(item: Reference) -> tuple:
             return (item.kind, item.name, item.receiver, item.text, item.awaited)
 
-        old = change.before or (change.counterpart if change.kind == "added" else None)
-        new = change.after or (change.counterpart if change.kind == "removed" else None)
+        def was(item: Reference) -> tuple:
+            """The same reference, had it been written with the names used now."""
+            receiver, text = renamed(item.receiver, names), renamed_text(item.text, names)
+            return (item.kind, item.name, receiver, text, item.awaited)
+
         before = self.comparison.calls(self.comparison.base, source, old) if old else []
         after = self.comparison.calls(self.comparison.head, source, new) if new else []
-        left = Counter(identity(item) for item, _ in before)
+        left = Counter(was(item) for item, _ in before)
         found = []
         for reference, resolution in after:
             known = left[identity(reference)] > 0
@@ -362,8 +369,8 @@ class Notebook:
             state = "unchanged" if known else "added"
             found.append(Link(reference, resolution, "head", state))
         for reference, resolution in before:
-            if left[identity(reference)] > 0:
-                left[identity(reference)] -= 1
+            if left[was(reference)] > 0:
+                left[was(reference)] -= 1
                 found.append(Link(reference, resolution, "base", "removed"))
         return [item for item in found if item.reference.kind in LINKS | {"config"}]
 

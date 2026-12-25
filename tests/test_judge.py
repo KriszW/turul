@@ -106,6 +106,41 @@ def test_a_safeguard_that_is_visible_defeats_the_concern():
     assert case.grounded("failure_unhandled", function, *case.links(function)) is None
 
 
+STORE = """
+class Store:
+    _db: Db
+
+    async def save(self, sql: Db):
+        await self._db.run(sql)
+"""
+
+
+@pytest.mark.parametrize(
+    ("edits", "added"),
+    [
+        ([("_db", "_connection")], 0),
+        ([("sql", "statement")], 0),
+        ([("_db", "_connection"), ("sql", "statement")], 0),
+        # Another dependency under another name is another call.
+        ([("_db: Db", "_audit: Audit"), ("self._db", "self._audit")], 1),
+        ([("await self._db", "self._db")], 1),
+        ([("self._db.run(sql)", "self._db.run(sql)\n        await self._db.run(sql)")], 1),
+    ],
+)
+def test_a_new_name_does_not_make_a_call_new(edits, added):
+    text = HEAD + STORE + "\nclass Audit:\n    async def run(self, sql): pass\n"
+    after = text
+    for old, new in edits:
+        assert old in after
+        after = after.replace(old, new)
+    compared = comparison(app=({"app/db.py": DB, "app/store.py": text}, {"app/store.py": after}))
+    [change] = [item for item in compared.deltas["app"].changes if item.entity.name == "save"]
+    calls = [
+        link for link in Notebook(compared).links("app", change) if link.reference.kind == "call"
+    ]
+    assert sum(link.change == "added" for link in calls) == added
+
+
 def test_an_unchanged_fact_cannot_carry_a_problem():
     case = Case(ONE, TWO)
     assert case.grounded("behaviour_change_reaches_callers", case.fact("checkout")) is None
