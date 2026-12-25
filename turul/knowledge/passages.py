@@ -15,6 +15,8 @@ ENOUGH = 25
 LONGEST_WORD = 80
 # PostgreSQL does not keep positions beyond this one.
 LAST_POSITION = 16_383
+# A search vector has a size limit, which one enormous line could reach.
+SEARCHED = 50_000
 
 _PROSE = (".md", ".markdown", ".mdx", ".rst", ".adoc", ".txt")
 _HEADING = re.compile(r"(#{1,6})\s+(.+?)\s*#*\s*$")
@@ -61,7 +63,7 @@ def vector(path: str, title: str, text: str) -> str:
     """A PostgreSQL text search vector. It does not depend on the server's language."""
     found: dict[str, list[str]] = {}
     position = 0
-    for weight, part in (("B", path), ("A", title), ("", text)):
+    for weight, part in (("B", path), ("A", title), ("", text[:SEARCHED])):
         for word in words(part):
             position = min(position + 1, LAST_POSITION)
             places = found.setdefault(word, [])
