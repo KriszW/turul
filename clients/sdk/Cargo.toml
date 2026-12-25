@@ -1,0 +1,37 @@
+[package]
+name = "turul-sdk"
+description = "The only code that talks to a Turul server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[dependencies]
+jiff.workspace = true
+keyring-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+ureq.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+ureq = { workspace = true, features = ["native-tls"] }
+windows-native-keyring-store = "1.1"
+
+[target.'cfg(not(windows))'.dependencies]
+ureq = { workspace = true, features = ["platform-verifier", "rustls"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = "1.0"
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+zbus-secret-service-keyring-store = { version = "2", features = ["crypto-rust"] }
+
+[dev-dependencies]
+turul-testkit.workspace = true
+
+[lints]
+workspace = true

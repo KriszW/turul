@@ -1,0 +1,42 @@
+[workspace]
+resolver = "3"
+members = ["sdk", "cli", "desktop", "testkit"]
+default-members = ["cli", "desktop"]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.93"
+license-file = "../LICENSE"
+publish = false
+
+[workspace.dependencies]
+turul-sdk = { path = "sdk" }
+turul-testkit = { path = "testkit" }
+
+clap = { version = "4.6", features = ["derive", "env", "wrap_help"] }
+crossterm = "0.29"
+eframe = { version = "0.35", default-features = false, features = ["accesskit", "default_fonts", "glow", "wayland", "x11"] }
+egui_kittest = { version = "0.35", features = ["eframe"] }
+jiff = { version = "1.1", features = ["serde"] }
+keyring-core = "1.1"
+portable-pty = "0.9"
+ratatui = "0.30"
+rcgen = { version = "0.14", default-features = false, features = ["pem"] }
+rmcp = { version = "3.17", default-features = false, features = ["macros", "server", "transport-io"] }
+rpassword = "8"
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
+rustls-graviola = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", default-features = false, features = ["rt"] }
+unicode-width = "0.2"
+ureq = { version = "3.6", default-features = false }
+url = "2.5"
+uuid = { version = "1", features = ["serde", "v4"] }
+vt100 = "0.18"
+webbrowser = "1.2"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"

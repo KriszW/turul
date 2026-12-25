@@ -1,0 +1,17 @@
+[package]
+name = "turul-testkit"
+description = "A scripted HTTP server and lab helpers for tests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[dependencies]
+rcgen.workspace = true
+rustls.workspace = true
+rustls-graviola.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
