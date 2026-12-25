@@ -12,13 +12,14 @@ import yaml
 
 from turul.access import Gate
 from turul.accounts import Accounts
-from turul.contracts import AwsCredential, BearerCredential
+from turul.contracts import AwsCredential, BasicCredential, BearerCredential
 from turul.identity import Grants, Principal
 from turul.providers.sdk import ProviderEnv
 from turul.vault import Vault
 from turul.workspace import Context, load_context
 
 from .simulator import Simulator
+from .simulator.imap import dial
 from .simulator.repositories import Repository
 
 CONTEXT = Path(__file__).with_name("context")
@@ -69,7 +70,7 @@ class World:
         self.accounts = Accounts(
             database or Shelf(), Vault([b"k" * 32]), lambda url: url, client=sim.client()
         )
-        self.env = ProviderEnv(client=sim.client(), sleep=lambda seconds: None)
+        self.env = ProviderEnv(client=sim.client(), connect=dial(sim), sleep=lambda seconds: None)
         self.time = 0.0
         self.gate = self.new_gate()
 
@@ -103,6 +104,8 @@ class World:
                     secret_access_key="simulated-aws-secret",
                     session_token="session",
                 )
+            elif definition.adapter.accepts == ("basic",):
+                value = BasicCredential(username=person, password=token)
             self.accounts.link(principal, self.context, name, value)
         return principal
 

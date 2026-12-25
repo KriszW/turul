@@ -34,7 +34,7 @@ from .providers.sdk import ProviderEnv
 from .settings import Settings, is_loopback, need
 from .storage import Artifacts, Database, migrate
 from .vault import Vault, new_key
-from .web import http_client, tls
+from .web import connect, http_client, tls
 from .worker import Worker
 from .workspace import Context, load_context
 
@@ -96,6 +96,7 @@ def _open(settings: Settings) -> Parts:
         verify=verify,
         check_origin=settings.check_origin,
         client=http_client(verify, proxy=settings.proxy),
+        connect=partial(connect, verify=tls(settings.ca_file), proxy=settings.proxy),
         p4_path=settings.p4_path,
     )
     gate = Gate(grants, accounts, env)

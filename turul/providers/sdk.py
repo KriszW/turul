@@ -44,7 +44,7 @@ from ..contracts import (
 )
 from ..errors import Denied, Invalid, NotFound, Refused, TooLarge, TurulError, Unavailable
 from ..knowledge.passages import plain
-from ..web import http_client
+from ..web import connect, http_client
 
 Family = Literal["source", "work", "delivery", "cloud", "runtime", "operations"]
 CredentialKind = Literal["bearer", "basic", "aws"]
@@ -303,6 +303,8 @@ class ProviderEnv:
     verify: ssl.SSLContext | bool = True
     check_origin: Callable[[str], str] = lambda url: url
     client: httpx.Client | None = None
+    # An encrypted connection to a host and port, for systems that do not speak HTTP.
+    connect: Callable[[str, int], ssl.SSLSocket] = connect
     p4_path: str = "p4"
     source: Callable[[str], SourceProvider] | None = None
     now: Callable[[], datetime] = lambda: datetime.now(UTC)

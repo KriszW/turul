@@ -17,7 +17,13 @@ from turul.providers.sdk import Search
 
 SHARED = "support@shop.example"
 MICROSOFT = {"endpoint": f"{BASE}/graph/v1.0"}
-OPTIONS = {"microsoft-mail": MICROSOFT, "gmail": {"endpoint": f"{BASE}/gmail/v1"}}
+OPTIONS = {
+    "microsoft-mail": MICROSOFT,
+    "gmail": {"endpoint": f"{BASE}/gmail/v1"},
+    "imap": {"host": "mail.shop.example"},
+}
+# These combine words themselves. For IMAP that happens in Turul.
+COMBINING = pytest.mark.parametrize("kind", ["microsoft-mail", "gmail"], indirect=True)
 
 QUESTION = "How long can customers ask for their money back?"
 
@@ -70,12 +76,13 @@ def write(sim, name, *texts, box="alice", ago=10, **more):
     }
 
 
-def test_a_conversation_is_found_and_read_as_a_whole(own):
+def test_a_conversation_is_found_and_read_as_a_whole(own, kind):
     (found,) = own.search(about(QUESTION))
     assert found.kind == "mail" and found.title == QUESTION and found.sensitive
     assert found.attributes == {"from": "Dóra Kovács, Klára Tóth", "messages": 3}
     assert found.reference.startswith("mail item/") and own.claims(found.reference)
-    assert found.url.startswith("https://")
+    # IMAP does not say where a person can look at a mail.
+    assert found.url is None if kind == "imap" else found.url.startswith("https://")
     text = own.item(found.reference).text
     first, second, third = re.split(r"\n\n(?=--- )", text)
     assert re.match(r"--- Dóra Kovács, 20\d\d-\d\d-\d\d \d\d:\d\d, to Klára Tóth, Alice M", first)
@@ -124,13 +131,18 @@ def test_a_rare_word_finds_an_old_mail_under_many_new_ones(own, sim):
     write(sim, "islands", "Parcels to the islands go by ship.", ago=400)
     found = own.search(about("Do customers get their orders on the islands?", most=3))
     assert {"islands", QUESTION} <= {*titles(found)}
-    # Each word is asked for on its own, once.
+
+
+@COMBINING
+def test_after_all_words_each_word_is_asked_for_once(own, sim):
+    own.search(about("Do customers get their orders on the islands?"))
     whole, *single = searches(sim)
     words = ("customer", "get", "order", "island")
     assert len(single) == 4 and all(word in whole for word in words)
     assert all(sum(word in asked for word in words) == 1 for asked in single)
 
 
+@COMBINING
 def test_a_second_search_is_only_sent_when_there_is_room(own, sim):
     own.search(about(QUESTION, most=1))
     assert len(searches(sim)) == 1
@@ -140,8 +152,8 @@ def test_words_with_accents_are_found_as_they_were_written(own, sim, kind):
     write(sim, "torles", "A törlést csak munkatárs végezheti.")
     asked = "Ki végezheti a törlés műveletét?"
     assert titles(own.search(about(asked))) == ["torles"]
-    form = {"microsoft-mail": "(torl* OR törlés*)", "gmail": "{torl törlés}"}[kind]
-    assert form in searches(sim)[0]
+    form = {"microsoft-mail": "(torl* OR törlés*)", "gmail": "{torl törlés}"}.get(kind, "törlés")
+    assert any(form in asked for asked in searches(sim))
 
 
 def test_mail_is_limited_by_when_it_was_sent(own, sim):
@@ -169,7 +181,8 @@ def test_a_long_conversation_is_read_in_pages_and_says_what_is_missing(own, sim,
     found, *_ = own.search(about("parcel number"))
     assert found.attributes["messages"] == 25
     assert found.text.index("number 0.") < found.text.index("number 24.")
-    monkeypatch.setattr("turul.providers.mail.MESSAGES", 10)
+    for module in ("mail", "imap"):
+        monkeypatch.setattr(f"turul.providers.{module}.MESSAGES", 10)
     text = own.item(found.reference).text
     assert text.startswith("[older messages are not shown]")
     # The quoted messages were not read, but the quotes have them.
@@ -183,7 +196,7 @@ def test_a_long_conversation_is_read_in_pages_and_says_what_is_missing(own, sim,
 def test_only_conversations_can_be_opened(own, sim, reference):
     with pytest.raises(NotFound):
         own.item(reference)
-    assert not any("or 'a'" in r.one("$filter") for r in sim.requests)
+    assert not any("or 'a'" in f"{r.one('$filter')}{r.one('q')}" for r in sim.requests)
 
 
 def test_a_search_needs_words(own):

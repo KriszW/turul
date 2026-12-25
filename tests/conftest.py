@@ -7,6 +7,7 @@ import psycopg
 import pytest
 
 from lab.simulator import Simulator
+from lab.simulator.imap import dial
 from lab.world import BASE
 from turul.contracts import AwsCredential, BasicCredential, BearerCredential
 from turul.providers import provider_kinds
@@ -54,9 +55,12 @@ class Connect:
                     secret_access_key="simulated-aws-secret",
                     session_token="session",
                 )
+            elif adapter.accepts == ("basic",):
+                env["credential"] = basic(user, token)
             else:
                 env["credential"] = BearerCredential(token=token)
         env.setdefault("client", self.sim.client())
+        env.setdefault("connect", dial(self.sim))
         env.setdefault("sleep", lambda seconds: None)
         return adapter("item", adapter.options_model.model_validate(options), ProviderEnv(**env))
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import socket
 import ssl
 import threading
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -12,6 +13,8 @@ import pytest
 from lab.certificates import issue
 from lab.simulator import Simulator
 from lab.simulator.__main__ import Handler, Server
+from lab.simulator.imap import Mailserver
+from tests.conftest import basic
 from tests.models import KEY, settings
 from tests.test_rules import shop
 from turul.errors import Invalid, Unavailable
@@ -19,10 +22,11 @@ from turul.inference import Rejected
 from turul.inference.claude import ClaudeAdapter
 from turul.inference.copilot import CopilotAdapter
 from turul.privacy import ReviewAnswer
-from turul.providers.sdk import Transport
+from turul.providers.imap import Imap
+from turul.providers.sdk import ProviderEnv, Transport
 from turul.review.evidence import Notebook
 from turul.settings import Settings
-from turul.web import http_client, tls
+from turul.web import connect, http_client, tls
 from turul.workspace import ModelFile
 
 # No name server knows this host, so nothing can reach it except through the proxy.
@@ -91,6 +95,41 @@ def way_out(tmp_path, monkeypatch):
         server.server_close()
 
 
+@pytest.fixture
+def mailbox(way_out, tmp_path):
+    """A mail server at port 993 of the same host, and how a provider reaches it."""
+    trust = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+    trust.load_cert_chain(tmp_path / "server.pem", tmp_path / "server.key")
+    listener = socket.create_server(("127.0.0.1", 0))
+
+    def serve():
+        while True:
+            try:
+                sock, _ = listener.accept()
+                Mailserver(way_out.sim, trust.wrap_socket(sock, server_side=True)).serve()
+            except ssl.SSLError:
+                continue
+            except OSError:
+                return
+
+    threading.Thread(target=serve, daemon=True).start()
+    way_out.target = listener.getsockname()[1]
+    way_out.allowed = {f"{HOST}:993"}
+
+    def open_mailbox(**changes):
+        env = {"verify": tls(way_out.ca), "proxy": way_out.url} | changes
+        return Imap(
+            "mail",
+            Imap.options_model(host=HOST),
+            ProviderEnv(
+                credential=basic("alice", "sim-alice-imap-token"), connect=partial(connect, **env)
+            ),
+        )
+
+    yield open_mailbox
+    listener.close()
+
+
 def ask(way_out, adapter, sdk):
     compared = shop("orders", orders=102)
     dossier = Notebook(compared).plan(compared.candidates([]))["security"][0]
@@ -113,6 +152,45 @@ def test_nothing_goes_around_a_proxy_that_refuses(way_out):
         provider.json("/control/health")
     assert set(way_out.asked) == {f"{HOST}:443"}
     assert way_out.sim.requests == []
+
+
+def test_mail_is_read_through_the_proxy(way_out, mailbox):
+    mailbox().check()
+    assert way_out.asked == [f"{HOST}:993"]
+    assert {r.path for r in way_out.sim.requests} >= {"/imap/login", "/imap/examine"}
+
+
+def test_a_mail_server_has_to_show_a_certificate_that_is_trusted(way_out, mailbox):
+    with pytest.raises(Unavailable):
+        mailbox(verify=True).check()
+    assert way_out.sim.requests == []
+
+
+def test_a_mail_server_that_the_proxy_refuses_is_not_reached(way_out, mailbox):
+    way_out.allowed = {f"{HOST}:443"}
+    with pytest.raises(Unavailable):
+        mailbox().check()
+    assert way_out.asked == [f"{HOST}:993"] and way_out.sim.requests == []
+
+
+def test_a_proxy_with_encryption_of_its_own_cannot_be_used_for_mail(mailbox):
+    with pytest.raises(Invalid, match="http://"):
+        mailbox(proxy="https://egress:3128").check()
+
+
+@pytest.mark.parametrize("answer", [b"", b"HTTP/1.1 200", b"SSH-2.0 200\r\n\r\n", b"x" * 100_000])
+def test_a_proxy_that_answers_strangely_is_a_problem_and_not_a_way(answer):
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+
+        def serve():
+            sock, _ = listener.accept()
+            with sock:
+                sock.recv(4096)
+                sock.sendall(answer)
+
+        threading.Thread(target=serve, daemon=True).start()
+        with pytest.raises(Unavailable):
+            connect(HOST, 993, proxy=f"http://127.0.0.1:{listener.getsockname()[1]}", timeout=5)
 
 
 def test_claude_is_asked_through_the_proxy(way_out):

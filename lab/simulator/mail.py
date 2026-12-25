@@ -117,6 +117,12 @@ def _named(who: Human) -> str:
     return f"{who.name} {who.mail}"
 
 
+def trail(letter: Letter) -> list[str]:
+    """The ids of the conversation until this mail, whose own id is the last one."""
+    number = int(letter.id.rpartition("-")[2])
+    return [f"<{letter.thread}-{n}@mail.example>" for n in range(number + 1)]
+
+
 def written(letter: Letter) -> EmailMessage:
     """A mail as it travels between servers."""
     mail = EmailMessage()
@@ -126,8 +132,7 @@ def written(letter: Letter) -> EmailMessage:
         mail["Cc"] = [_address(who) for who in letter.cc]
     mail["Subject"] = letter.subject
     mail["Date"] = letter.at
-    mail["Message-ID"] = f"<{letter.id}@mail.example>"
-    before = [f"<{letter.thread}-{n}@mail.example>" for n in range(int(letter.id.split("-")[-1]))]
+    *before, mail["Message-ID"] = trail(letter)
     if before:
         mail["In-Reply-To"] = before[-1]
         mail["References"] = " ".join(before)

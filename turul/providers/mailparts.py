@@ -5,12 +5,14 @@ Senders can write anything into a mail, so nothing here may fail because of what
 
 from __future__ import annotations
 
+import base64
 import re
 from collections.abc import Iterator
+from contextlib import suppress
 from datetime import UTC, datetime
 from email import message as mime
 from email import message_from_bytes
-from email.errors import HeaderParseError
+from email.errors import HeaderParseError, InvalidBase64LengthDefect
 from email.header import decode_header
 from email.utils import getaddresses, parsedate_to_datetime
 
@@ -19,6 +21,7 @@ from .mailtext import Address, Message, page, tidy
 MAX_HEADER = 20_000
 MAX_FILES = 50
 UNREADABLE = "[this message could not be read]"
+CUT = "[the rest of this message was not read]"
 
 # Python knows more encodings than mails use, and some of them are slow or not for text.
 _CHARSET = re.compile(
@@ -126,9 +129,17 @@ def text(part: mime.Message) -> str:
     kind = part.get_content_type()
     if kind not in ("text/plain", "text/html") or _file(part):
         return ""
-    raw = part.get_payload(decode=True)
-    written = decode(raw if isinstance(raw, bytes) else b"", part.get_content_charset())
+    written = decode(_content(part), part.get_content_charset())
     return page(written) if kind == "text/html" else tidy(written)
+
+
+def _content(part: mime.Message) -> bytes:
+    raw = part.get_payload(decode=True)
+    if any(isinstance(defect, InvalidBase64LengthDefect) for defect in part.defects):
+        # The end is missing, and Python then gives back the letters of base64 themselves.
+        with suppress(ValueError):
+            raw = base64.b64decode("".join(str(part.get_payload()).split())[:-1], validate=True)
+    return raw if isinstance(raw, bytes) else b""
 
 
 def files(part: mime.Message) -> tuple[str, ...]:
@@ -145,11 +156,23 @@ def parse(raw: bytes) -> mime.Message:
 
 
 def message(
-    mail: mime.Message, at: datetime | None = None, url: str | None = None, attached: bool = False
+    mail: mime.Message,
+    at: datetime | None = None,
+    url: str | None = None,
+    attached: bool = False,
+    cut: bool = False,
 ) -> Message:
-    """A mail with its headers and text. ``at`` is when it arrived, if the system knows it."""
+    """A mail with its headers and text.
+
+    ``at`` is when it arrived, if the system knows it. ``cut`` says that only the beginning of
+    the mail was read.
+    """
     try:
         body, names = text(mail), files(mail) if attached else ()
+        if cut and text([*_leaves(mail)][-1]):
+            body += f"\n{CUT}"
+        elif cut:
+            names += ("maybe more",) * attached
     except Exception:
         # Broken mails raise all kinds of errors in 'email', and one of them must not hide others.
         body, names = UNREADABLE, ()

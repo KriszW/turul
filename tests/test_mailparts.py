@@ -6,7 +6,7 @@ from email.message import EmailMessage
 
 import pytest
 
-from turul.providers.mailparts import MAX_FILES, UNREADABLE, message, parse
+from turul.providers.mailparts import CUT, MAX_FILES, UNREADABLE, message, parse
 
 HEAD = "From: Priya <praman@shop.example>\r\nSubject: Orders\r\n"
 
@@ -54,7 +54,8 @@ def test_transfer_encodings_are_undone_even_when_they_are_broken():
         "törlés"
     )
     assert body("text/plain", b"b3JkZXJz", "base64") == "orders"
-    assert "b3J" in body("text/plain", b"b3JkZ", "base64")
+    # What was cut off is missing, and the rest is still text.
+    assert body("text/plain", b"b3Jk\r\nZXJzI", "base64") == "orders"
     assert body("text/plain", b"=ZZ order", "quoted-printable") == "=ZZ order"
 
 
@@ -174,3 +175,12 @@ def test_damaged_mails_never_raise():
             )
         found = read(bytes(raw[: chance.randrange(1, len(raw))]), attached=True)
         assert "\0" not in found.subject + found.body + found.sender[0]
+
+
+def test_a_mail_that_was_not_read_to_its_end_says_so():
+    whole = several("mixed", PLAIN, "Content-Type: application/pdf; name=a.pdf\r\n\r\nabcdef")
+    inside = whole[: whole.index("words.")]
+    assert read(inside, cut=True).body == f"Plain\n{CUT}"
+    found = read(whole[:-12], cut=True, attached=True)
+    assert found.body == "Plain words." and found.attachments == ("a.pdf", "maybe more")
+    assert read(whole[:-12], cut=True).attachments == ()
