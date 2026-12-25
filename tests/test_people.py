@@ -156,11 +156,11 @@ def test_names_of_systems_are_kept_even_when_an_account_has_the_same_name():
 
 def test_the_name_of_a_column_decides_about_its_values():
     tokenizer = Tokenizer()
-    assert tokenizer.field("CustomerName", "Bao Nguyen") == "<person:1>"
-    assert tokenizer.field("user_id", "42") == "<id:1>"
-    assert tokenizer.field("Operation", "POST orders") == "POST orders"
-    assert tokenizer.field("Message", "mail to a@example.org") == "mail to <email:1>"
-    assert tokenizer.field("UserName", "system") == "system"
+    assert tokenizer.field("CustomerName", "Bao Nguyen") == ("<person:1>", 1)
+    assert tokenizer.field("user_id", "42") == ("<id:1>", 1)
+    assert tokenizer.field("Operation", "POST orders") == ("POST orders", 0)
+    assert tokenizer.field("Message", "mail to a@example.org") == ("mail to <email:1>", 1)
+    assert tokenizer.field("UserName", "system") == ("system", 0)
 
 
 def test_accounts_that_differ_in_a_digit_are_different_people():

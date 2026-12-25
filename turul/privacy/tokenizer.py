@@ -106,12 +106,13 @@ class Tokenizer:
         # What a field revealed can also stand elsewhere, even before it.
         return self._recall(text), self._count
 
-    def field(self, name: str, value: str) -> str:
+    def field(self, name: str, value: str) -> tuple[str, int]:
         """The value of a named field, for example a column of a query result."""
+        self._count = 0
         kind = field_kind(name)
         if kind and "<" not in value and self._holds(kind, value):
-            return self._replace(kind, value)
-        return self(value)[0]
+            return self._replace(kind, value), 1
+        return self(value)
 
     # --- layers -----------------------------------------------------------------------
 

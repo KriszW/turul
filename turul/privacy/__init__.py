@@ -8,14 +8,18 @@ from .dossier import (
     VerifyAnswer,
     seal,
 )
+from .shield import Cleared, Payload, Shield
 from .tokenizer import Person, Tokenizer, contains_sensitive
 
 __all__ = [
     "Aliases",
+    "Cleared",
     "Dossier",
+    "Payload",
     "Person",
     "ReviewAnswer",
     "Sealed",
+    "Shield",
     "Tokenizer",
     "VerifyAnswer",
     "contains_sensitive",

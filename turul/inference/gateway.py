@@ -1,4 +1,4 @@
-"""Sends sealed dossiers to a model and checks what comes back."""
+"""Sends what passed the privacy boundary to a model and checks what comes back."""
 
 from __future__ import annotations
 
@@ -7,10 +7,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from ..errors import PrivacyViolation
-from ..privacy import ReviewAnswer, Sealed, VerifyAnswer
+from ..privacy import Payload, ReviewAnswer, Sealed, VerifyAnswer
 from .ledger import Ledger
 from .prompts import instructions
 from .types import Completion, ModelAdapter, ModelError, Rejected, Usage
@@ -46,25 +46,36 @@ class Gateway:
         dossier = sealed.dossier
         schema = ReviewAnswer if dossier.stage == "review" else VerifyAnswer
         system = instructions(dossier.stage, dossier.focus)
-        completion = self._send(name, f"{dossier.stage}:{dossier.focus}", system, sealed, schema)
+        phase = f"{dossier.stage}:{dossier.focus}"
+        return _known(self._answer(name, phase, system, sealed.text, schema), sealed)
+
+    def step[M: BaseModel](
+        self, name: str, phase: str, system: str, payload: Payload, schema: type[M]
+    ) -> M:
+        """One request and its answer. ``system`` is a fixed text of Turul itself."""
+        if type(payload) is not Payload:
+            raise PrivacyViolation("a model payload was not produced by the privacy boundary")
+        return self._answer(name, phase, system, payload.text, schema)
+
+    def _answer[M: BaseModel](
+        self, name: str, phase: str, system: str, text: str, schema: type[M]
+    ) -> M:
+        completion = self._send(name, phase, system, text, schema)
         if completion.problem:
             raise ModelError(completion.problem)
         try:
-            value = schema.model_validate_json(completion.text)
+            return schema.model_validate_json(completion.text)
         except ValidationError:
             raise ModelError("the model's answer did not follow the contract") from None
-        return _known(value, sealed)
 
-    def _send(
-        self, name: str, phase: str, system: str, sealed: Sealed, schema: type[Any]
-    ) -> Completion:
+    def _send(self, name: str, phase: str, system: str, text: str, schema: type[Any]) -> Completion:
         adapter = self._models[name]
         attempt = 1
         while True:
             self._permit()
             entry = self._ledger.start(phase, name, adapter)
             try:
-                completion = adapter.complete(system, sealed.text, schema)
+                completion = adapter.complete(system, text, schema)
             except Rejected as error:
                 entry.finish("failed", Usage())
                 if not error.temporary or attempt == ATTEMPTS:

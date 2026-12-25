@@ -1,0 +1,207 @@
+"""Nothing reaches a model except through the shield."""
+
+import copy
+import json
+from datetime import UTC, datetime
+
+import pytest
+from pydantic import BaseModel, ConfigDict
+
+from lab.simulator import Simulator
+from tests.models import Recorder, claude, copilot, gateway
+from turul.errors import PrivacyViolation
+from turul.inference.types import Completion, ModelError, Rejected, Usage
+from turul.privacy import Cleared, Payload, Person, Shield
+from turul.privacy.tokenizer import Tokenizer
+
+
+class Reply(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    word: str
+
+
+class Model:
+    """An adapter that remembers what it was given."""
+
+    sdk = "anthropic"
+    model = "claude-sonnet-5"
+
+    def __init__(self, *answers):
+        self.answers = list(answers) or [Completion('{"word":"yes"}', Usage(10, 2))]
+        self.seen = []
+
+    def complete(self, system, payload, schema):
+        self.seen.append(payload)
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def test_a_payload_holds_cleared_text_fixed_words_and_numbers():
+    shield = Shield([Person("Bao Nguyen")], names=["orders-logs"])
+    payload = shield.seal(
+        {
+            "question": shield.clear("Why did Bao Nguyen see an error?"),
+            "evidence": [
+                {"id": "e1", "source": "orders-logs", "lines": [1, 2.5], "whole": True},
+                {"id": "e2", "text": shield.field("user_id", 42), "at": None},
+            ],
+        }
+    )
+    assert json.loads(payload.text) == {
+        "question": "Why did <person:1> see an error?",
+        "evidence": [
+            {"id": "e1", "source": "orders-logs", "lines": [1, 2.5], "whole": True},
+            {"id": "e2", "text": "<id:1>", "at": None},
+        ],
+    }
+    assert payload.replaced == 2
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        {"question": "raw text"},
+        {"question": ["raw"]},
+        {"question": b"raw"},
+        {"question": datetime.now(UTC)},
+        {"question": object()},
+        {"Bao Nguyen": 1},
+        {"nested": {"with space": 1}},
+        {1: "e1"},
+    ],
+)
+def test_anything_that_was_not_cleared_is_refused(content):
+    with pytest.raises(PrivacyViolation) as error:
+        Shield().seal(content)
+    assert "raw" not in str(error.value) and "Bao" not in str(error.value)
+
+
+def test_nobody_else_can_make_or_change_cleared_text():
+    cleared = Shield().clear("hello")
+    for kind in (Cleared, Payload):
+        with pytest.raises(PrivacyViolation):
+            kind(object(), "raw", 0)
+    with pytest.raises(PrivacyViolation):
+        cleared.text = "raw"
+    with pytest.raises((PrivacyViolation, TypeError)):
+        copy.copy(cleared).text = "raw"
+
+
+def test_a_subclass_cannot_pretend_to_be_cleared():
+    class Fake(Cleared):
+        def __init__(self):
+            pass
+
+        text = "raw"
+        replaced = 0
+
+    with pytest.raises(PrivacyViolation):
+        Shield().seal({"question": Fake()})
+
+
+def test_text_that_cannot_be_checked_is_held_back(monkeypatch):
+    def broken(self, text, style="text"):
+        raise ValueError(f"cannot read {text}")
+
+    monkeypatch.setattr(Tokenizer, "__call__", broken)
+    with pytest.raises(PrivacyViolation) as error:
+        Shield().clear("Bao Nguyen")
+    assert "Bao" not in str(error.value) and error.value.__cause__ is None
+
+
+def test_code_keeps_its_names_in_every_round():
+    code = 'user_name = customer\nsend("a@example.org")'
+    assert Shield().clear(code, "code").text == 'user_name = customer\nsend("<email:1>")'
+
+
+def test_text_that_never_settles_is_held_back(monkeypatch):
+    monkeypatch.setattr(Tokenizer, "__call__", lambda self, text, style="text": (text + "x", 1))
+    with pytest.raises(PrivacyViolation):
+        Shield().clear("a")
+
+
+def test_people_are_known_for_the_whole_conversation():
+    shield = Shield()
+    assert shield.clear("Okonkwo has the same problem").text.startswith("Okonkwo")
+    shield.learn([Person("Ngozi Okonkwo", ("nokonkwo",))])
+    assert shield.clear("Okonkwo and nokonkwo").text == "<person:1> and <person:1>"
+
+
+def test_cutting_never_leaves_half_a_token():
+    cleared = Shield().clear("mail a@example.org now")
+    assert cleared.text == "mail <email:1> now"
+    assert [cleared.cut(length).text for length in (4, 7, 13, 14, 99)] == [
+        "mail",
+        "mail ",
+        "mail ",
+        "mail <email:1>",
+        "mail <email:1> now",
+    ]
+    assert Shield().clear("a\nb\nc").lines(2, 3).text == "b\nc"
+
+
+def test_the_gateway_accepts_only_payloads():
+    model = Model()
+    ask, _ = gateway({"main": model})
+    for wrong in ("raw", Shield().clear("cleared, but no payload"), {"question": "raw"}):
+        with pytest.raises(PrivacyViolation):
+            ask.step("main", "ask", "Answer.", wrong, Reply)
+    assert not model.seen
+    payload = Shield().seal({"question": Shield().clear("Is it open?")})
+    assert ask.step("main", "ask", "Answer.", payload, Reply) == Reply(word="yes")
+    assert model.seen == ['{"question":"Is it open?"}']
+
+
+def test_steps_are_recorded_and_only_certain_failures_are_repeated():
+    recorder = Recorder()
+    model = Model(
+        Rejected("busy", temporary=True),
+        Completion('{"word":"yes"}', Usage(10, 2)),
+        ModelError("the connection to the model was lost"),
+        Completion('{"other":1}', Usage(1, 1)),
+        Completion("", Usage(1, 1), "the model declined to answer"),
+    )
+    ask, _ = gateway({"main": model}, recorder)
+    payload = Shield().seal({})
+    assert ask.step("main", "ask", "Answer.", payload, Reply).word == "yes"
+    for message in ("lost", "contract", "declined"):
+        with pytest.raises(ModelError, match=message):
+            ask.step("main", "ask", "Answer.", payload, Reply)
+    assert [row["status"] for row in recorder.rows] == [
+        "failed",
+        "completed",
+        "unknown",
+        "completed",
+        "completed",
+    ]
+    assert {row["phase"] for row in recorder.rows} == {"ask"}
+
+
+CANARIES = ("Bao Nguyen", "bao.nguyen", "bao@customer.example", "203.0.113.77", "hunter22")
+
+
+@pytest.mark.parametrize("adapter", [claude, copilot])
+def test_canaries_never_leave_through_either_sdk(adapter):
+    simulator = Simulator()
+    ask, _ = gateway({"main": adapter(simulator)})
+    shield = Shield([Person("Bao Nguyen", ("bao.nguyen",))])
+    payload = shield.seal(
+        {
+            "question": shield.clear("What happened to Bao Nguyen?"),
+            "evidence": [
+                shield.clear("user=bao.nguyen from 203.0.113.77 password=hunter22"),
+                shield.clear('mail("bao@customer.example"); // Bao Nguyen', "code"),
+                shield.field("Customer", "Bao Nguyen"),
+            ],
+        }
+    )
+    with pytest.raises(ModelError):
+        # The simulated model does not know this contract. What it was sent is what counts.
+        ask.step("main", "ask", "Answer.", payload, Reply)
+    sent = [
+        request.body.decode() for request in simulator.requests if b"What happened" in request.body
+    ]
+    assert len(sent) == 1 and "<person:1>" in sent[0]
+    assert not [canary for canary in CANARIES if canary.casefold() in sent[0].casefold()]
