@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import os
+from uuid import uuid4
+
+import psycopg
 import pytest
 
 from lab.simulator import Simulator
@@ -8,6 +12,17 @@ from turul.providers import provider_kinds
 from turul.providers.sdk import ProviderEnv
 
 BASE = "http://127.0.0.1:9100"
+POSTGRES = os.environ.get("TURUL_TEST_POSTGRES")
+MONGO = os.environ.get("TURUL_TEST_MONGO")
+_MISSING = not (POSTGRES and MONGO)
+
+
+needs_databases = [
+    pytest.mark.integration,
+    pytest.mark.skipif(
+        _MISSING, reason="set TURUL_TEST_POSTGRES and TURUL_TEST_MONGO to disposable databases"
+    ),
+]
 
 
 @pytest.fixture
@@ -53,3 +68,52 @@ def connect(sim) -> Connect:
 
 def basic(user: str, password: str) -> BasicCredential:
     return BasicCredential(username=user, password=password)
+
+
+@pytest.fixture
+def empty_postgres():
+    """A database created for one test and dropped afterwards."""
+    name = f"turul_test_{uuid4().hex[:12]}"
+    with psycopg.connect(POSTGRES, autocommit=True) as connection:
+        connection.execute(f'create database "{name}"')
+    parts = psycopg.conninfo.conninfo_to_dict(POSTGRES) | {"dbname": name}
+    yield psycopg.conninfo.make_conninfo(**parts)
+    with psycopg.connect(POSTGRES, autocommit=True) as connection:
+        connection.execute(f'drop database "{name}" with (force)')
+
+
+@pytest.fixture
+def postgres(empty_postgres):
+    from turul.storage import migrate
+
+    migrate(empty_postgres)
+    return empty_postgres
+
+
+@pytest.fixture
+def database(postgres):
+    from turul.storage import Database
+
+    found = Database(postgres).open()
+    yield found
+    found.close()
+
+
+@pytest.fixture
+def mongo():
+    from pymongo import MongoClient
+
+    name = f"turul_test_{uuid4().hex[:12]}"
+    yield f"{MONGO.rstrip('/')}/{name}"
+    with MongoClient(MONGO) as client:
+        client.drop_database(name)
+
+
+@pytest.fixture
+def artifacts(mongo):
+    from turul.storage import Artifacts
+
+    found = Artifacts(mongo)
+    found.migrate()
+    yield found
+    found.close()
