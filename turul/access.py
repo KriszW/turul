@@ -78,6 +78,22 @@ class Gate:
     def session(self, owner: str, context: Context) -> Session:
         return Session(owner, context, self._accounts, self._env)
 
+    def profiles(self, principal: Principal, context: Context) -> list[str]:
+        """Every profile this person may run now."""
+        access = self._grants.access(principal)
+        return [
+            name
+            for name in context.profiles
+            if name in access.profiles and access.providers >= {*context.profile_providers(name)}
+        ]
+
+    def check(self, principal: Principal, context: Context, name: str) -> None:
+        """Ask one provider now, whatever it answered before."""
+        self.forget(principal.owner)
+        wanted = (name, context.binding(name))
+        for error in self._verify(principal.owner, context, [wanted]).values():
+            raise error
+
     def authorize(self, principal: Principal, context: Context, profile: str) -> None:
         """Whether a review with this profile may start at all."""
         if profile not in context.profiles:
