@@ -1,9 +1,16 @@
 # Working on Turul
 
 Read [ARCHITECTURE.md](ARCHITECTURE.md) and [DECISIONS.md](DECISIONS.md)
-before changing system boundaries. The repository currently contains design
-documents only. The roadmap is a target, not a list of shipped features. Once
-code exists, check the implementation and tests before making claims.
+before changing system boundaries. The architecture says what exists and what is
+only a target. Check the implementation and tests before making claims.
+
+| Path | What it is |
+| --- | --- |
+| `turul/` | Python server and worker, started as `turul-server` |
+| `clients/` | Rust workspace: `sdk`, `cli` (the `turul` command), `desktop`, `testkit` |
+| `lab/` | Simulated systems, a synthetic shop and `python -m lab` |
+| `tests/` | Unit, integration and whole-process tests of the server |
+| `deploy/`, `examples/` | The Compose installation and a context to start from |
 
 ## Workflow
 
@@ -51,9 +58,6 @@ code exists, check the implementation and tests before making claims.
 
 ## Checks
 
-These apply once code exists. The commands assume Python under `turul` and
-`tests`, and a Rust workspace under `clients`.
-
 - Add and run positive and negative unit tests, integration tests and complete
   user-flow E2E tests alongside each feature, not as a final roadmap phase.
   Cover success, failure and recovery. Run affected flows at each checkpoint
@@ -66,7 +70,14 @@ These apply once code exists. The commands assume Python under `turul` and
 - Run focused pytest cases first, then `python -m pytest -q` for shared
   contracts. Use disposable Postgres and Mongo instances for integration
   tests (`TURUL_TEST_POSTGRES`, `TURUL_TEST_MONGO`), never production.
-  Run `ruff check turul tests` and `ruff format --check turul tests`.
+  Run `ruff check turul tests lab` and `ruff format --check turul tests lab`.
+- Slower checks are opt-in: `TURUL_TEST_LAB=1` runs whole processes,
+  `TURUL_TEST_DEPLOY=1` the containers of `deploy`, `TURUL_TEST_P4D` a real Perforce
+  server. `tests/Dockerfile` runs the suite on Linux, which alone covers the
+  confinement of parsers. Run `python -m lab.replay` after changing rules, languages
+  or prompts. A skipped check is not a passed one.
+- When the API changes, write the output of `turul-server openapi` to
+  `clients/openapi.json` as UTF-8 and run the client tests.
 - Under `clients`, run `cargo fmt --check`, `cargo test --workspace --locked`
   and `cargo clippy --workspace --all-targets --locked -- -D warnings`.
 - Test adapters using synthetic fixtures. Check revocation, cross-account

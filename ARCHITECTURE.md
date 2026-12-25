@@ -5,11 +5,27 @@ evidence-based AI code review. A review should explain what changed, who relies
 on it, what could fail, and how to verify that claim. A model is a replaceable
 reasoner, not the authority on source code, identity, or billing.
 
-This document describes the **target architecture** and implementation
-boundaries. The repository currently contains no implementation. See
-[AGENTS.md](AGENTS.md) for contribution rules and
-[DECISIONS.md](DECISIONS.md) for rationale and changes. Ship small,
-working slices of the roadmap below.
+This document describes the architecture and its boundaries.
+[What exists](#what-exists) lists what is implemented and what is still a target.
+See [AGENTS.md](AGENTS.md) for contribution rules, [DECISIONS.md](DECISIONS.md)
+for rationale and changes, and [OPERATIONS.md](OPERATIONS.md) for running a server.
+
+## What exists
+
+| Part | Where | State |
+| --- | --- | --- |
+| API, worker, migration | `turul/` | Implemented, tested with real PostgreSQL and MongoDB |
+| Providers | `turul/providers/` | All families below, tested against simulators. Perforce is also tested against a real server. |
+| Languages | `turul/intelligence/` | C#, TypeScript and JavaScript, Python, Go, Java, by syntax only |
+| Models | `turul/inference/` | Anthropic and Copilot SDKs, tested against a simulated service |
+| CLI, TUI, MCP, desktop | `clients/` | Rust, sharing one SDK. MCP is part of the `turul` command. |
+| Lab | `lab/` | The whole system on one machine against simulated systems |
+| Deployment | `deploy/` | Compose for one machine, tested in containers |
+
+Not built: compiler-based resolution, semantic search over prose, policy and playbook
+overlays, publishing comments to a repository host, embeddings, and more than one
+machine. Windows integrated sign-in works only as far as the OpenID Connect issuer
+offers it. No live tenant and no paid model has been used yet.
 
 ## System boundaries
 
@@ -17,14 +33,15 @@ working slices of the roadmap below.
 flowchart LR
   CLI[Rust CLI / TUI] --> SDK[Rust client SDK]
   Desktop[Rust desktop] --> SDK
+  MCP[MCP server in the CLI] --> SDK
   SDK --> API[Python API]
-  MCP[MCP adapter] --> API
   API --> Auth[Identity and policy]
   Auth --> Jobs[Review jobs]
   Jobs --> Worker[Python worker]
   Worker --> Context[Authorized context resolver]
   Context --> ECP[Engineering Context Providers]
-  Context --> Graph[Language adapters and semantic graph]
+  Context --> Parsers[Confined parser processes]
+  Parsers --> Graph[Semantic graph]
   Worker --> Review[Review and verification]
   Review --> Privacy[Strict projection]
   Privacy --> Gateway[Inference SDK adapters]
@@ -43,11 +60,12 @@ subcommands support automation. A separate Rust desktop app shares the SDK.
 FastAPI/Pydantic own the HTTP schema; check clients against its OpenAPI contract.
 
 Use Docker Compose for a single installation. Only the authenticated API
-should be reachable by clients, behind TLS outside loopback. Keep databases,
-workers and credentials private. Isolate analysis of untrusted repositories
-from the inference runtime. A production deployment should constrain egress
-independently of application checks. Scale worker pools by capability before
-splitting business logic into services.
+is reachable by clients, behind TLS outside loopback. Databases, workers and
+credentials stay private. Source is untrusted and its parsers are native code, so
+they run in processes without credentials, which on Linux can open no files and no
+connections (D40). Outgoing requests pass a relay that enforces the same list of
+addresses as the server, so neither depends on the other (D43). Scale worker pools
+by capability before splitting business logic into services.
 
 ## Identity is part of the data model
 
@@ -71,6 +89,9 @@ retrieval, embeddings, derived findings, exports and MCP results.
    requester still has access to **all** its inputs. If a connector cannot
    validate access, deny access to dependent cached content. Isolate users
    and workspaces even when their source revisions are identical.
+
+Grants are read for every decision. Whether an account still reaches a provider is
+asked live and remembered for 60 seconds, and an unknown answer is a refusal (D33).
 
 Private grants and secrets are **not** part of the Git-shareable configuration.
 Static grants for a private installation require operator-managed revocation;
@@ -207,6 +228,10 @@ an interrupted write must not expose a partial graph. Expire orphan artifacts.
 Bound the lifetime of claims, and do not silently repeat potentially paid work.
 Do not persist provider credentials alongside job inputs. Mature deployments
 can add relational edge indexes, artifact storage and a broker as needed.
+
+Committed source, tickets, logs and telemetry are not stored. They are read again for
+whoever opens them. Uncommitted files are the exception: they exist nowhere else and
+stay with their review until it expires (D35).
 
 ## Validation strategy
 
