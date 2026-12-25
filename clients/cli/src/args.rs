@@ -8,7 +8,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use jiff::Timestamp;
 use turul_sdk::error::Result;
 use turul_sdk::models::{CredentialKind, Severity};
-use turul_sdk::requests::NewSelection;
+use turul_sdk::requests::{NewSelection, related};
 use turul_sdk::server::{CA_VARIABLE, SERVER_VARIABLE};
 use turul_sdk::{Error, ReviewName};
 
@@ -263,13 +263,6 @@ impl From<Level> for Severity {
             Level::Critical => Self::Critical,
         }
     }
-}
-
-fn related(text: &str) -> Result<(String, NewSelection)> {
-    let (name, selection) = text
-        .split_once('=')
-        .ok_or_else(|| Error::invalid("write it as NAME=REVISION"))?;
-    Ok((name.into(), NewSelection::parse(selection)?))
 }
 
 fn duration(text: &str) -> Result<Duration> {

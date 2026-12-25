@@ -1,6 +1,7 @@
 //! Everything the Turul clients know about talking to a Turul server.
 
 pub mod accounts;
+pub mod app;
 pub mod client;
 #[cfg(test)]
 mod contract;

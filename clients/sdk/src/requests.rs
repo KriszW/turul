@@ -261,6 +261,15 @@ impl Credential {
 
 // --- the contract's patterns -----------------------------------------------------------
 
+/// Reads `storefront=12`, `storefront=next` or `storefront=main..next`.
+pub fn related(text: &str) -> Result<(String, NewSelection)> {
+    let (name, selection) = text
+        .split_once('=')
+        .ok_or_else(|| Error::invalid("write related repositories as NAME=REVISION"))?;
+    check_name("related repository", name)?;
+    Ok((name.into(), NewSelection::parse(selection)?))
+}
+
 /// `^[a-z][a-z0-9-]{0,47}$`, the names of profiles, accounts and repositories.
 pub fn is_name(text: &str) -> bool {
     text.len() <= 48

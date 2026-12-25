@@ -219,6 +219,11 @@ impl Client {
         Ok(found)
     }
 
+    /// Waits until no client is renewing the sign-in.
+    pub fn settle(&self) {
+        drop(self.0.store.lock(self.origin()));
+    }
+
     fn not_signed_in(&self) -> Error {
         Error::not_signed_in(format!("you are not signed in to {}", self.origin()))
     }

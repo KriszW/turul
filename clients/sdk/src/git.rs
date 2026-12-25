@@ -13,7 +13,7 @@ use serde::Serialize;
 
 use crate::error::{Error, Result};
 use crate::requests::{
-    MAX_PENDING_TEXT, NewPendingFile, NewReview, NewSelection, is_repository_path, is_revision,
+    MAX_PENDING_TEXT, NewPendingFile, NewReview, is_repository_path, is_revision,
 };
 use crate::text::Text;
 
@@ -137,11 +137,9 @@ impl Uncommitted {
             }));
         }
         let selection = &mut review.selection;
-        if *selection == NewSelection::default() {
-            selection.base = Some(self.start.clone());
-        }
-        if selection.change.is_none() && selection.head.is_none() {
-            selection.head = Some(self.start.clone());
+        if selection.change.is_none() {
+            let head = selection.head.get_or_insert_with(|| self.start.clone());
+            selection.base.get_or_insert_with(|| head.clone());
         }
         review.pending = self.pending();
         review.check()

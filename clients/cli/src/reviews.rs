@@ -63,9 +63,6 @@ pub fn review(client: &Client, arguments: ReviewArguments, json: bool) -> Result
         }
     }
     if let Some(work) = &uncommitted {
-        if review.selection.base.is_none() {
-            review.selection.base.clone_from(&review.selection.head);
-        }
         if !json {
             describe_work(work);
         }
