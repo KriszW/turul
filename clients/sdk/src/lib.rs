@@ -1,11 +1,21 @@
 //! Everything the Turul clients know about talking to a Turul server.
 
+pub mod accounts;
+pub mod client;
 #[cfg(test)]
 mod contract;
 pub mod error;
+mod http;
 pub mod models;
 pub mod requests;
+pub mod server;
+pub mod sign_in;
 pub mod text;
+pub mod tokens;
 
+pub use client::{Client, ReviewName};
 pub use error::{Error, Kind, Result};
+pub use server::Server;
+pub use sign_in::{Prompt, Stop};
 pub use text::{Secret, Text};
+pub use tokens::{KeyringStore, MemoryStore, TokenStore};

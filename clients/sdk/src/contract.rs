@@ -574,3 +574,75 @@ fn hand_written_patterns_agree_with_the_contract() {
         );
     }
 }
+
+/// What an answer type is called in the contract: `Me`, `[Account]` or nothing.
+fn schema_name(schema: &Value) -> String {
+    match schema["type"].as_str() {
+        Some("array") => format!("[{}]", schema_name(&schema["items"])),
+        _ => {
+            let reference = schema["$ref"].as_str().unwrap_or_default();
+            reference.rsplit('/').next().unwrap().to_owned()
+        }
+    }
+}
+
+fn rust_name(name: &str) -> String {
+    match name.strip_prefix("alloc::vec::Vec<") {
+        Some(item) => format!("[{}]", rust_name(item.trim_end_matches('>'))),
+        None => name.rsplit("::").next().unwrap().replace("()", ""),
+    }
+}
+
+#[test]
+fn every_operation_of_the_contract_is_implemented_as_described() {
+    let mut documented = BTreeSet::new();
+    for (path, operations) in contract()["paths"].as_object().unwrap() {
+        for (method, operation) in operations.as_object().unwrap() {
+            let parameters = operation["parameters"].as_array();
+            let mut query: Vec<_> = parameters
+                .into_iter()
+                .flatten()
+                .filter(|parameter| parameter["in"] == "query")
+                .map(|parameter| parameter["name"].as_str().unwrap())
+                .collect();
+            query.sort_unstable();
+            let (status, answer) = operation["responses"]
+                .as_object()
+                .unwrap()
+                .iter()
+                .find(|(status, _)| status.starts_with('2'))
+                .unwrap();
+            let schema = &answer["content"]["application/json"]["schema"];
+            documented.insert(format!(
+                "{} {path} {query:?} -> {status} {} public={} body={}",
+                method.to_uppercase(),
+                schema_name(schema),
+                operation.get("security").is_none(),
+                operation.get("requestBody").is_some(),
+            ));
+        }
+    }
+    let implemented: BTreeSet<_> = crate::client::all()
+        .into_iter()
+        .map(|(method, path, query, status, public, body, answer)| {
+            let answer = rust_name(answer);
+            format!("{method} {path} {query:?} -> {status} {answer} public={public} body={body}")
+        })
+        .collect();
+    let differences: Vec<_> = implemented.symmetric_difference(&documented).collect();
+    assert!(differences.is_empty(), "{differences:#?}");
+}
+
+#[test]
+fn the_submission_key_is_the_only_header_the_contract_asks_for() {
+    let headers: Vec<_> = contract()["paths"]
+        .as_object()
+        .unwrap()
+        .values()
+        .flat_map(|operations| operations.as_object().unwrap().values())
+        .flat_map(|operation| operation["parameters"].as_array().into_iter().flatten())
+        .filter(|parameter| parameter["in"] == "header")
+        .map(|parameter| parameter["name"].as_str().unwrap().to_lowercase())
+        .collect();
+    assert_eq!(headers, ["idempotency-key"]);
+}

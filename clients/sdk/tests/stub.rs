@@ -1,0 +1,804 @@
+//! The SDK against scripted servers on loopback: what it sends, where it sends it and
+//! what it makes of answers that are wrong, hostile or missing.
+
+use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::json;
+use turul_sdk::accounts::LinkPlan;
+use turul_sdk::models::ReviewState;
+use turul_sdk::requests::{Credential, NewPendingFile, NewReview, NewSelection};
+use turul_sdk::text::is_hostile;
+use turul_sdk::tokens::Session;
+use turul_sdk::{
+    Client, Error, Kind, MemoryStore, Prompt, ReviewName, Secret, Server, Stop, TokenStore,
+};
+use turul_testkit::turul::{Consent, FAILED, FINISHED, Outcome};
+use turul_testkit::{Answer, Authority, Request, Scratch, Stub, Turul};
+
+const TOKEN: &str = "access-secret";
+
+fn client(url: &str, ca: Option<&Path>) -> (Client, Arc<MemoryStore>) {
+    let store = Arc::new(MemoryStore::default());
+    let server = Server::new(url, ca).unwrap();
+    (Client::new(server, store.clone()), store)
+}
+
+/// A client that is signed in without anybody having agreed to it.
+fn signed_in(url: &str) -> (Client, Arc<MemoryStore>) {
+    let (client, store) = client(url, None);
+    store.save(url, &session(TOKEN, None)).unwrap();
+    (client, store)
+}
+
+fn session(token: &str, expires_at: Option<&str>) -> Session {
+    Session {
+        access_token: Secret::new(token),
+        expires_at: expires_at.map(|time| time.parse().unwrap()),
+        renewal: None,
+    }
+}
+
+fn scripted(answer: impl Fn(&Request) -> Answer + Send + Sync + 'static) -> Stub {
+    Stub::http(answer)
+}
+
+fn agreeing(client: &Client) -> Result<Prompt, Error> {
+    let mut prompt = None;
+    client.sign_in(&mut |shown| prompt = Some(shown.clone()), &Stop::default())?;
+    Ok(prompt.expect("the person was shown a code"))
+}
+
+fn harmless(text: &str) {
+    assert!(!text.chars().any(is_hostile), "{text:?}");
+}
+
+// --- redirects, certificates and origins -----------------------------------------------
+
+#[test]
+fn a_redirect_is_reported_and_the_token_goes_nowhere_else() {
+    let elsewhere = scripted(|_| Answer::json(200, &json!({})));
+    let target = format!("{}/v1/me", elsewhere.url());
+    for status in [301, 302, 303, 307, 308] {
+        let target = target.clone();
+        let server = scripted(move |_| Answer::text(status, "").with("location", &target));
+        let (client, _) = signed_in(server.url());
+        let error = client.me().unwrap_err();
+        assert_eq!(error.kind, Kind::Protocol, "{status}");
+        assert!(error.message.contains("redirect"), "{error}");
+        assert_eq!(server.requests().len(), 1);
+    }
+    assert!(elsewhere.requests().is_empty());
+}
+
+#[test]
+fn only_the_configured_authority_can_vouch_for_the_server() {
+    let (right, wrong) = (Authority::new(), Authority::new());
+    let scratch = Scratch::new("tls");
+    let right_file = scratch.write("right.pem", right.pem());
+    let wrong_file = scratch.write("wrong.pem", wrong.pem());
+    let server = Stub::https(&right, |_| Answer::json(200, &json!({"status": "ok"})));
+
+    let (trusting, _) = client(server.url(), Some(&right_file));
+    assert!(trusting.health().is_ok());
+    for ca in [None, Some(wrong_file.as_path())] {
+        let (client, store) = client(server.url(), ca);
+        store.save(server.url(), &session(TOKEN, None)).unwrap();
+        let error = client.me().unwrap_err();
+        assert_eq!(error.kind, Kind::Unavailable);
+        assert_eq!(error.code, "untrusted", "{error}");
+        assert!(error.message.contains("TURUL_CA_FILE"), "{error}");
+    }
+    assert_eq!(server.requests().len(), 1, "no request reached a stranger");
+}
+
+#[test]
+fn a_certificate_for_another_name_is_refused() {
+    let authority = Authority::new();
+    let file = Scratch::new("tls");
+    let file = (file.write("ca.pem", authority.pem()), file);
+    let server = Stub::https(&authority, |_| Answer::json(200, &json!({"status": "ok"})));
+    let other = server.url().replace("127.0.0.1", "127.0.0.2");
+    let (client, _) = client(&other, Some(&file.0));
+    // Some systems do not answer on 127.0.0.2; what counts is that nothing succeeds.
+    assert_eq!(client.health().unwrap_err().kind, Kind::Unavailable);
+    assert!(server.requests().is_empty());
+}
+
+#[test]
+fn a_private_authority_also_serves_the_sign_in_page() {
+    let authority = Authority::new();
+    let scratch = Scratch::new("tls");
+    let file = scratch.write("ca.pem", authority.pem());
+    let login = Stub::https(&authority, |request| {
+        let host = request.header("host").unwrap();
+        let page = format!("https://{host}");
+        match request.path.as_str() {
+            "/device" => Answer::json(
+                200,
+                &json!({"device_code": "d", "user_code": "C", "verification_uri": page,
+                    "expires_in": "60", "interval": "0.1"}),
+            ),
+            "/token" => Answer::json(200, &json!({"access_token": TOKEN, "expires_in": "60"})),
+            _ => Answer::json(
+                200,
+                &json!({"issuer": page, "token_endpoint": format!("{page}/token"),
+                    "device_authorization_endpoint": format!("{page}/device")}),
+            ),
+        }
+    });
+    let issuer = login.url().to_owned();
+    let server = Stub::https(&authority, move |request| match request.path.as_str() {
+        "/v1/auth" => Answer::json(
+            200,
+            &json!({"method": "oidc", "issuer": issuer, "client_id": "c", "scope": "openid"}),
+        ),
+        _ => Answer::json(200, &me()),
+    });
+    let (client, store) = client(server.url(), Some(&file));
+    agreeing(&client).unwrap();
+    assert!(
+        store
+            .load(server.url())
+            .unwrap()
+            .unwrap()
+            .expires_at
+            .is_some()
+    );
+    assert_eq!(server.asked("/v1/me")[0].bearer(), Some(TOKEN));
+    let sent_there = login.requests();
+    assert!(
+        sent_there
+            .iter()
+            .all(|r| r.header("authorization").is_none())
+    );
+}
+
+#[test]
+fn a_server_that_is_gone_is_unavailable() {
+    let server = scripted(|_| Answer::text(200, ""));
+    let url = server.url().to_owned();
+    drop(server);
+    std::thread::sleep(Duration::from_millis(100));
+    let (client, _) = signed_in(&url);
+    let error = client.me().unwrap_err();
+    assert_eq!(error.kind, Kind::Unavailable, "{error}");
+}
+
+#[test]
+fn a_dropped_connection_is_tried_again_only_when_nothing_can_start_twice() {
+    let count = Arc::new(AtomicU32::new(0));
+    let counted = Arc::clone(&count);
+    let server = scripted(move |request| {
+        if counted.fetch_add(1, Ordering::SeqCst).is_multiple_of(2) {
+            return Answer::hang_up();
+        }
+        match request.path.as_str() {
+            "/v1/reviews" => Answer::json(202, &queued()),
+            _ => Answer::json(200, &me()),
+        }
+    });
+    let (client, _) = signed_in(server.url());
+    assert!(client.me().is_ok());
+    let review = NewReview::new("backend", NewSelection::change(1));
+    client.submit(&review, None).unwrap();
+    let keys: Vec<_> = server
+        .asked("/v1/reviews")
+        .iter()
+        .map(|request| request.header("idempotency-key").unwrap().to_owned())
+        .collect();
+    assert_eq!(keys.len(), 2);
+    assert_eq!(keys[0], keys[1], "the server can tell that it is the same");
+    let error = client.check("code").unwrap_err();
+    assert_eq!(error.kind, Kind::Unavailable);
+    assert_eq!(server.asked("/v1/accounts/code/check").len(), 1);
+}
+
+// --- answers that are wrong ------------------------------------------------------------
+
+#[test]
+fn every_error_code_has_a_kind_and_keeps_its_harmless_message() {
+    let known = [
+        (422, "invalid", Kind::Invalid),
+        (413, "too_large", Kind::Invalid),
+        (403, "denied", Kind::Denied),
+        (403, "profile_denied", Kind::Denied),
+        (403, "provider_denied", Kind::Denied),
+        (403, "context_changed", Kind::Denied),
+        (403, "upstream_denied", Kind::Denied),
+        (403, "account_not_linked", Kind::Denied),
+        (403, "account_expired", Kind::Denied),
+        (404, "not_found", Kind::NotFound),
+        (405, "method_not_allowed", Kind::Protocol),
+        (408, "too_slow", Kind::Unavailable),
+        (409, "conflict", Kind::Conflict),
+        (409, "no_result", Kind::Conflict),
+        (409, "too_many_reviews", Kind::Conflict),
+        (410, "expired", Kind::Expired),
+        (500, "internal", Kind::Unavailable),
+        (500, "privacy_rejected", Kind::Unavailable),
+        (503, "unavailable", Kind::Unavailable),
+        (503, "too_large", Kind::Unavailable),
+    ];
+    for (status, code, kind) in known {
+        let server = scripted(move |_| {
+            Answer::error(status, code, "no\u{1b}[2J way\r\nerror: \u{202e}fake")
+        });
+        let (client, _) = signed_in(server.url());
+        let error = client.me().unwrap_err();
+        assert_eq!((error.kind, &*error.code), (kind, code));
+        harmless(&error.message);
+        assert!(!error.message.contains('\n') && error.message.contains("way"));
+    }
+}
+
+#[test]
+fn answers_outside_the_contract_are_never_taken_for_good_ones() {
+    let mut unknown_state = queued();
+    unknown_state["state"] = json!("exploded");
+    let bodies = [
+        Answer::text(200, ""),
+        Answer::text(200, "<html>\u{1b}[2J</html>"),
+        Answer::text(200, "{\"subject\": 5}"),
+        Answer::text(200, "null"),
+        Answer::text(200, vec![0xff, 0xfe, 0x00]),
+        Answer::json(200, &json!([me()])),
+        Answer::json(204, &json!(null)),
+        Answer::json(200, &json!({"reviews": [unknown_state], "next": null})),
+    ];
+    for body in bodies {
+        let answer = body.clone();
+        let server = scripted(move |_| answer.clone());
+        let (client, _) = signed_in(server.url());
+        for error in [
+            client.me().unwrap_err(),
+            client.reviews(5, None).unwrap_err(),
+        ] {
+            assert_eq!(error.kind, Kind::Protocol, "{body:?}: {error}");
+            harmless(&error.message);
+        }
+    }
+}
+
+#[test]
+fn an_error_page_of_a_proxy_is_explained_without_its_content() {
+    let server = scripted(|_| Answer::text(502, "<h1>Bad gateway\u{1b}[2J</h1>"));
+    let (client, _) = signed_in(server.url());
+    let error = client.me().unwrap_err();
+    assert_eq!(error.kind, Kind::Unavailable);
+    assert_eq!(error.message, "the server answered with HTTP status 502");
+}
+
+#[test]
+fn an_endless_answer_is_cut_off() {
+    let server = scripted(|_| Answer::text(200, vec![b' '; 65 * 1024 * 1024]));
+    let (client, _) = signed_in(server.url());
+    let error = client.me().unwrap_err();
+    assert_eq!(error.kind, Kind::Protocol);
+    assert!(error.message.contains("more than 64 MB"), "{error}");
+}
+
+#[test]
+fn evidence_with_anything_unexpected_is_refused() {
+    let world = Turul::start();
+    let (client, store) = client(world.url(), None);
+    let token = world.world().issue();
+    store.save(world.url(), &session(&token, None)).unwrap();
+    let id = FINISHED.parse().unwrap();
+    assert!(client.evidence(id).is_ok());
+    let leak = json!({"findings": [], "facts": [], "sources": [],
+        "notice": "names_paths_and_source_withheld", "title": "secret project"});
+    world.world().answer(
+        &format!("GET /v1/reviews/{FINISHED}/evidence"),
+        Answer::json(200, &leak),
+    );
+    let error = client.evidence(id).unwrap_err();
+    assert_eq!(error.kind, Kind::Protocol);
+    assert!(!error.message.contains("secret project"));
+}
+
+#[test]
+fn not_ready_is_an_answer_and_no_failure() {
+    let server = scripted(|_| {
+        let checks = json!({"status": "unavailable", "checks": {"database": false}});
+        Answer::json(503, &checks)
+    });
+    let (client, _) = client(server.url(), None);
+    let ready = client.ready().unwrap();
+    assert_eq!(ready.checks.into_values().collect::<Vec<_>>(), [false]);
+}
+
+// --- signing in ------------------------------------------------------------------------
+
+#[test]
+fn signing_in_shows_a_code_and_stores_what_the_server_accepts() {
+    let world = Turul::start();
+    let (client, store) = client(world.url(), None);
+    assert!(!client.has_sign_in().unwrap());
+    assert_eq!(client.me().unwrap_err().kind, Kind::NotSignedIn);
+    assert!(world.stub.asked("/v1/me").is_empty(), "nothing to ask with");
+
+    let prompt = agreeing(&client).unwrap();
+    assert_eq!(prompt.code, "WDJB-MJHT");
+    assert!(prompt.page.ends_with("/login/approve"));
+    assert_eq!(client.me().unwrap().subject, "alice");
+    let session = store.load(world.url()).unwrap().unwrap();
+    let renewal = session.renewal.unwrap();
+    assert_eq!(renewal.token_url, format!("{}/login/token", world.url()));
+}
+
+#[test]
+fn signing_out_forgets_the_tokens_here_and_there() {
+    let world = Turul::start();
+    let (client, _) = client(world.url(), None);
+    agreeing(&client).unwrap();
+    assert!(client.sign_out().unwrap());
+    assert!(!client.has_sign_in().unwrap());
+    let revoked = world.stub.asked("/login/revoke");
+    assert_eq!(revoked[0].field("token").unwrap(), "refresh-secret-1");
+    assert!(!client.sign_out().unwrap());
+}
+
+#[test]
+fn refusing_or_stopping_a_sign_in_stores_nothing() {
+    let world = Turul::start();
+    let (client, _) = client(world.url(), None);
+    world.world().consent = Consent::Refuse;
+    assert_eq!(agreeing(&client).unwrap_err().kind, Kind::Denied);
+
+    world.world().consent = Consent::Wait;
+    let stop = Stop::default();
+    let stopped = stop.clone();
+    let error = client.sign_in(&mut |_| stopped.stop(), &stop).unwrap_err();
+    assert_eq!(error.kind, Kind::Stopped);
+    assert!(!client.has_sign_in().unwrap());
+}
+
+#[test]
+fn a_sign_in_that_the_server_does_not_accept_is_not_stored() {
+    let world = Turul::start();
+    let denied = Answer::error(403, "denied", "you are in no group");
+    world.world().answer("GET /v1/me", denied);
+    let (client, _) = client(world.url(), None);
+    assert_eq!(agreeing(&client).unwrap_err().kind, Kind::Denied);
+    assert!(!client.has_sign_in().unwrap());
+}
+
+#[test]
+fn the_sign_in_follows_what_the_identity_provider_says() {
+    let step = Arc::new(AtomicU32::new(0));
+    let server = scripted(move |request| {
+        let page = format!("http://{}", request.header("host").unwrap());
+        match request.path.as_str() {
+            "/v1/auth" => Answer::json(
+                200,
+                &json!({"method": "oidc", "issuer": page, "client_id": "c", "scope": "s p"}),
+            ),
+            "/device" => {
+                assert_eq!(request.field("scope").unwrap(), "s p");
+                Answer::json(
+                    200,
+                    &json!({"device_code": "d&1", "user_code": "A\u{1b}[2JB",
+                        "verification_uri": page, "expires_in": 100, "interval": 0.1}),
+                )
+            }
+            "/token" => {
+                assert_eq!(request.field("device_code").unwrap(), "d&1");
+                match step.fetch_add(1, Ordering::SeqCst) {
+                    // GitHub reports a pending sign-in with status 200.
+                    0 => Answer::json(200, &json!({"error": "authorization_pending"})),
+                    1 => Answer::text(503, "busy"),
+                    _ => Answer::json(200, &json!({"access_token": TOKEN})),
+                }
+            }
+            "/v1/me" => Answer::json(200, &me()),
+            _ => Answer::json(
+                200,
+                &json!({"issuer": page, "token_endpoint": format!("{page}/token"),
+                    "device_authorization_endpoint": format!("{page}/device")}),
+            ),
+        }
+    });
+    let (client, _) = client(server.url(), None);
+    let prompt = agreeing(&client).unwrap();
+    harmless(&prompt.code);
+    assert_eq!(server.asked("/token").len(), 3);
+}
+
+#[test]
+fn a_misleading_identity_provider_is_refused() {
+    let cases = [
+        (json!({"issuer": "http://localhost:1"}), "different issuer"),
+        (
+            json!({"device_authorization_endpoint": "http://login.example/device"}),
+            "https",
+        ),
+        (
+            json!({"token_endpoint": "ftp://login.example"}),
+            "web address",
+        ),
+        (
+            json!({"device_authorization_endpoint": null}),
+            "device code",
+        ),
+    ];
+    for (change, reason) in cases {
+        let server = scripted(move |request| {
+            let page = format!("http://{}", request.header("host").unwrap());
+            if request.path == "/v1/auth" {
+                let about = json!({"method": "oidc", "issuer": page, "client_id": "c"});
+                return Answer::json(200, &about);
+            }
+            let mut found = json!({"issuer": page, "token_endpoint": format!("{page}/token"),
+                "device_authorization_endpoint": format!("{page}/device")});
+            for (name, value) in change.as_object().unwrap() {
+                found[name] = value.clone();
+            }
+            Answer::json(200, &found)
+        });
+        let (client, _) = client(server.url(), None);
+        let error = agreeing(&client).unwrap_err();
+        assert_eq!(error.kind, Kind::Protocol, "{error}");
+        assert!(error.message.contains(reason), "{error}");
+    }
+}
+
+#[test]
+fn an_unusable_token_answer_is_not_quoted() {
+    let world = Turul::start();
+    let leaky = Answer::text(200, "{\"access_token\": 5, \"note\": \"very-secret\"}");
+    world.world().answer("POST /login/token", leaky);
+    let (client, _) = client(world.url(), None);
+    let error = agreeing(&client).unwrap_err();
+    assert_eq!(error.kind, Kind::Protocol);
+    assert!(!error.message.contains("very-secret"));
+}
+
+#[test]
+fn a_server_without_a_sign_in_page_takes_a_typed_token() {
+    let world = Turul::start();
+    world.world().by_token = true;
+    let token = world.world().issue();
+    let (client, _) = client(world.url(), None);
+    for wrong in ["", "two words", "line\nbreak"] {
+        let error = client.sign_in_with_token(Secret::new(wrong)).unwrap_err();
+        assert_eq!(error.kind, Kind::Invalid);
+    }
+    let error = client.sign_in_with_token(Secret::new("guess")).unwrap_err();
+    assert_eq!(error.kind, Kind::NotSignedIn);
+    assert!(!client.has_sign_in().unwrap());
+    client.sign_in_with_token(Secret::new(token)).unwrap();
+    assert!(client.me().is_ok());
+}
+
+// --- tokens that end -------------------------------------------------------------------
+
+#[test]
+fn an_expired_token_is_renewed_once_and_the_new_one_is_stored() {
+    let world = Turul::start();
+    world.world().lifetime = 5;
+    let (client, store) = client(world.url(), None);
+    agreeing(&client).unwrap();
+    let before = store.load(world.url()).unwrap().unwrap();
+    world.world().lifetime = 3600;
+    client.me().unwrap();
+    let after = store.load(world.url()).unwrap().unwrap();
+    assert_ne!(before.access_token, after.access_token);
+    assert_ne!(
+        before.renewal.unwrap().refresh_token,
+        after.renewal.unwrap().refresh_token
+    );
+    client.me().unwrap();
+    let renewals = world.stub.asked("/login/token");
+    let renewals = renewals
+        .iter()
+        .filter(|request| request.field("grant_type").as_deref() == Some("refresh_token"));
+    assert_eq!(renewals.count(), 1);
+}
+
+#[test]
+fn a_token_that_the_server_no_longer_accepts_is_renewed() {
+    let world = Turul::start();
+    let (client, _) = client(world.url(), None);
+    agreeing(&client).unwrap();
+    world.world().end_sign_ins(false);
+    assert_eq!(client.me().unwrap().subject, "alice");
+}
+
+#[test]
+fn many_threads_renew_only_once() {
+    let world = Turul::start();
+    world.world().lifetime = 5;
+    let (client, _) = client(world.url(), None);
+    agreeing(&client).unwrap();
+    world.world().lifetime = 3600;
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| client.me().unwrap());
+        }
+    });
+    // One request for the sign-in was still pending, one succeeded, one renewed.
+    assert_eq!(world.stub.asked("/login/token").len(), 3);
+}
+
+/// Renewing ends the old access token too, so one client can find its token refused
+/// because of another.
+#[test]
+fn clients_that_run_at_once_never_spend_a_refresh_token_twice() {
+    let world = Turul::start();
+    let (first, store) = client(world.url(), None);
+    agreeing(&first).unwrap();
+    let clients: Vec<_> = (0..6)
+        .map(|_| Client::new(Server::new(world.url(), None).unwrap(), store.clone()))
+        .collect();
+    for _ in 0..5 {
+        world.world().end_sign_ins(false);
+        std::thread::scope(|scope| {
+            for client in &clients {
+                scope.spawn(|| (0..4).for_each(|_| drop(client.me().unwrap())));
+            }
+        });
+    }
+    let renewals = world.stub.asked("/login/token").into_iter();
+    let renewals = renewals.filter(|r| r.field("grant_type").as_deref() == Some("refresh_token"));
+    assert_eq!(renewals.count(), 5);
+}
+
+/// Refresh tokens work once. A client without the shared lock can still spend one first.
+#[test]
+fn a_refresh_token_spent_by_another_client_is_recovered_from() {
+    let world = Turul::start();
+    let (client, store) = client(world.url(), None);
+    agreeing(&client).unwrap();
+    let ours = store.load(world.url()).unwrap().unwrap();
+    let token = world.world().issue();
+    let mut theirs = session(&token, None);
+    theirs.renewal = ours.renewal.clone();
+    theirs.renewal.as_mut().unwrap().refresh_token = Secret::new("theirs");
+    world.world().end_sign_ins(true);
+    world.world().allow(&token);
+    // The other client finishes while ours is being told that its token is spent.
+    let (late, url) = (store.clone(), world.url().to_owned());
+    let spent =
+        Answer::json(400, &json!({"error": "invalid_grant"})).after(Duration::from_millis(400));
+    world.world().answer("POST /login/token", spent);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(150));
+            late.save(&url, &theirs).unwrap();
+        });
+        assert_eq!(client.me().unwrap().subject, "alice");
+    });
+    assert_eq!(store.load(world.url()).unwrap(), Some(theirs));
+}
+
+#[test]
+fn a_revoked_sign_in_ends_and_is_forgotten() {
+    let world = Turul::start();
+    let (client, _) = client(world.url(), None);
+    agreeing(&client).unwrap();
+    world.world().end_sign_ins(true);
+    assert_eq!(client.me().unwrap_err().kind, Kind::NotSignedIn);
+    assert!(!client.has_sign_in().unwrap());
+}
+
+#[test]
+fn an_unreachable_identity_provider_does_not_end_the_sign_in() {
+    let world = Turul::start();
+    let (client, _) = client(world.url(), None);
+    agreeing(&client).unwrap();
+    world.world().end_sign_ins(false);
+    let busy = Answer::text(503, "busy");
+    world.world().answer("POST /login/token", busy);
+    assert_eq!(client.me().unwrap_err().kind, Kind::Unavailable);
+    assert!(client.has_sign_in().unwrap());
+}
+
+#[test]
+fn an_expired_typed_token_asks_for_a_new_sign_in() {
+    let world = Turul::start();
+    let (client, store) = client(world.url(), None);
+    let old = session("old", Some("2020-01-01T00:00:00Z"));
+    store.save(world.url(), &old).unwrap();
+    assert_eq!(client.me().unwrap_err().kind, Kind::NotSignedIn);
+    assert!(world.stub.asked("/v1/me").is_empty());
+}
+
+#[test]
+fn a_sign_in_is_never_used_for_another_server() {
+    let (one, two) = (Turul::start(), Turul::start());
+    let store = Arc::new(MemoryStore::default());
+    let client_for =
+        |turul: &Turul| Client::new(Server::new(turul.url(), None).unwrap(), store.clone());
+    agreeing(&client_for(&one)).unwrap();
+    assert_eq!(client_for(&two).me().unwrap_err().kind, Kind::NotSignedIn);
+    assert!(two.stub.requests().is_empty());
+}
+
+// --- accounts --------------------------------------------------------------------------
+
+#[test]
+fn one_sign_in_links_every_account_that_shares_it() {
+    let world = Turul::start();
+    let (client, _) = client(world.url(), None);
+    agreeing(&client).unwrap();
+    let plan = LinkPlan::new(&client.accounts().unwrap(), &[]).unwrap();
+    assert_eq!(plan.sign_ins.len(), 1);
+    let linked = client
+        .link_group(&plan.sign_ins[0], &mut |_| {}, &Stop::default())
+        .unwrap();
+    assert!(linked.len() == 2 && linked.iter().all(|one| one.outcome.is_ok()));
+    assert_eq!(world.stub.asked("/provider/device").len(), 1);
+    let sent = world.stub.asked("/v1/accounts/code")[0].json();
+    assert_eq!(sent["kind"], "bearer");
+    assert!(sent["refresh_token"].is_string() && sent["expires_at"].is_string());
+
+    client.check("code").unwrap();
+    client.unlink("code").unwrap();
+    assert_eq!(client.check("code").unwrap_err().kind, Kind::Denied);
+}
+
+#[test]
+fn an_account_that_cannot_be_linked_does_not_stop_the_others() {
+    let world = Turul::start();
+    let (client, _) = client(world.url(), None);
+    agreeing(&client).unwrap();
+    let denied = Answer::error(403, "upstream_denied", "not a member");
+    world.world().answer("PUT /v1/accounts/code", denied);
+    let plan = LinkPlan::new(&client.accounts().unwrap(), &[]).unwrap();
+    let linked = client
+        .link_group(&plan.sign_ins[0], &mut |_| {}, &Stop::default())
+        .unwrap();
+    let failed: Vec<_> = linked.iter().filter(|one| one.outcome.is_err()).collect();
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].account, "code");
+}
+
+#[test]
+fn account_names_cannot_change_the_address() {
+    let world = Turul::start();
+    let (client, _) = client(world.url(), None);
+    agreeing(&client).unwrap();
+    let before = world.stub.requests().len();
+    let credential = Credential::Bearer {
+        token: Secret::new("t"),
+        refresh_token: None,
+        expires_at: None,
+    };
+    for name in ["../reviews", "a/b", "a?b", "", "A"] {
+        assert_eq!(client.unlink(name).unwrap_err().kind, Kind::Invalid);
+        let error = client.link(name, &credential).unwrap_err();
+        assert_eq!(error.kind, Kind::Invalid);
+    }
+    assert_eq!(world.stub.requests().len(), before);
+}
+
+// --- reviews ---------------------------------------------------------------------------
+
+#[test]
+fn a_review_is_submitted_followed_and_read() {
+    let world = Turul::start();
+    let (client, _) = client(world.url(), None);
+    agreeing(&client).unwrap();
+    let mut review = NewReview::new("backend", NewSelection::between("main", "topic"));
+    review.tickets = vec!["SHOP-7".into()];
+    review.pending = vec![NewPendingFile {
+        path: "a b&c.cs".into(),
+        text: None,
+    }];
+    let started = client.submit(&review, Some("my-key-1")).unwrap();
+    let sent = &world.stub.asked("/v1/reviews")[0];
+    assert_eq!(sent.header("idempotency-key"), Some("my-key-1"));
+    assert_eq!(
+        sent.json(),
+        json!({"profile": "backend", "selection": {"base": "main", "head": "topic"},
+            "tickets": ["SHOP-7"], "pending": [{"path": "a b&c.cs", "text": null}]})
+    );
+    let states = Mutex::new(Vec::new());
+    let done = client
+        .wait(started.id, None, &Stop::default(), &mut |review| {
+            states.lock().unwrap().push(review.state);
+        })
+        .unwrap();
+    assert_eq!(
+        states.into_inner().unwrap(),
+        [ReviewState::Running, ReviewState::Completed]
+    );
+    let result = done.result.unwrap();
+    assert_eq!((result.findings.len(), result.signals.len()), (2, 1));
+
+    client
+        .diff(started.id, Some("orders"), Some("a b&c.cs"))
+        .unwrap();
+    let path = format!("/v1/reviews/{}/diff", started.id);
+    let asked = &world.stub.asked(&path)[0];
+    assert_eq!(asked.field("path").unwrap(), "a b&c.cs");
+    client
+        .graph(started.id, Some("http:GET /x"), Some(3))
+        .unwrap();
+    client.context(started.id).unwrap();
+    client.usage(Some(started.id), 10).unwrap();
+    assert_eq!(client.cancel(started.id).unwrap_err().kind, Kind::Conflict);
+}
+
+#[test]
+fn waiting_survives_an_outage_and_ends_when_told_to() {
+    let world = Turul::start();
+    world.world().outcome = Outcome::Endless;
+    let (client, _) = client(world.url(), None);
+    agreeing(&client).unwrap();
+    let review = NewReview::new("backend", NewSelection::change(1));
+    let id = client.submit(&review, None).unwrap().id;
+
+    let limit = Some(Duration::from_millis(700));
+    let error = client
+        .wait(id, limit, &Stop::default(), &mut |_| {})
+        .unwrap_err();
+    assert_eq!(error.code, "still_running");
+
+    let stop = Stop::default();
+    let stopped = stop.clone();
+    let error = client
+        .wait(id, None, &stop, &mut |_| stopped.stop())
+        .unwrap_err();
+    assert_eq!(error.kind, Kind::Stopped);
+
+    let path = format!("GET /v1/reviews/{id}");
+    world
+        .world()
+        .answer(&path, Answer::error(503, "unavailable", "starting"));
+    std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| client.wait(id, None, &Stop::default(), &mut |_| {}));
+        std::thread::sleep(Duration::from_millis(800));
+        world.world().instead.clear();
+        world.world().outcome = Outcome::Clean;
+        let done = waiting.join().unwrap().unwrap();
+        assert_eq!(done.state, ReviewState::Completed);
+    });
+}
+
+#[test]
+fn reviews_are_found_by_the_start_of_their_id() {
+    let world = Turul::start();
+    let (client, _) = client(world.url(), None);
+    agreeing(&client).unwrap();
+    let find = |text: &str| client.find(&ReviewName::parse(text).unwrap());
+    assert_eq!(find("latest").unwrap().to_string(), FINISHED);
+    assert_eq!(find(&FAILED[..8]).unwrap().to_string(), FAILED);
+    assert_eq!(find("ffff").unwrap_err().kind, Kind::NotFound);
+    let review = NewReview::new("backend", NewSelection::change(1));
+    client.submit(&review, None).unwrap();
+    client.submit(&review, None).unwrap();
+    assert_eq!(find("0000").unwrap_err().kind, Kind::Invalid);
+}
+
+#[test]
+fn text_from_the_server_is_harmless_everywhere() {
+    let world = Turul::start();
+    let (client, _) = client(world.url(), None);
+    agreeing(&client).unwrap();
+    let id = FINISHED.parse().unwrap();
+    let everything = [
+        serde_json::to_string_pretty(&client.reviews(100, None).unwrap()).unwrap(),
+        serde_json::to_string_pretty(&client.review(id).unwrap()).unwrap(),
+        serde_json::to_string_pretty(&client.context(id).unwrap()).unwrap(),
+        serde_json::to_string_pretty(&client.diff(id, None, None).unwrap()).unwrap(),
+    ];
+    for text in everything {
+        assert!(text.contains("evil"), "the hostile text was there");
+        harmless(&text);
+    }
+}
+
+fn me() -> serde_json::Value {
+    json!({"subject": "alice", "method": "oidc", "workspace": "shop",
+        "workspace_revision": "1", "profiles": []})
+}
+
+fn queued() -> serde_json::Value {
+    json!({"id": FINISHED, "profile": "backend", "title": "", "state": "queued",
+        "created_at": "2026-03-04T05:06:07Z", "workspace_revision": "r1",
+        "request": {"profile": "backend", "selection": {"change": 1}}})
+}
