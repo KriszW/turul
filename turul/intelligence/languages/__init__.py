@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 
-from ..model import FileGraph
+from ..model import FileGraph, frozen
 from .base import Walker
 from .csharp import CSharp
 from .go import Go
@@ -48,7 +48,13 @@ def parse_file(path: str, data: bytes, settings: dict[str, str]) -> FileGraph:
     walker = walker_for(path)
     assert walker
     try:
-        return walker(path, data, settings).run()
+        found = walker(path, data, settings).run()
     except RecursionError:
         # Hostile or generated nesting. The caller treats the file as unparsed.
         return FileGraph(path, walker.language, "", broken=True)
+    for entity in found.entities:
+        entity.type, entity.handler = frozen(entity.type), frozen(entity.handler)
+    for item in found.references:
+        item.receiver, item.payload = frozen(item.receiver), frozen(item.payload)
+        item.text = frozen(item.text)
+    return found

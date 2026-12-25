@@ -20,6 +20,19 @@ Expr = tuple
 Text = tuple
 
 UNKNOWN: Expr = ("unknown",)
+# Deeper than the graph ever follows a type. Every step of "a = a.next()" adds a level.
+LEVELS = 16
+
+
+def frozen(value: Expr | list | None, levels: int = LEVELS) -> Expr | None:
+    """The same expression without what lies too deep, and with lists as tuples again."""
+    if value is None:
+        return None
+    if not levels:
+        return UNKNOWN
+    return tuple(
+        frozen(item, levels - 1) if isinstance(item, tuple | list) else item for item in value
+    )
 
 
 @dataclass(slots=True)
