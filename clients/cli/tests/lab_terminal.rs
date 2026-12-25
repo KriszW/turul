@@ -103,7 +103,7 @@ fn from_signing_in_to_signing_out_in_a_terminal() {
     terminal.sees("Enter send");
     // The form still has what was asked before.
     terminal.types("\t\x15102\r");
-    terminal.sees("running");
+    terminal.sees("Result    running");
     terminal.types("x");
     terminal.sees("Are you sure?");
     terminal.types("y");

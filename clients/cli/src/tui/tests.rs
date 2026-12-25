@@ -247,7 +247,7 @@ fn a_running_review_is_stopped_after_a_question() {
     desk.press(KeyCode::Tab);
     desk.types("101");
     desk.press(KeyCode::Enter);
-    desk.sees("running");
+    desk.sees("Result    running");
     desk.press(KeyCode::Char('x'));
     desk.sees("Are you sure?");
     desk.press(KeyCode::Char('y'));
