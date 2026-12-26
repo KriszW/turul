@@ -7,6 +7,8 @@ doors a person or an operator would use.
 import json
 import os
 import re
+import subprocess
+import sys
 import time
 
 import httpx
@@ -355,6 +357,16 @@ def test_sign_ins_that_ended_are_asked_for_again(lab, person):
     assert said(alice.question(WHY))[0] == STAFF
 
 
+def test_the_check_of_the_lab_works_after_sign_ins_ended(lab, person):
+    person()
+    lab.control("sign-out", user="alice")
+    (lab.state / "lab.json").write_text(json.dumps({"port": PORT}), "utf-8")
+    command = [sys.executable, "-m", "lab", "--state", str(lab.state), "check"]
+    done = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=180)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "The lab works." in done.stdout
+
+
 @pytest.mark.parametrize("mode", ["malformed", "refuse", "cut-off"])
 def test_what_a_change_breaks_does_not_depend_on_a_model(lab, person, mode):
     lab.control("model", mode=mode)
@@ -434,7 +446,9 @@ def test_nothing_private_left_through_models_or_logs(lab, person):
         text = json.dumps(json.loads(request["body"]), ensure_ascii=False)
         for value in (*CANARIES.values(), *people):
             assert value not in text, value
-        assert "sim-operator" in json.dumps(request["headers"])
+        # The key of the company or alice's own for models, and no account of another system.
+        keys = set(re.findall(r"sim-[\w-]+", json.dumps(request["headers"])))
+        assert keys in ({"sim-operator-anthropic-token"}, {"sim-alice-anthropic-token"})
     code = ("OrdersController", "customerId", "storefront")
     secrets = [*CANARIES.values(), *people, *code, "sim-", *lab.passwords.values()]
     for name in ("api", "worker"):

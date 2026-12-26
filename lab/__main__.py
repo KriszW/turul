@@ -196,7 +196,7 @@ def _check(options: argparse.Namespace) -> None:
     lab = _running(options)
     alice = Person("alice", lab.api, lab.verify).sign_in()
     print(f"signed in as {alice.get('/v1/me')['subject']}")
-    print(f"linked: {', '.join(alice.link()) or 'nothing was missing'}")
+    print(f"linked: {', '.join(alice.link(again=True))}")
     failed = False
     for profile, question in CHECKS:
         done = alice.question(question, profile)

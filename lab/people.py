@@ -100,12 +100,17 @@ class Person:
     def get(self, url: str, **params: Any) -> Any:
         return self.ask("GET", url, params=params).raise_for_status().json()
 
-    def link(self) -> list[str]:
-        """Link what is missing or has ended. One sign-in serves all that share it."""
+    def link(self, again: bool = False) -> list[str]:
+        """Link what is missing or has ended, or everything ``again``.
+
+        One sign-in serves all that share it. Turul learns that a system ended a sign-in
+        early only when it uses it, and until then the account still counts as linked.
+        """
         answers: dict[str, dict[str, Any]] = {}
         linked = []
         for account in self.get("/v1/accounts"):
-            if account["linked"] and (account["renewable"] or not account["expires_at"]):
+            works = account["linked"] and (account["renewable"] or not account["expires_at"])
+            if works and not again:
                 continue
             if details := account["sign_in"]:
                 key = json.dumps(details)
