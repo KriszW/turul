@@ -83,7 +83,8 @@ a real model answers.
 | See what a change breaks | `turul impact 102 --profile backend` |
 | Check your own work before you push it | `turul impact --uncommitted` |
 | Stop a pipeline when a change breaks something | `turul impact 102 --fail-on high` |
-| Do all of this interactively | `turul`, or `turul-desktop` from `clients/desktop` |
+| Ask and look things up in a terminal | `turul` |
+| The same as a chat in a window | `turul-desktop` from `clients/desktop` |
 | Give a coding agent the context of its task | `turul mcp` |
 
 [clients/README.md](clients/README.md) has the details.

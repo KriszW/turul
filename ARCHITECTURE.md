@@ -256,8 +256,10 @@ telemetry. There is no other way to a model.
 
 The worker answers questions, and the API makes single lookups and context packs. The
 command line offers all of them. The terminal interface and the desktop application offer
-questions and lookups, and share everything except drawing and keys (D81). Coding agents use
-lookups and packs through `turul mcp`.
+questions and lookups, and share everything except drawing and keys (D81). The desktop
+application shows a conversation as one thread with its evidence beside it (D88). While a
+question runs, both show which lookups were made. The answer itself appears only when it has
+been checked (D87). Coding agents use lookups and packs through `turul mcp`.
 
 1. Authorize the person and the profile. Refresh the index with their account.
 2. Give the model the question, the conversation and the first evidence found.

@@ -3,7 +3,7 @@
 | Program | For |
 | --- | --- |
 | `turul` | The command line, the terminal interface and the MCP server for coding agents |
-| `turul-desktop` | The same in a window |
+| `turul-desktop` | Questions, lookups and accounts in a window |
 
 Both use one library, `sdk`, which is the only code that talks to the server.
 
@@ -207,18 +207,46 @@ names, and `t` shows the tokens that the model wrote. The other parts always hav
 
 ## Desktop application
 
-`turul-desktop` takes the same variables and options and does the same in a window. It works
-with the mouse, or with the keyboard alone:
+`turul-desktop` takes the same variables and options and works like the chat windows of
+coding agents:
+
+- **Left:** your conversations by day, with what became of each. `Ctrl+K` searches them,
+  and runs every command of the application.
+- **Middle:** one conversation. While Turul works, you see what it looks up, step by step.
+  The steps fold away when the answer is there. Every statement carries its sources, and
+  what is not known or could not be read is said separately.
+- **Right:** whatever you opened: a source, a lookup of your own, or how an answer came to
+  be, with everything that was shown and sent to the model and what it used.
+
+The field at the bottom is always ready: typing anywhere goes there. `/` in it looks
+something up without a model, such as `/search refund deadline`, and "Ask about this" on
+anything you found brings it along to the next question. An answer appears as a whole and
+not word by word, because statements without a source are taken out first.
+
+Answers show names. The button above the conversation shows the tokens that the model wrote
+instead. What was shown and sent always has tokens. Addresses are shown for copying and are
+never opened, except the page of a sign-in when you press its button.
+
+Everything works with the keyboard alone:
 
 | Where | Keys |
 | --- | --- |
-| Everywhere | `Ctrl+1 2 3` ask, look up, accounts; `Ctrl+N` new question; `F5` refresh; `Esc` back; `Ctrl+Q` quit |
-| Asking | `Enter` asks, `Shift+Enter` new line, `↓` in an empty field goes to your questions, `X` stops the one with the focus |
-| A question | `1`-`4` parts, `F` ask further, `E` change it and ask again, `X` stop, `Ctrl+PageUp PageDown` through the conversation |
-| Its answer | `T` names or tokens |
-| What was sent | `N P` request |
-| What was found | `M` lines after these, `W` whole file |
+| Everywhere | `Ctrl+N` new question, `Ctrl+K` search and commands, `Ctrl+B` show or hide the conversations, `Ctrl+1 2 3` conversation, look up, accounts, `Ctrl+,` settings, `Ctrl+/` all shortcuts, `F5` read again, `Ctrl+Q` quit |
+| Asking | `Enter` asks, `Shift+Enter` new line, `?` in an empty field changes the last question, `/` looks something up |
+| A conversation | `Alt+? ?` question before or after, `Ctrl+PageUp PageDown` conversation before or after, `PageUp PageDown` scroll, `Ctrl+Shift+C` copies the last answer |
+| Going back | `Esc` closes what was opened last, and then asks whether to stop a running question |
 | Confirming | `Y`, `N` |
+
+On macOS, `Cmd` takes the place of `Ctrl`.
+
+Colours, size, whether steps stay unfolded and whether anything moves are in the settings.
+They are kept in `window.json` in the folder `turul` of `%LOCALAPPDATA%`,
+`~/Library/Application Support` or `~/.local/state`. Below 720 points of width the conversations move into a drawer, and
+what you open covers the conversation instead of standing beside it. The window calls for
+your attention when an answer arrives while you work in another one.
+
+The fonts Inter and JetBrains Mono and the icons of Lucide are part of the program. Their
+licences are in `desktop/assets`.
 
 ## Coding agents
 
