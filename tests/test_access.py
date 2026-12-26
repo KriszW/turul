@@ -4,7 +4,7 @@ import httpx
 import pytest
 
 from tests.world import World
-from turul.errors import Denied, Unavailable
+from turul.errors import Denied, NotFound, Unavailable
 from turul.web import http_client
 
 
@@ -83,6 +83,24 @@ def test_an_unknown_answer_is_a_refusal_and_is_not_remembered(world):
     with pytest.raises(Unavailable, match="orders"):
         allow(world, alice, "orders")
     allow(world, alice, "orders")
+
+
+def test_every_adapter_says_itself_what_can_be_read(world, monkeypatch):
+    """A missing folder is a mistake in the setup, but does not hide what is in the others."""
+
+    def missing(_):
+        raise NotFound("this folder does not exist")
+
+    alice = world.link()
+    adapter = world.context.providers["orders"].adapter
+    monkeypatch.setattr(adapter, "check", missing)
+    monkeypatch.setattr(adapter, "reach", lambda _: None)
+    allow(world, alice, "orders")
+    with pytest.raises(Denied, match="orders"):
+        world.gate.check(alice, world.context, "orders")
+    monkeypatch.setattr(adapter, "reach", missing)
+    with pytest.raises(Denied, match="orders"):
+        allow(world, alice, "orders")
 
 
 def test_many_results_ask_each_provider_once(world):

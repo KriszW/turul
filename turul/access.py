@@ -25,6 +25,15 @@ def named(name: str, error: TurulError) -> TurulError:
     return type(error)(f"{name}: {error.message}", error.code)
 
 
+# ``Provider.check`` itself would be the one of the base class, which asks nothing.
+def _check(provider: Provider) -> None:
+    provider.check()
+
+
+def _reach(provider: Provider) -> None:
+    provider.reach()
+
+
 class Session:
     """The providers of one context, opened as one person."""
 
@@ -96,7 +105,7 @@ class Gate:
         """Ask one provider now for everything that is configured, whatever it answered before."""
         self.forget(principal.owner)
         wanted = (name, context.binding(name))
-        for error in self._verify(principal.owner, context, [wanted], Provider.check).values():
+        for error in self._verify(principal.owner, context, [wanted], _check).values():
             raise error
 
     def authorize(self, principal: Principal, context: Context, profile: str) -> None:
@@ -165,7 +174,7 @@ class Gate:
         owner: str,
         context: Context,
         wanted: Iterable[tuple[str, str]],
-        ask: Callable[[Provider], None] = Provider.reach,
+        ask: Callable[[Provider], None] = _reach,
     ) -> dict[tuple[str, str], TurulError]:
         """Ask the providers that were not asked lately. Returns those that refused."""
         now = self._clock()
