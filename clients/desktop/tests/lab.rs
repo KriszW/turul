@@ -94,6 +94,9 @@ fn from_signing_in_to_signing_out_in_a_window() {
     // How it got there can be read afterwards, too.
     desk.click_about("Looked at ");
     desk.sees("Searched for ");
+    // Without the list, because questions of other journeys name people.
+    desk.command(Key::B);
+    desk.loses("Hide the conversations");
     // The ticket names the customer, which the model never saw.
     desk.click_about("SHOP-12 in tickets");
     tells_no_token(&desk.sees("Ilona Varga"));
@@ -110,6 +113,7 @@ fn from_signing_in_to_signing_out_in_a_window() {
         tells_no_token(&texts);
         assert!(!texts.contains("Varga"), "{texts}");
     }
+    desk.command(Key::B);
 
     // A question that goes on from another one.
     ask(&mut desk, DEADLINE);
