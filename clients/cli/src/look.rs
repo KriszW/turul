@@ -116,7 +116,7 @@ fn show(found: &Found, again: &dyn Fn(&Item) -> Option<String>, json: bool) -> R
 }
 
 /// Every line of somebody's text has a mark in front, so it cannot pass for anything else.
-fn one(item: &Item) -> String {
+pub fn one(item: &Item) -> String {
     let mut text = format!("{BOLD}{}{BOLD:#}\n", item.heading());
     for fact in item.facts() {
         let _ = writeln!(text, "  {fact}");

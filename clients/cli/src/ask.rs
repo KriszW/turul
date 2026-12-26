@@ -219,8 +219,9 @@ fn read_names(client: &Client, question: Uuid, json: bool) -> NameReport {
     }
 }
 
-fn text(question: &Question, answer: &Answer) -> String {
-    let mut text = String::from("\n");
+/// What the answer says, each statement with its sources, and what is not known.
+pub fn said(answer: &Answer) -> String {
+    let mut text = String::new();
     if answer.statements.is_empty() {
         text += "  What was found does not answer this.\n";
     }
@@ -233,18 +234,28 @@ fn text(question: &Question, answer: &Answer) -> String {
         let _ = writeln!(text, "\n{BOLD}{NOT_KNOWN}{BOLD:#}");
         text += &indented(&answer.missing, "  ");
     }
+    text
+}
+
+/// What could not be looked at, and how the answer came about.
+pub fn limits(answer: &Answer) -> String {
+    let gaps: Vec<_> = answer.gaps.iter().map(Text::line).collect();
+    let mut text = section(GAPS, &gaps) + "\n";
+    for remark in answer.remarks() {
+        let _ = writeln!(text, "  {DIM}{remark}{DIM:#}");
+    }
+    text
+}
+
+fn text(question: &Question, answer: &Answer) -> String {
+    let mut text = format!("\n{}", said(answer));
     if !answer.citations.is_empty() {
         let _ = writeln!(text, "\n{BOLD}Sources{BOLD:#}");
     }
     for citation in &answer.citations {
         let _ = writeln!(text, "  {:<3} {}", citation.id.line(), citation.about());
     }
-    let gaps: Vec<_> = answer.gaps.iter().map(Text::line).collect();
-    text += &section(GAPS, &gaps);
-    text.push('\n');
-    for remark in answer.remarks() {
-        let _ = writeln!(text, "  {DIM}{remark}{DIM:#}");
-    }
+    text += &limits(answer);
     let id = short(question.id);
     if let Some(citation) = answer.citations.first() {
         let first = citation.id.line();
@@ -261,7 +272,7 @@ fn text(question: &Question, answer: &Answer) -> String {
 }
 
 /// What the model was shown, with its tokens, because the model saw nothing else.
-fn list_of(shown: &[Shown]) -> String {
+pub fn list_of(shown: &[Shown]) -> String {
     let title = format!(
         "\n{BOLD}Shown to the model{BOLD:#}  {}\n",
         count(shown.len() as u64, "thing")

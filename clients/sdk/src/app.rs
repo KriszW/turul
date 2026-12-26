@@ -2,8 +2,11 @@
 //! it. Nothing here waits for the network. Work runs on threads, and [`App::update`]
 //! takes the results in, so an interface only draws this state and calls its methods.
 
+mod finder;
 mod form;
 mod load;
+mod questions;
+mod trail;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -12,28 +15,26 @@ use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
+pub use self::finder::{Field, Finder, TOOLS, about};
 pub use self::form::Form;
 pub use self::load::Load;
+pub use self::questions::{Open, Section, unfinished};
+pub use self::trail::Page;
 use crate::accounts::LinkPlan;
-use crate::describe::{Remedy, count, short};
+use crate::describe::{Remedy, short};
 use crate::error::{Error, Kind, Result};
-use crate::git::Uncommitted;
 use crate::models::{
-    Account, AgentEvidence, ContextReport, CredentialKind, Diff, GraphView, Me, ProfileSummary,
-    Review, ReviewState, ReviewSummary, SignInMethod, UsageReport,
+    Account, CredentialKind, Me, ProfileSummary, QuestionSummary, SignInMethod, SourceReport,
 };
 use crate::requests::Credential;
 use crate::sign_in::open_in_browser;
 use crate::{Client, Prompt, Secret, Stop, Text};
 
-/// How often an unfinished review is asked about.
+/// How often an unfinished question is asked about.
 const WATCH: Duration = Duration::from_secs(1);
-/// How often the history is asked about while something in it is unfinished.
+/// How often the list of questions is asked about while something in it is unfinished.
 const FOLLOW: Duration = Duration::from_secs(4);
 const PAGE: usize = 50;
-/// How many steps the graph goes from the node it is centred on.
-pub const USUAL_DEPTH: u8 = 2;
-pub const DEEPEST: u8 = 6;
 
 /// Whether anything can be shown at all.
 pub enum Gate {
@@ -65,20 +66,20 @@ pub struct Typing {
 
 /// Something that is asked about before it is done.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Question {
+pub enum Confirm {
     SignOut,
     Cancel(Uuid),
     Unlink(Text),
 }
 
-impl std::fmt::Display for Question {
+impl std::fmt::Display for Confirm {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::SignOut => f.write_str("Sign out of this server?"),
-            Self::Cancel(id) => write!(f, "Stop review {}?", short(*id)),
+            Self::Cancel(id) => write!(f, "Stop question {}?", short(*id)),
             Self::Unlink(name) => write!(
                 f,
-                "Unlink {}? Reviews that need it will fail until you link it again.",
+                "Unlink {}? Nothing can be read with it until you link it again.",
                 name.line()
             ),
         }
@@ -92,106 +93,19 @@ pub struct Notice {
     pub is_problem: bool,
 }
 
-/// The parts of a review.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Section {
-    Overview,
-    Findings,
-    Context,
-    Diff,
-    Graph,
-    Evidence,
-    Usage,
-}
+/// Ends a request that nobody waits for any more.
+#[derive(Default)]
+struct Ends(Stop);
 
-impl Section {
-    pub const ALL: [Self; 7] = [
-        Self::Overview,
-        Self::Findings,
-        Self::Context,
-        Self::Diff,
-        Self::Graph,
-        Self::Evidence,
-        Self::Usage,
-    ];
-
-    pub fn title(self) -> &'static str {
-        match self {
-            Self::Overview => "Overview",
-            Self::Findings => "Findings",
-            Self::Context => "Context",
-            Self::Diff => "Diff",
-            Self::Graph => "Graph",
-            Self::Evidence => "Evidence",
-            Self::Usage => "Usage",
-        }
+impl Ends {
+    fn stop(&self) -> Stop {
+        self.0.clone()
     }
 }
 
-/// The review that is being looked at.
-pub struct Open {
-    pub id: Uuid,
-    pub review: Load<Review>,
-    pub context: Load<ContextReport>,
-    pub diff: Load<Diff>,
-    pub graph: Load<GraphView>,
-    pub evidence: Load<AgentEvidence>,
-    pub usage: Load<UsageReport>,
-    /// The repository and file of the diff that was asked for.
-    pub file: (Option<Text>, Option<Text>),
-    /// The node that the graph is centred on, instead of on the changes.
-    pub focus: Option<Text>,
-    pub depth: Option<u8>,
-    asked: Instant,
-}
-
-impl Open {
-    fn new(id: Uuid) -> Self {
-        Self {
-            id,
-            review: Load::default(),
-            context: Load::default(),
-            diff: Load::default(),
-            graph: Load::default(),
-            evidence: Load::default(),
-            usage: Load::default(),
-            file: (None, None),
-            focus: None,
-            depth: None,
-            asked: Instant::now(),
-        }
-    }
-
-    /// The place of the file that was asked for among the changed files.
-    pub fn file_index(&self) -> Option<usize> {
-        let diff = self.diff.value.as_ref()?;
-        match &self.file.1 {
-            Some(path) => diff.files.iter().position(|file| file.path == *path),
-            None => diff.selected,
-        }
-    }
-
-    /// True when the lines in `diff` are those of the file that was asked for, and not
-    /// of the one before it.
-    pub fn has_file(&self) -> bool {
-        let Some(diff) = &self.diff.value else {
-            return false;
-        };
-        let is_source = self.file.0.as_ref().is_none_or(|name| diff.source == *name);
-        let is_file = self.file.1.is_none() || self.file_index() == diff.selected;
-        is_source && is_file
-    }
-
-    /// True when the review has results that can be looked at.
-    pub fn has_result(&self) -> bool {
-        let review = self.review.value.as_ref();
-        review.is_some_and(|review| review.result.is_some())
-    }
-
-    /// True when it can still be stopped.
-    pub fn is_running(&self) -> bool {
-        let review = self.review.value.as_ref();
-        review.is_some_and(|review| !review.state.is_final())
+impl Drop for Ends {
+    fn drop(&mut self) {
+        self.0.stop();
     }
 }
 
@@ -208,7 +122,7 @@ pub struct App {
     pub takes_token: bool,
     pub agreement: Option<Agreement>,
     pub typing: Option<Typing>,
-    pub question: Option<Question>,
+    pub confirming: Option<Confirm>,
     pub notice: Option<Notice>,
     pub profiles: Load<Vec<ProfileSummary>>,
     pub accounts: Load<Vec<Account>>,
@@ -216,11 +130,21 @@ pub struct App {
     pub busy: Vec<Text>,
     /// What providers said about accounts when they were last asked.
     pub checks: BTreeMap<Text, Result<()>>,
-    pub history: Load<Vec<ReviewSummary>>,
+    /// The questions of the person, the newest first.
+    pub history: Load<Vec<QuestionSummary>>,
     /// Where the history goes on.
     pub next: Option<Text>,
     pub form: Form,
+    /// What goes on from earlier questions and has not been sent.
+    replies: BTreeMap<Uuid, Form>,
     pub open: Option<Open>,
+    pub finder: Finder,
+    /// What the chosen profile can look things up in.
+    pub sources: Load<SourceReport>,
+    sources_of: String,
+    sources_end: Ends,
+    /// Things that were opened one from another. The last one is on the screen.
+    trail: Vec<Page>,
     followed: Instant,
 }
 
@@ -242,7 +166,7 @@ impl App {
             takes_token: false,
             agreement: None,
             typing: None,
-            question: None,
+            confirming: None,
             notice: None,
             profiles: Load::default(),
             accounts: Load::default(),
@@ -251,7 +175,13 @@ impl App {
             history: Load::default(),
             next: None,
             form: Form::default(),
+            replies: BTreeMap::new(),
             open: None,
+            finder: Finder::default(),
+            sources: Load::default(),
+            sources_of: String::new(),
+            sources_end: Ends::default(),
+            trail: Vec::new(),
             followed: Instant::now(),
         };
         app.check_sign_in();
@@ -324,33 +254,21 @@ impl App {
     /// Asks again about whatever is unfinished.
     fn watch(&mut self) {
         if let Some(open) = &self.open
-            && !open.review.loading
+            && !open.question.loading
             && open.asked.elapsed() >= WATCH
-            && self.watches_review()
+            && self.watches_question()
         {
-            self.refresh_review();
+            self.refresh_question();
         }
         if !self.history.loading && self.followed.elapsed() >= FOLLOW && self.watches_history() {
             self.refresh_history();
         }
     }
 
-    fn watches_review(&self) -> bool {
-        self.open.as_ref().is_some_and(|open| {
-            let review = &open.review;
-            open.is_running() || (review.value.is_none() && is_passing(&review.error))
-        })
-    }
-
-    fn watches_history(&self) -> bool {
-        let unfinished = |rows: &Vec<ReviewSummary>| rows.iter().any(|row| !row.state.is_final());
-        self.history.value.as_ref().is_some_and(unfinished) || is_passing(&self.history.error)
-    }
-
     /// True while something is unfinished, so that [`App::update`] has to be called now
     /// and then even when nobody touches the interface.
     pub fn is_watching(&self) -> bool {
-        self.watches_review() || self.watches_history()
+        self.watches_question() || self.watches_history()
     }
 
     /// Lets a renewal of the sign-in finish before the program ends. Cut off at the
@@ -431,7 +349,7 @@ impl App {
         self.stop_agreement();
         self.epoch += 1;
         self.typing = None;
-        self.question = None;
+        self.confirming = None;
         self.notice = None;
         self.profiles = Load::default();
         self.accounts = Load::default();
@@ -440,7 +358,13 @@ impl App {
         self.history = Load::default();
         self.next = None;
         self.form = Form::default();
+        self.replies.clear();
         self.open = None;
+        self.finder = Finder::default();
+        self.sources = Load::default();
+        self.sources_of.clear();
+        self.sources_end = Ends::default();
+        self.trail.clear();
     }
 
     fn stop_agreement(&mut self) {
@@ -545,35 +469,25 @@ impl App {
         );
     }
 
-    // --- questions --------------------------------------------------------------------
+    // --- asking first -----------------------------------------------------------------
 
-    pub fn ask(&mut self, question: Question) {
-        self.question = Some(question);
+    pub fn ask_first(&mut self, what: Confirm) {
+        self.confirming = Some(what);
     }
 
     /// Does what was asked about.
     pub fn confirm(&mut self) {
-        match self.question.take() {
+        match self.confirming.take() {
             None => {}
-            Some(Question::SignOut) => self.run(Client::sign_out, |app, result| match result {
+            Some(Confirm::SignOut) => self.run(Client::sign_out, |app, result| match result {
                 Ok(_) => {
                     app.leave(&Error::stopped());
                     app.tell("You have signed out.");
                 }
                 Err(error) => app.complain(&error),
             }),
-            Some(Question::Cancel(id)) => self.run(
-                move |client| client.cancel(id),
-                move |app, result| {
-                    match result {
-                        Ok(()) => app.tell(format!("Review {} has been stopped.", short(id))),
-                        Err(error) => app.complain(&error),
-                    }
-                    app.refresh_review();
-                    app.refresh_history();
-                },
-            ),
-            Some(Question::Unlink(name)) => {
+            Some(Confirm::Cancel(id)) => self.cancel(id),
+            Some(Confirm::Unlink(name)) => {
                 self.with_accounts(vec![name.clone()], move |client| {
                     let outcome = client.unlink(name.raw());
                     vec![(name, outcome)]
@@ -633,6 +547,8 @@ impl App {
         }
         self.refresh_accounts();
         self.refresh_profiles();
+        // Other systems can be asked now.
+        self.sources = Load::default();
     }
 
     /// Links accounts, or every missing one. Those that need a typed credential are
@@ -665,8 +581,9 @@ impl App {
         if plan.is_empty() {
             return self.tell("Every account is linked.");
         }
-        // It may have been about an account that was missing.
+        // They may have been about an account that was missing.
         self.form.error = None;
+        self.finder.error = None;
         self.follow(plan);
     }
 
@@ -778,347 +695,16 @@ impl App {
             .collect()
     }
 
-    // --- asking for a review ----------------------------------------------------------
-
-    /// The profile that the form names.
+    /// The profile that was chosen.
     pub fn profile(&self) -> Option<&ProfileSummary> {
         let mut profiles = self.profiles.value.iter().flatten();
         profiles.find(|profile| *profile.name.raw() == self.form.profile)
     }
 
-    /// The accounts that the profile in the form needs and that are not linked.
+    /// The accounts that the chosen profile needs and that are not linked.
     pub fn missing(&self) -> Vec<Text> {
         let profile = self.profile();
         profile.map_or_else(Vec::new, |profile| profile.missing_accounts.clone())
-    }
-
-    /// Looks at the local repository again.
-    pub fn read_work(&mut self) {
-        let (directory, head) = (self.form.directory(), self.form.head());
-        self.form.error = None;
-        self.form.reads();
-        self.load(
-            |app| Some(&mut app.form.work),
-            move |_| Uncommitted::read(&directory, head.as_deref()),
-            |_| {},
-        );
-    }
-
-    /// Sends the form. Uncommitted work is read again first. When it is not what the
-    /// person saw, it is shown instead of sent.
-    pub fn submit(&mut self) {
-        if self.form.sending {
-            return;
-        }
-        let review = match self.form.request() {
-            Ok(review) => review,
-            Err(error) => {
-                self.form.error = Some(error);
-                return;
-            }
-        };
-        self.form.error = None;
-        self.form.sending = true;
-        if !self.form.uncommitted {
-            return self.send(review);
-        }
-        self.form.reads();
-        let (directory, head) = (self.form.directory(), self.form.head());
-        self.run(
-            move |_| Uncommitted::read(&directory, head.as_deref()),
-            move |app, work| {
-                let mut review = review;
-                let seen = app.form.work.value.take();
-                let result = work.and_then(|work| {
-                    let added = work.add_to(&mut review);
-                    let changed = match &seen {
-                        Some(seen) if *seen == work => None,
-                        Some(_) => {
-                            Some("the local files have changed; look at them and send again")
-                        }
-                        None => Some("look at the local files that will be sent, then send again"),
-                    };
-                    app.form.work.finish(Ok(work));
-                    added?;
-                    changed.map_or(Ok(()), |text| Err(Error::invalid(text)))
-                });
-                match result {
-                    Ok(()) => app.send(review),
-                    Err(error) => {
-                        app.form.sending = false;
-                        app.form.error = Some(error);
-                    }
-                }
-            },
-        );
-    }
-
-    fn send(&mut self, review: crate::requests::NewReview) {
-        let key = self.form.key(&review);
-        self.run(
-            move |client| client.submit(&review, Some(&key)),
-            |app, result| {
-                app.form.sending = false;
-                match result {
-                    Ok(review) => {
-                        app.form.arrived();
-                        app.show(review.id);
-                        app.refresh_history();
-                    }
-                    Err(error) if is_end(&error) => app.leave(&error),
-                    Err(error) => app.form.error = Some(error),
-                }
-            },
-        );
-    }
-
-    // --- looking at reviews -----------------------------------------------------------
-
-    /// Fetches the newest reviews and keeps older ones that are already there.
-    pub fn refresh_history(&mut self) {
-        self.followed = Instant::now();
-        let ticket = self.history.begin();
-        self.run(
-            |client| client.reviews(PAGE, None),
-            move |app, page| {
-                if !app.history.awaits(ticket) {
-                    return;
-                }
-                let page = match page {
-                    Ok(page) => page,
-                    Err(error) if is_end(&error) => return app.leave(&error),
-                    Err(error) => return app.history.finish(Err(error)),
-                };
-                let (mut rows, mut next) = (page.reviews, page.next);
-                if let (Some(last), Some(old)) = (rows.last(), app.history.value.take())
-                    && let Some(place) = old.iter().position(|row| row.id == last.id)
-                    && place + 1 < old.len()
-                {
-                    rows.extend(old.into_iter().skip(place + 1));
-                    next = app.next.take();
-                }
-                app.next = next;
-                app.history.finish(Ok(rows));
-            },
-        );
-    }
-
-    /// Fetches older reviews.
-    pub fn more_history(&mut self) {
-        let Some(before) = self.next.clone().filter(|_| !self.history.loading) else {
-            return;
-        };
-        let ticket = self.history.begin();
-        self.run(
-            move |client| client.reviews(PAGE, Some(before.raw())),
-            move |app, page| {
-                if !app.history.awaits(ticket) {
-                    return;
-                }
-                let mut rows = app.history.value.clone().unwrap_or_default();
-                let result = page.map(|page| {
-                    rows.extend(page.reviews);
-                    app.next = page.next;
-                    rows
-                });
-                match result {
-                    Err(error) if is_end(&error) => app.leave(&error),
-                    result => app.history.finish(result),
-                }
-            },
-        );
-    }
-
-    /// Looks at a review.
-    pub fn show(&mut self, id: Uuid) {
-        self.notice = None;
-        self.open = Some(Open::new(id));
-        self.refresh_review();
-    }
-
-    pub fn close_review(&mut self) {
-        self.open = None;
-    }
-
-    pub fn refresh_review(&mut self) {
-        let Some(open) = &mut self.open else { return };
-        open.asked = Instant::now();
-        let id = open.id;
-        self.load(
-            |app| app.open.as_mut().map(|open| &mut open.review),
-            move |client| client.review(id),
-            |app| {
-                let Some(open) = &mut app.open else { return };
-                if open
-                    .review
-                    .value
-                    .as_ref()
-                    .is_none_or(|review| review.withheld)
-                {
-                    // It may not be seen any more, so neither may its parts.
-                    let review = std::mem::take(&mut open.review);
-                    *open = Open::new(open.id);
-                    open.review = review;
-                }
-                let Some(review) = &open.review.value else {
-                    return;
-                };
-                let summary = review.summary();
-                for row in app.history.value.iter_mut().flatten() {
-                    if row.id == summary.id {
-                        *row = summary.clone();
-                    }
-                }
-            },
-        );
-    }
-
-    /// Fetches a part of the open review unless that has been done. It is cheap to call
-    /// whenever the part is drawn.
-    pub fn need(&mut self, section: Section) {
-        let Some(open) = &self.open else { return };
-        let untouched = match section {
-            Section::Overview | Section::Findings => false,
-            Section::Context => open.has_result() && open.context.is_untouched(),
-            Section::Diff => open.has_result() && open.diff.is_untouched(),
-            Section::Graph => open.has_result() && open.graph.is_untouched(),
-            Section::Evidence => open.has_result() && open.evidence.is_untouched(),
-            Section::Usage => open.usage.is_untouched(),
-        };
-        if untouched {
-            self.refresh(section);
-        }
-    }
-
-    /// Fetches the open review again, and the part that is being looked at.
-    pub fn refresh_with(&mut self, section: Section) {
-        self.refresh_review();
-        let has_result = self.open.as_ref().is_some_and(Open::has_result);
-        let is_apart = match section {
-            Section::Overview | Section::Findings => false,
-            Section::Usage => true,
-            _ => has_result,
-        };
-        if is_apart {
-            self.refresh(section);
-        }
-    }
-
-    /// Fetches a part of the open review again.
-    pub fn refresh(&mut self, section: Section) {
-        let Some(open) = &self.open else { return };
-        let id = open.id;
-        match section {
-            Section::Overview | Section::Findings => self.refresh_review(),
-            Section::Context => self.load(
-                |app| app.open.as_mut().map(|open| &mut open.context),
-                move |client| client.context(id),
-                |_| {},
-            ),
-            Section::Diff => {
-                let (source, path) = open.file.clone();
-                self.load(
-                    |app| app.open.as_mut().map(|open| &mut open.diff),
-                    move |client| {
-                        let source = source.as_ref().map(Text::raw);
-                        client.diff(id, source, path.as_ref().map(Text::raw))
-                    },
-                    |app| {
-                        // Without an answer there is nothing to show about the new file.
-                        if let Some(open) = app.open.as_mut().filter(|open| !open.has_file()) {
-                            open.diff.value = None;
-                        }
-                    },
-                );
-            }
-            Section::Graph => {
-                let (focus, depth) = (open.focus.clone(), open.depth);
-                self.load(
-                    |app| app.open.as_mut().map(|open| &mut open.graph),
-                    move |client| client.graph(id, focus.as_ref().map(Text::raw), depth),
-                    |_| {},
-                );
-            }
-            Section::Evidence => self.load(
-                |app| app.open.as_mut().map(|open| &mut open.evidence),
-                move |client| client.evidence(id),
-                |_| {},
-            ),
-            Section::Usage => self.load(
-                |app| app.open.as_mut().map(|open| &mut open.usage),
-                move |client| client.usage(Some(id), 100),
-                |_| {},
-            ),
-        }
-    }
-
-    /// Shows a file in the diff. Without a path, the server picks one.
-    pub fn show_file(&mut self, source: Option<Text>, path: Option<Text>) {
-        if let Some(open) = &mut self.open {
-            open.file = (source, path);
-            self.refresh(Section::Diff);
-        }
-    }
-
-    /// Shows the file that is `by` places further on, starting over at the end. Returns
-    /// false when there is no other file.
-    pub fn turn_file(&mut self, by: isize) -> bool {
-        let next = self.open.as_ref().and_then(|open| {
-            let diff = open
-                .diff
-                .value
-                .as_ref()
-                .filter(|diff| diff.files.len() > 1)?;
-            let at = open.file_index()?.cast_signed() + by;
-            let next = at
-                .rem_euclid(diff.files.len().cast_signed())
-                .cast_unsigned();
-            Some((diff.source.clone(), diff.files[next].path.clone()))
-        });
-        let Some((source, path)) = next else {
-            return false;
-        };
-        self.show_file(Some(source), Some(path));
-        true
-    }
-
-    /// Shows the changes of the next repository. Returns false when there is only one.
-    pub fn turn_source(&mut self) -> bool {
-        let next = self.open.as_ref().and_then(|open| {
-            let pins = &open.review.value.as_ref()?.pins;
-            let shown = open.diff.value.as_ref().map(|diff| &diff.source);
-            let shown = open.file.0.as_ref().or(shown);
-            let at = pins.iter().position(|pin| Some(&pin.source) == shown);
-            let next = at.map_or(0, |at| (at + 1) % pins.len());
-            pins.get(next).filter(|_| pins.len() > 1)
-        });
-        let Some(source) = next.map(|pin| pin.source.clone()) else {
-            return false;
-        };
-        self.show_file(Some(source), None);
-        true
-    }
-
-    /// Looks further around the node in the centre of the graph, or less far. Returns
-    /// false when that is not possible.
-    pub fn turn_depth(&mut self, by: i8) -> bool {
-        let Some(open) = &self.open else { return false };
-        let depth = open.depth.unwrap_or(USUAL_DEPTH).saturating_add_signed(by);
-        let is_possible = open.focus.is_some() && (1..=DEEPEST).contains(&depth);
-        if is_possible {
-            self.focus(open.focus.clone(), Some(depth));
-        }
-        is_possible
-    }
-
-    /// Centres the graph on a node, or on the changes again.
-    pub fn focus(&mut self, node: Option<Text>, depth: Option<u8>) {
-        if let Some(open) = &mut self.open {
-            open.focus = node;
-            open.depth = depth;
-            open.graph.value = None;
-            self.refresh(Section::Graph);
-        }
     }
 }
 
@@ -1162,16 +748,5 @@ impl Typing {
                 expires_at: None,
             },
         }
-    }
-}
-
-/// What the history says about unfinished work.
-pub fn unfinished(rows: &[ReviewSummary]) -> Option<String> {
-    let running = rows.iter().filter(|row| row.state == ReviewState::Running);
-    let queued = rows.iter().filter(|row| row.state == ReviewState::Queued);
-    match (running.count(), queued.count()) {
-        (0, 0) => None,
-        (running, 0) => Some(format!("{} running", count(running as u64, "review"))),
-        (running, queued) => Some(format!("{running} running, {queued} waiting")),
     }
 }

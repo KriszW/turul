@@ -2,7 +2,7 @@
 
 use eframe::egui;
 use egui::{Frame, RichText, Ui};
-use turul_sdk::app::Question;
+use turul_sdk::app::Confirm;
 use turul_sdk::describe::NO_ACCOUNTS;
 use turul_sdk::models::Account;
 
@@ -60,7 +60,7 @@ impl Window {
             Some((Act::Link, account)) => self.app.link(&[account.name]),
             Some((Act::Type, account)) => self.app.type_credential(account),
             Some((Act::Check, account)) => self.app.check_accounts(vec![account.name]),
-            Some((Act::Unlink, account)) => self.app.ask(Question::Unlink(account.name)),
+            Some((Act::Unlink, account)) => self.app.ask_first(Confirm::Unlink(account.name)),
             None => {}
         }
     }

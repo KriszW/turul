@@ -4,13 +4,19 @@ mod desk;
 
 use std::sync::Arc;
 
-use eframe::egui::Key;
+use eframe::egui::{Key, Modifiers};
+use serde_json::{Value, json};
 use turul_desktop::Settings;
 use turul_sdk::MemoryStore;
-use turul_testkit::turul::{Consent, FINISHED, Outcome};
-use turul_testkit::{Answer, Repository, Request, Scratch, Turul};
+use turul_testkit::questions::ANSWERED;
+use turul_testkit::turul::{Consent, Outcome};
+use turul_testkit::{Answer, Scratch, Turul};
 
 use desk::{Desk, settings};
+
+/// A question that is in the history from the start.
+const ASKED: &str = "Who may cancel an order?";
+const STAFF: &str = "Only staff may cancel an order.";
 
 fn desk() -> (Turul, Desk) {
     let turul = Turul::start();
@@ -22,22 +28,34 @@ fn desk() -> (Turul, Desk) {
 fn signed_in() -> (Turul, Desk) {
     let (turul, mut desk) = desk();
     desk.click("Sign in");
-    desk.sees("6f1c0d52");
+    desk.sees(ASKED);
     (turul, desk)
 }
 
-/// Opens the finished review.
-fn reviewed() -> (Turul, Desk) {
+/// Opens the answered question.
+fn answered() -> (Turul, Desk) {
     let (turul, mut desk) = signed_in();
-    desk.press(Key::Enter);
-    desk.sees("2 findings, 4 gaps in what was looked at");
+    desk.click_row(ASKED);
+    desk.sees(STAFF);
+    // The names come a moment later.
+    desk.sees("Ilona Varga");
     (turul, desk)
 }
 
-fn posts(turul: &Turul) -> Vec<Request> {
-    let asked = turul.stub.asked("/v1/reviews");
-    let posts = asked.into_iter().filter(|call| call.method == "POST");
-    posts.collect()
+/// The questions that were sent, the first one first.
+fn posts(turul: &Turul) -> Vec<Value> {
+    let asked = turul.stub.asked("/v1/questions");
+    let posts = asked.iter().filter(|call| call.method == "POST");
+    posts.map(|call| call.json()).collect()
+}
+
+/// What was looked up, the first thing first.
+fn lookups(turul: &Turul) -> Vec<Value> {
+    let asked = turul.stub.asked("/v1/lookups");
+    asked
+        .iter()
+        .map(|call| call.json()["lookup"].clone())
+        .collect()
 }
 
 // --- signing in ------------------------------------------------------------------------
@@ -59,7 +77,7 @@ fn signing_in_shows_the_page_and_the_code() {
     turul.world().consent = Consent::Agree;
     desk.click("Sign in");
     desk.sees("alice at http://127.0.0.1");
-    desk.sees("6f1c0d52");
+    desk.sees(ASKED);
 }
 
 #[test]
@@ -94,7 +112,7 @@ fn a_typed_token_is_never_shown() {
     );
     assert!(!desk.texts().contains("handed"));
     desk.press(Key::Enter);
-    desk.sees("6f1c0d52");
+    desk.sees(ASKED);
     drop(turul);
 }
 
@@ -119,7 +137,7 @@ fn a_session_that_ended_elsewhere_leads_back_to_the_sign_in() {
     turul.world().end_sign_ins(true);
     desk.press(Key::F5);
     let texts = desk.sees("You are not signed in");
-    assert!(!texts.contains("6f1c0d52"), "{texts}");
+    assert!(!texts.contains(ASKED), "{texts}");
 }
 
 // --- the server ------------------------------------------------------------------------
@@ -150,7 +168,7 @@ fn the_window_asks_for_a_server_and_remembers_it() {
     desk.fill("Server address", turul.url());
     desk.press(Key::Enter);
     desk.click("Sign in");
-    desk.sees("6f1c0d52");
+    desk.sees(ASKED);
     let remembered = std::fs::read_to_string(&memory).unwrap();
     assert!(remembered.contains(turul.url()));
     assert!(!remembered.contains("token"), "{remembered}");
@@ -184,11 +202,11 @@ fn a_keyring_that_does_not_open_is_not_a_crash() {
 fn a_server_that_is_away_can_be_tried_again() {
     let store = Arc::new(MemoryStore::default());
     let (turul, mut desk) = signed_in();
-    turul.world().answer("GET /v1/reviews", Answer::hang_up());
+    turul.world().answer("GET /v1/questions", Answer::hang_up());
     desk.press(Key::F5);
     // What is known stays, and is not called current.
     let texts = desk.sees("Not up to date.");
-    assert!(texts.contains("6f1c0d52"), "{texts}");
+    assert!(texts.contains(ASKED), "{texts}");
     turul.world().instead.clear();
     desk.loses("Not up to date.");
 
@@ -272,239 +290,462 @@ fn accounts_are_checked_and_unlinked() {
     desk.loses("It goes to the server");
 }
 
-// --- asking for reviews ----------------------------------------------------------------
+// --- asking ----------------------------------------------------------------------------
 
 #[test]
-fn a_change_is_reviewed_and_watched_without_a_mouse() {
+fn a_question_is_asked_and_answered_without_a_mouse() {
     let (turul, mut desk) = signed_in();
+    assert_eq!(desk.focused(), "Question");
+    desk.press(Key::Enter);
+    desk.sees("The question is empty.");
+    assert_eq!(desk.focused(), "Question");
+    desk.types("Who may stop");
+    desk.press_with(Modifiers::SHIFT, Key::Enter);
+    desk.types("an order?");
+    assert!(posts(&turul).is_empty());
+    desk.press(Key::Enter);
+    let texts = desk.sees(STAFF);
+    assert!(texts.contains("Who may stop an order?"), "{texts}");
+    let sent = posts(&turul);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["profile"], "backend");
+    assert_eq!(sent[0]["question"], "Who may stop\nan order?");
+
+    // The sources are what comes next.
+    desk.until("a source", |_| true);
+    assert!(desk.focused().starts_with("source e1: "));
+    desk.press(Key::Escape);
+    desk.sees("Your questions");
+    assert!(desk.focused().contains("Who may stop an order?"));
+    // Nothing is left in the field.
     desk.command(Key::N);
-    desk.sees("Related changes");
-    assert_eq!(desk.focused(), "Change");
-    desk.types("wrong..");
+    assert_eq!(desk.focused(), "Question");
     desk.press(Key::Enter);
-    desk.sees("both sides of the dots");
-    assert_eq!(desk.focused(), "Change");
-    for _ in 0..7 {
-        desk.press(Key::Backspace);
-    }
-    desk.types("102");
-    desk.press(Key::Tab);
-    assert_eq!(desk.focused(), "Tickets");
-    desk.types("SHOP-7");
-    desk.press(Key::Enter);
-    let texts = desk.sees("2 findings, 4 gaps");
-    assert!(texts.contains("Change 102"), "{texts}");
-    let sent = posts(&turul)[0].json();
-    assert_eq!(sent["profile"], "backend");
-    assert_eq!(sent["selection"]["change"], 102);
-    assert_eq!(sent["tickets"][0], "SHOP-7");
+    desk.sees("The question is empty.");
 }
 
 #[test]
-fn a_running_review_is_stopped_after_a_question() {
+fn the_arrows_lead_from_the_field_to_the_questions() {
+    let (_turul, mut desk) = signed_in();
+    desk.types("Who");
+    desk.press(Key::ArrowDown);
+    assert_eq!(desk.focused(), "Question");
+    for _ in 0..3 {
+        desk.press(Key::Backspace);
+    }
+    desk.press(Key::ArrowDown);
+    assert!(desk.focused().contains("\u{bb} And who decided that?"));
+    desk.press(Key::ArrowDown);
+    assert!(desk.focused().contains(ASKED));
+    desk.press(Key::Enter);
+    desk.sees(STAFF);
+}
+
+#[test]
+fn a_question_is_sent_once_and_not_changed_on_the_way() {
+    let (turul, mut desk) = signed_in();
+    let slow = Answer::hang_up().after(std::time::Duration::from_millis(800));
+    turul.world().answer("POST /v1/questions", slow);
+    desk.types("Who may stop an order?");
+    desk.press(Key::Enter);
+    desk.sees("Sending\u{2026}");
+    desk.types("changed");
+    desk.press(Key::Enter);
+    desk.loses("Sending\u{2026}");
+    let texts = desk.texts();
+    assert!(texts.contains("Who may stop an order?\n"), "{texts}");
+    assert!(!texts.contains("changed"), "{texts}");
+    // The answer was lost, not the question, so the same one is sent again.
+    turul.world().instead.clear();
+    assert_eq!(desk.focused(), "Question");
+    desk.press(Key::Enter);
+    desk.sees(STAFF);
+    let calls = turul.stub.asked("/v1/questions");
+    let calls: Vec<_> = calls.iter().filter(|call| call.method == "POST").collect();
+    assert!(calls.len() > 1);
+    let keys: Vec<_> = calls
+        .iter()
+        .map(|call| call.header("idempotency-key"))
+        .collect();
+    assert!(
+        keys[0].is_some() && keys.iter().all(|key| *key == keys[0]),
+        "{keys:?}"
+    );
+}
+
+#[test]
+fn a_refused_question_stays_in_its_field() {
+    let (turul, mut desk) = signed_in();
+    let refusal = Answer::error(403, "account_not_linked", "link the account model first");
+    turul.world().answer("POST /v1/questions", refusal);
+    desk.types("Who?");
+    desk.click("Ask this question");
+    let texts = desk.sees("ink the account model first");
+    assert!(texts.contains("Who?\n"), "{texts}");
+    // The message is about what was sent, not about what is written now.
+    desk.fill("Question", "Who then?");
+    desk.loses("ink the account model first");
+}
+
+#[test]
+fn a_profile_without_a_model_answers_nothing() {
+    let (_turul, mut desk) = signed_in();
+    desk.sees("answers.");
+    desk.click("Profile");
+    desk.click("rules-only");
+    desk.sees("no model answers questions.");
+}
+
+#[test]
+fn a_running_question_is_stopped_after_a_question() {
     let (turul, mut desk) = signed_in();
     turul.world().outcome = Outcome::Endless;
-    desk.click("New review");
-    desk.fill("Change", "101");
-    desk.click("Ask for the review");
-    desk.sees("1 review running");
-    desk.press(Key::Num3);
-    desk.sees("The review has not finished yet.");
+    desk.types("Is anybody there?");
+    desk.press(Key::Enter);
+    // What it does at the moment is told.
+    desk.sees("search: order cancel");
+    desk.sees("1 question running");
     desk.press(Key::X);
+    desk.sees("Are you sure?");
+    desk.press(Key::N);
+    desk.loses("Are you sure?");
+    desk.click("Stop");
     desk.sees("Are you sure?");
     desk.press(Key::Y);
     desk.sees("cancelled");
+    desk.loses("1 question running");
+
+    // The same from the list.
+    desk.command(Key::N);
+    desk.types("And now?");
+    desk.press(Key::Enter);
+    desk.sees("search: order cancel");
+    desk.press(Key::Escape);
+    desk.sees("Your questions");
+    assert!(desk.focused().contains("And now?"));
+    desk.press(Key::X);
+    desk.sees("Are you sure?");
+    desk.press(Key::Y);
+    desk.loses("1 question running");
 }
 
 #[test]
-fn local_files_are_listed_before_they_are_sent() {
-    let repository = Repository::new(&[("src/a.cs", "one\n"), ("gone.cs", "text\n")]);
-    repository.write("src/a.cs", "two\n");
-    repository.write("src/new.cs", "new\n");
-    repository.write("image.png", "\0binary");
-    std::fs::remove_file(repository.path().join("gone.cs")).unwrap();
+fn a_question_may_find_nothing_or_fail() {
     let (turul, mut desk) = signed_in();
-    desk.click("New review");
-    desk.click("send my uncommitted work");
-    desk.fill("Local repository", &repository.path().display().to_string());
-    desk.press(Key::Tab);
-    let texts = desk.sees("3 local files");
-    for line in [
-        "added    src/new.cs",
-        "deleted  gone.cs",
-        "modified src/a.cs",
-        "image.png",
-        "Not sent, so the review will not see them:",
-    ] {
-        assert!(texts.contains(line), "{line}: {texts}");
-    }
-    repository.write("src/late.cs", "late\n");
-    desk.click("Ask for the review");
-    desk.sees("The local files have changed");
-    desk.sees("src/late.cs");
-    assert!(posts(&turul).is_empty());
-    desk.click("Ask for the review");
-    desk.sees("2 findings, 4 gaps");
-    let sent = posts(&turul)[0].json();
-    assert_eq!(sent["pending"].as_array().unwrap().len(), 4);
+    turul.world().outcome = Outcome::Clean;
+    desk.types("Who decided it?");
+    desk.press(Key::Enter);
+    let texts = desk.sees("What was found does not answer this.");
+    assert!(texts.contains("No source says who decided it."), "{texts}");
+    turul.world().outcome = Outcome::Failure;
+    desk.command(Key::N);
+    desk.types("Who decided it?");
+    desk.press(Key::Enter);
+    let texts = desk.sees("the model service failed");
+    assert!(!texts.contains("does not answer this"), "{texts}");
 }
 
-// --- one review ------------------------------------------------------------------------
+// --- one question ----------------------------------------------------------------------
 
 #[test]
-fn every_part_of_a_review_can_be_reached() {
-    let (_turul, mut desk) = reviewed();
-    desk.sees("concurrency review by reviewer failed");
+fn every_part_of_an_answer_can_be_reached() {
+    let (_turul, mut desk) = answered();
+    let texts = desk.texts();
+    for text in [
+        "Not known\nNothing says since when.",
+        "builds: the build server did not answer",
+        "Sources\ne1\n",
+    ] {
+        assert!(texts.contains(text), "{text}: {texts}");
+    }
     for (key, name, text) in [
-        (
-            Key::Num2,
-            "2 Findings",
-            "A possible race that nobody settled",
-        ),
+        (Key::Num2, "2 Shown", "3 things"),
         (
             Key::Num3,
-            "3 Context",
-            "builds: the build server did not answer",
+            "3 Sent",
+            "This is request 2 of 2 as it was sent.",
         ),
-        (
-            Key::Num4,
-            "4 Diff",
-            "src/OrdersController.cs (modified, 1 finding)",
-        ),
-        (Key::Num5, "5 Graph", "3 nodes"),
-        (Key::Num6, "6 Evidence", "names_paths_and_source_withheld"),
-        (Key::Num7, "7 Usage", "these numbers are too low"),
-        (
-            Key::Num1,
-            "1 Overview",
-            "Limits: what this review could not know",
-        ),
+        (Key::Num4, "4 Usage", "not an invoice"),
+        (Key::Num1, "1 Answer", STAFF),
     ] {
         desk.press(key);
         desk.sees(text);
-        desk.click("1 Overview");
+        desk.click("1 Answer");
         desk.click(name);
         desk.sees(text);
     }
+    desk.press(Key::Num3);
+    desk.press(Key::P);
+    desk.sees("This is request 1 of 2");
+    desk.click("Next request");
+    desk.sees("This is request 2 of 2");
     desk.press(Key::Escape);
-    desk.sees("7a2d1e63");
+    desk.sees("Your questions");
     // The way back leads to the same row.
-    assert!(desk.focused().starts_with("6f1c0d52"));
+    assert!(desk.focused().contains(ASKED));
 }
 
 #[test]
-fn signals_are_not_findings_and_refuted_claims_are_folded() {
-    let (_turul, mut desk) = reviewed();
-    desk.press(Key::Num2);
-    let texts = desk.sees("They are not findings.");
-    let place = |text: &str| {
-        let place = texts.find(text);
-        place.unwrap_or_else(|| panic!("{text}: {texts}"))
-    };
-    assert!(place("removed endpoint") < place("Signals"));
-    assert!(place("Signals") < place("A possible race that nobody settled"));
-    assert!(texts.contains("so there may be more"), "{texts}");
-    assert!(texts.contains("1 refuted claim"), "{texts}");
-    desk.click("1 refuted claim");
-    desk.sees("refuted");
-}
-
-#[test]
-fn a_finding_leads_to_its_code() {
-    let (turul, mut desk) = reviewed();
-    desk.press(Key::Num2);
-    desk.sees("src/OrdersController.cs:");
-    assert!(desk.focused().contains("src/OrdersController.cs"));
-    desk.press(Key::Enter);
-    let texts = desk.sees("* finding: The storefront calls a removed endpoint");
-    assert!(texts.contains("a finding points here"), "{texts}");
-    let asked = turul.stub.asked(&format!("/v1/reviews/{FINISHED}/diff"));
-    let last = asked.last().unwrap();
-    let path = last.field("path");
-    assert_eq!(path.as_deref(), Some("src/OrdersController.cs"));
-    assert_eq!(last.field("source").as_deref(), Some("orders"));
-    assert_eq!(asked.len(), 1);
-
-    desk.press(Key::N);
-    desk.sees("src/Startup.cs");
-    desk.loses("src/OrdersController.cs");
-    desk.click("Previous file");
-    desk.sees("src/OrdersController.cs");
-    desk.press(Key::S);
-    desk.sees("storefront");
-    desk.press(Key::F);
-}
-
-#[test]
-fn the_graph_can_be_walked_with_the_keyboard() {
-    let (turul, mut desk) = reviewed();
-    desk.press(Key::Num5);
-    desk.sees("3 nodes");
-    desk.sees("Centre on this");
-    // The arrow keys reach every node and do not leave the graph.
-    let mut seen = std::collections::HashSet::new();
-    let (up, down) = (Key::ArrowUp, Key::ArrowDown);
-    let (left, right) = (Key::ArrowLeft, Key::ArrowRight);
-    for key in [down, down, up, up, left, left, up, right, right] {
-        desk.press(key);
-        seen.insert(desk.focused());
-    }
-    assert!(seen.iter().all(|name| name.contains(" in ")), "{seen:?}");
-    assert_eq!(seen.len(), 3, "{seen:?}");
-    desk.press(Key::Enter);
-    desk.sees("within 2 steps of one node");
-    let last = || {
-        let asked = turul.stub.asked(&format!("/v1/reviews/{FINISHED}/graph"));
-        let last = asked.last().unwrap();
-        (last.field("focus"), last.field("depth"))
-    };
-    assert!(last().0.is_some());
-    desk.press(Key::Plus);
-    desk.sees("within 3 steps of one node");
-    assert_eq!(last().1.as_deref(), Some("3"));
-    desk.press(Key::Minus);
-    desk.sees("within 2 steps");
-    desk.click("Show all");
-    desk.loses("within");
-    desk.sees("3 nodes");
-    assert_eq!(last().0, None);
-}
-
-#[test]
-fn failed_and_withheld_reviews_say_so() {
-    let (_turul, mut desk) = signed_in();
-    desk.press(Key::ArrowDown);
-    desk.press(Key::Enter);
-    desk.sees("denied access");
-    desk.press(Key::Num2);
+fn names_are_shown_to_the_person_and_tokens_on_request() {
+    let (turul, mut desk) = answered();
     let texts = desk.texts();
+    assert!(!texts.contains("<person:1>"), "{texts}");
+    desk.press(Key::T);
+    let texts = desk.sees("It never sees the names.");
     assert!(
-        !texts.contains("no findings") && !texts.contains("0 findings"),
+        texts.contains("<person:1>") && !texts.contains("Varga"),
         "{texts}"
     );
+    desk.click("Tokens instead of names");
+    desk.sees("Ilona Varga");
+
+    // Names are not in the parts that show what the model got.
+    desk.press(Key::Num2);
+    let texts = desk.sees("3 things");
+    assert!(!texts.contains("Varga"), "{texts}");
+
+    let away = Answer::error(503, "unavailable", "the tickets do not answer");
+    let call = format!("GET /v1/questions/{ANSWERED}/names");
+    turul.world().answer(&call, away);
     desk.press(Key::Escape);
-    let texts = desk.sees("(title withheld)");
-    assert!(!texts.contains("0 findings"), "{texts}");
+    desk.press(Key::Enter);
+    let texts = desk.sees("he tickets do not answer");
+    assert!(texts.contains("<person:1> reported"), "{texts}");
 }
 
 #[test]
-fn a_review_that_may_not_be_seen_any_more_disappears() {
-    let (turul, mut desk) = reviewed();
+fn questions_go_on_from_one_another() {
+    let (turul, mut desk) = answered();
+    desk.press(Key::F);
+    assert_eq!(desk.focused(), "What else do you want to know?");
+    // Letters are written now and are no commands.
+    desk.types("Since when? 2");
+    desk.press(Key::Enter);
+    let texts = desk.sees("Question 3 of 3");
+    assert!(texts.contains("Since when? 2"), "{texts}");
+    assert_eq!(posts(&turul)[0]["follows"], ANSWERED);
+    desk.sees(STAFF);
+
+    desk.click("Previous question");
+    let texts = desk.sees("Question 2 of 3");
+    assert!(texts.contains("And who decided that?"), "{texts}");
+    desk.command(Key::PageUp);
+    desk.sees("Question 1 of 3");
+    // The part that is open stays open.
     desk.press(Key::Num4);
-    desk.sees("a finding points here");
+    desk.sees("not an invoice");
+    desk.command(Key::PageDown);
+    desk.sees("Question 2 of 3");
+    desk.sees("not an invoice");
+}
+
+#[test]
+fn a_question_can_be_changed_and_asked_again() {
+    let (turul, mut desk) = answered();
+    desk.press(Key::E);
+    desk.sees("Your questions");
+    assert_eq!(desk.focused(), "Question");
+    desk.press(Key::End);
+    desk.types(" And why?");
+    desk.press(Key::Enter);
+    desk.sees(STAFF);
+    let sent = posts(&turul);
+    assert_eq!(sent[0]["question"], format!("{ASKED} And why?"));
+    assert!(sent[0]["follows"].is_null());
+
+    // A question that followed another one is changed below that one.
+    desk.command(Key::N);
+    desk.click_row("And who decided that?");
+    desk.sees("No source says who decided it.");
+    desk.click("Change and ask again");
+    desk.sees(STAFF);
+    assert_eq!(desk.focused(), "What else do you want to know?");
+    let texts = desk.texts();
+    assert!(texts.contains("And who decided that?"), "{texts}");
+    desk.press(Key::Enter);
+    desk.sees("Question 3 of 3");
+    assert_eq!(posts(&turul)[1]["follows"], ANSWERED);
+}
+
+#[test]
+fn failed_and_withheld_questions_say_so() {
+    let (_turul, mut desk) = signed_in();
+    let texts = desk.sees("(title withheld)");
+    // Only the follow-up has found nothing.
+    assert_eq!(texts.matches("not found").count(), 1, "{texts}");
+    desk.click_row("Hostile");
+    let texts = desk.sees("the model declined to answer");
+    assert!(!texts.contains("does not answer this"), "{texts}");
+    for key in [Key::Num2, Key::Num3, Key::Num1] {
+        desk.press(key);
+        desk.sees("There is no answer");
+    }
+}
+
+#[test]
+fn a_question_that_may_not_be_seen_any_more_disappears() {
+    let (turul, mut desk) = answered();
     let refusal = Answer::error(403, "account_not_linked", "link the account code first");
-    let call = format!("GET /v1/reviews/{FINISHED}");
+    let call = format!("GET /v1/questions/{ANSWERED}");
     turul.world().answer(&call, refusal);
+    for question in &mut turul.world().questions {
+        if question["id"] == ANSWERED {
+            question["title"] = Value::from("");
+            question["withheld"] = Value::from(true);
+        }
+    }
     desk.press(Key::F5);
     let texts = desk.sees("ink the account code first");
-    assert!(!texts.contains("a finding points here"), "{texts}");
+    for gone in [STAFF, "Varga", ASKED] {
+        assert!(!texts.contains(gone), "{gone}: {texts}");
+    }
+    desk.press(Key::Escape);
+    desk.sees("Your questions");
+    desk.loses(ASKED);
+}
+
+// --- looking things up -----------------------------------------------------------------
+
+#[test]
+fn sources_are_opened_one_from_another() {
+    let (turul, mut desk) = answered();
+    desk.press(Key::Tab);
+    let from = desk.focused();
+    assert!(from.starts_with("source e2: "), "{from}");
+    desk.press(Key::Enter);
+    let texts = desk.sees("Only staff may cancel.");
+    assert!(texts.contains("e2: file docs/cancel.md"), "{texts}");
+    // There is more of it, and the lines have their numbers.
+    let more = json!({"gaps": [], "cut": false, "items": [{"kind": "file", "source": "orders",
+        "title": "docs/cancel.md", "place": "docs/cancel.md:10-11", "text": "ten\neleven",
+        "first": 10, "last": 11, "total": 11, "cut": false,
+        "open": {"tool": "open", "reference": "docs/cancel.md"}}]});
+    turul
+        .world()
+        .answer("POST /v1/lookups", Answer::json(200, &more));
+    desk.press(Key::M);
+    let texts = desk.sees("ten\neleven\n");
+    assert!(texts.contains("10\n11\n"), "{texts}");
+    assert_eq!(lookups(&turul)[0]["first"], 10);
+    turul.world().instead.clear();
+    desk.click("Back");
+    desk.sees("e2: file docs/cancel.md");
+    desk.press(Key::W);
+    desk.until("the whole file", |_| lookups(&turul).len() == 2);
+    assert_eq!(lookups(&turul)[1]["reference"], "docs/cancel.md");
+    assert!(lookups(&turul)[1]["first"].is_null());
+    desk.press(Key::Escape);
+    desk.press(Key::Escape);
+    desk.sees("1 Answer");
+    // The way back leads to the source that was opened.
+    assert_eq!(desk.focused(), from);
+    desk.press(Key::Escape);
+    desk.sees("Your questions");
+}
+
+#[test]
+fn a_source_that_was_clicked_has_the_focus_afterwards() {
+    let (_turul, mut desk) = answered();
+    let source = "work-item SHOP-12 in tickets: A stranger cancelled";
+    let texts = desk.texts();
+    let line = texts.lines().find(|line| line.starts_with(source));
+    let line = line.unwrap_or_else(|| panic!("{texts}")).to_owned();
+    desk.click(&line);
+    let texts = desk.sees("Ilona Varga writes.");
+    // An address is something to copy and never opens anything.
+    assert!(texts.contains("https://tickets.example/SHOP-12"), "{texts}");
+    desk.click("Back");
+    desk.sees("1 Answer");
+    assert_eq!(desk.focused(), line);
+}
+
+#[test]
+fn things_are_looked_up_with_fields() {
+    let (turul, mut desk) = signed_in();
+    desk.command(Key::Num2);
+    let texts = desk.sees("What this profile can look things up in");
+    assert!(!texts.contains("Your questions"), "{texts}");
+    desk.sees("orders (github)");
+    let first = desk.focused();
+    assert!(!first.is_empty());
+    desk.press(Key::Enter);
+    desk.sees("rite ");
+    assert!(lookups(&turul).is_empty());
+    desk.types("cancel");
+    desk.press(Key::Enter);
+    let texts = desk.sees("search cancel");
+    assert!(texts.contains("Back\n"), "{texts}");
+    desk.sees("SHOP-12");
+    assert_eq!(lookups(&turul)[0]["about"], "cancel");
+    // The first thing that was found has the focus and opens another page.
+    assert!(desk.focused().contains("SHOP-12"));
+    desk.press(Key::Enter);
+    desk.until("the ticket", |_| lookups(&turul).len() == 2);
+    desk.loses("docs/cancel.md");
+    desk.press(Key::Escape);
+    desk.sees("docs/cancel.md");
+    assert!(desk.focused().contains("SHOP-12"));
+    desk.press(Key::Escape);
+    desk.sees("What this profile can look things up in");
+    assert_eq!(desk.focused(), first);
+
+    desk.click("Rows");
+    desk.fill("Table", "requests");
+    desk.fill("Conditions", "Status is 500");
+    desk.click("Look it up");
+    desk.sees("Write a condition such as");
+    assert_eq!(lookups(&turul).len(), 2);
+    desk.fill("Conditions", "Status=500");
+    desk.click("Look it up");
+    let texts = desk.sees("Ilona Varga");
+    assert!(texts.contains("Caller"), "{texts}");
+    let sent = lookups(&turul);
+    let sent = sent.last().unwrap();
+    assert_eq!(sent["table"], "requests");
+    assert_eq!(sent["filters"][0]["value"], "500");
+}
+
+#[test]
+fn a_page_says_why_there_is_nothing() {
+    let (turul, mut desk) = signed_in();
+    desk.click("Look up");
+    desk.click("Open");
+    desk.fill("What", "SHOP-99");
+    desk.press(Key::Enter);
+    desk.sees("there is no such thing here");
+    desk.press(Key::Escape);
+    let away = Answer::error(502, "unavailable", "the tickets do not answer");
+    turul.world().answer("POST /v1/lookups", away);
+    desk.click("Look it up");
+    desk.sees("The tickets do not answer.");
+    turul.world().instead.clear();
+    desk.click("Refresh");
+    desk.sees("there is no such thing here");
+    // The place in the top row leads out of all pages at once.
+    desk.click("Look up");
+    desk.sees("What this profile can look things up in");
+    assert_eq!(posts(&turul).len(), 0);
+}
+
+#[test]
+fn an_answer_waits_while_something_is_looked_up() {
+    let (_turul, mut desk) = answered();
+    desk.command(Key::Num2);
+    let texts = desk.sees("What this profile can look things up in");
+    assert!(!texts.contains(STAFF), "{texts}");
+    desk.command(Key::Num1);
+    desk.sees(STAFF);
+    // The second time leads to the field.
+    desk.command(Key::Num1);
+    desk.sees("Your questions");
+    assert_eq!(desk.focused(), "Question");
 }
 
 // --- the window ------------------------------------------------------------------------
 
 #[test]
 fn a_window_that_waits_does_not_paint() {
-    let (_turul, mut desk) = reviewed();
+    let (_turul, mut desk) = answered();
     let rests = |desk: &mut Desk| {
         desk.until("at rest", |_| true);
         for _ in 0..200 {
@@ -519,9 +760,12 @@ fn a_window_that_waits_does_not_paint() {
         );
     };
     rests(&mut desk);
-    desk.press(Key::Num4);
+    desk.press(Key::Enter);
+    desk.sees("Ilona Varga writes.");
     rests(&mut desk);
-    desk.press(Key::Num5);
+    desk.command(Key::Num2);
+    rests(&mut desk);
+    desk.command(Key::N);
     rests(&mut desk);
     desk.click("Sign out");
     rests(&mut desk);
@@ -529,26 +773,24 @@ fn a_window_that_waits_does_not_paint() {
 
 #[test]
 fn a_small_window_shows_everything() {
-    let (_turul, mut desk) = reviewed();
+    let (_turul, mut desk) = answered();
     desk.resize(420.0, 320.0);
-    for key in [
-        Key::Num1,
-        Key::Num2,
-        Key::Num3,
-        Key::Num4,
-        Key::Num5,
-        Key::Num6,
-        Key::Num7,
-    ] {
+    for key in [Key::Num2, Key::Num3, Key::Num4, Key::Num1] {
         desk.press(key);
         desk.press(Key::PageDown);
         desk.press(Key::End);
         desk.texts();
     }
+    // The field for the next question has no room below the answer, so it comes after it.
+    desk.press(Key::F);
+    assert_eq!(desk.focused(), "What else do you want to know?");
+    desk.types("And since when?");
+    desk.press(Key::Enter);
+    desk.sees("Question 3 of 3");
     desk.press(Key::Escape);
-    desk.sees("6f1c0d52");
+    desk.sees(ASKED);
     desk.command(Key::Num2);
-    desk.sees("Ask for the review");
+    desk.sees("Look it up");
     desk.command(Key::Num3);
     desk.sees("work-items");
 }

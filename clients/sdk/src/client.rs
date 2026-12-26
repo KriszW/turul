@@ -14,8 +14,8 @@ use crate::error::{Error, Kind, Result};
 use crate::http::{self, Call, SignInHttp, TurulHttp};
 use crate::models::{
     Account, AgentEvidence, ContextReport, Diff, Found, GraphView, Handed, Health, Me, NameReport,
-    ProfileSummary, Question, QuestionPage, Review, ReviewPage, ReviewState, SentReport,
-    ShownReport, SignIn, SourceReport, UsageReport,
+    ProfileSummary, Question, QuestionPage, QuestionSummary, Review, ReviewPage, ReviewState,
+    SentReport, ShownReport, SignIn, SourceReport, UsageReport,
 };
 use crate::requests::{
     AgentSession, Credential, NewAgentLookup, NewContextRequest, NewLookup, NewLookupRequest,
@@ -658,6 +658,22 @@ impl Client {
                 ..Details::default()
             },
         )
+    }
+
+    /// Every question of a conversation, the oldest first.
+    pub fn conversation(&self, conversation: Uuid) -> Result<Vec<QuestionSummary>> {
+        let mut questions = Vec::new();
+        let mut before = None::<Text>;
+        loop {
+            let before_this = before.as_ref().map(Text::raw);
+            let page = self.questions(100, before_this, Some(conversation))?;
+            questions.extend(page.questions);
+            before = page.next;
+            if before.is_none() {
+                questions.reverse();
+                return Ok(questions);
+            }
+        }
     }
 
     /// Finds the full ID of a question.

@@ -182,35 +182,42 @@ These numbers do not change. "Not found" and an answer with gaps are 0. Without 
 
 ## Terminal interface
 
-Everything works with the keyboard, from 80 columns and 24 rows. The last line shows the
-most important keys and `?` shows all of them. `Ctrl-C` always quits.
+`turul` without a command opens on a field for your question, with your earlier questions
+below it. Everything works with the keyboard, from 80 columns and 24 rows. The last line
+shows the most important keys and `?` shows all of them. `Ctrl-C` always quits.
 
 | Where | Keys |
 | --- | --- |
-| Lists | `↑ ↓` or `j k`, `PgUp PgDn`, `Enter` opens |
-| Reviews | `n` new review, `a` accounts, `x` stop, `r` refresh, `o` sign out, `q` quit |
-| Accounts | `l` link, `m` link all missing, `t` type a credential, `c` check, `C` check all, `u` unlink, `Esc` back |
-| New review | `Tab` next field, `← →` profile, `Space` uncommitted work, `Enter` send, `Ctrl-L` link what the profile needs, `Ctrl-R` read the files again, `Ctrl-U` clear, `Esc` back |
-| Review | `1`-`7` or `Tab` for its parts, `r` refresh, `x` stop, `Esc` back |
-| Findings | `Enter` shows the code |
-| Diff | `n p` file, `f` next finding, `s` repository, `← →` sideways |
-| Graph | `Enter` centres a node, `0` shows all, `+ -` depth |
-| Typed credential | `Tab` next field, `Ctrl-T` other kind, `Esc` back |
+| Everywhere | `Ctrl-F` look something up, `Ctrl-O` accounts, `Esc` back, `PgUp PgDn` scroll |
+| Asking | `Enter` asks, or opens the chosen question when the field is empty; `↑ ↓` choose; `Ctrl-J` new line; `Tab` other profile; `Ctrl-L` link what the profile needs; `Ctrl-X` stop; `Ctrl-U` clear; `Ctrl-R` refresh |
+| A question | `1`-`4` or `Tab` for its parts, `f` ask further, `e` change it and ask again, `← →` through the conversation, `x` stop, `r` refresh |
+| Its answer | `↑ ↓` choose a source, `Enter` opens it, `t` names or tokens |
+| What was sent | `n p` request |
+| Looking up | `Enter` looks it up, `Tab` next field, `← →` choose, `Ctrl-U` clear, `Ctrl-R` read the sources again, `Ctrl-L` link accounts |
+| What was found | `↑ ↓` choose, `Enter` opens it, `m` lines after these, `w` whole file, `← →` sideways in a table |
+| Accounts | `Enter` link, `m` link all missing, `t` type a credential, `c` check, `C` check all, `u` unlink, `r` refresh, `o` sign out, `q` quit |
+| Typed credential | `Enter` next value, `Ctrl-T` other kind, `Esc` stop |
+
+A question has four parts: its **answer**, everything that was **shown** to the model, what
+was **sent** in each request, word for word, and the **usage**. The answer has the original
+names, and `t` shows the tokens that the model wrote. The other parts always have tokens.
+
+Reviews are only on the command line.
 
 ## Desktop application
 
-`turul-desktop` takes the same variables and options. It works with the mouse, or with the
-keyboard alone:
+`turul-desktop` takes the same variables and options and does the same in a window. It works
+with the mouse, or with the keyboard alone:
 
 | Where | Keys |
 | --- | --- |
-| Everywhere | `Ctrl+1 2 3` reviews, new review, accounts; `Ctrl+N` new review; `F5` refresh; `Esc` back; `Ctrl+Q` quit |
-| Review | `1`-`7` parts, `X` stop, `PageUp PageDown Home End` scroll |
-| Diff | `N P` file, `F` next finding, `S` repository |
-| Graph | Arrows move between nodes, `Enter` centres one, `0` shows all, `+ -` depth, `Tab` leaves |
-| Questions | `Y`, `N` |
-
-Dropping a folder on the new review selects that repository.
+| Everywhere | `Ctrl+1 2 3` ask, look up, accounts; `Ctrl+N` new question; `F5` refresh; `Esc` back; `Ctrl+Q` quit |
+| Asking | `Enter` asks, `Shift+Enter` new line, `↓` in an empty field goes to your questions, `X` stops the one with the focus |
+| A question | `1`-`4` parts, `F` ask further, `E` change it and ask again, `X` stop, `Ctrl+PageUp PageDown` through the conversation |
+| Its answer | `T` names or tokens |
+| What was sent | `N P` request |
+| What was found | `M` lines after these, `W` whole file |
+| Confirming | `Y`, `N` |
 
 ## Coding agents
 

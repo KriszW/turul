@@ -1,10 +1,12 @@
-//! Text that fits: long text in a narrow window, and one line that can be edited.
+//! Text that fits: long text in a narrow window, and text that can be edited.
 
+use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::style::Style;
+use ratatui::layout::{Position, Rect};
+use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
 use turul_sdk::text::is_hostile;
-use unicode_width::UnicodeWidthChar;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// Lines for the screen out of what the commands print. The only escape sequences in it
 /// are the styles that this program put there, because text from the server has none.
@@ -136,7 +138,7 @@ pub fn edit(value: &mut String, cursor: &mut usize, key: &KeyEvent) -> bool {
     let length = value.chars().count();
     *cursor = (*cursor).min(length);
     if let Some(c) = typed(key) {
-        insert(value, cursor, &c.to_string());
+        insert(value, cursor, &c.to_string(), "");
         return true;
     }
     let place = |cursor: usize| {
@@ -165,17 +167,103 @@ pub fn edit(value: &mut String, cursor: &mut usize, key: &KeyEvent) -> bool {
     true
 }
 
-/// Puts typed or pasted text where the cursor is.
-pub fn insert(value: &mut String, cursor: &mut usize, text: &str) {
+/// Puts typed or pasted text where the cursor is. `breaks` takes the place of every line
+/// break in it.
+pub fn insert(value: &mut String, cursor: &mut usize, text: &str, breaks: &str) {
     let mut chars: Vec<_> = value.chars().collect();
     let at = (*cursor).min(chars.len());
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let text = match breaks {
+        "\n" => &text,
+        _ => text.trim_matches('\n'),
+    };
     let new: Vec<_> = text
+        .replace('\t', " ")
+        .replace('\n', breaks)
         .chars()
-        .filter(|c| !is_hostile(*c) && !matches!(c, '\n' | '\t'))
+        .filter(|c| !is_hostile(*c))
         .collect();
     *cursor = at + new.len();
     chars.splice(at..at, new);
     *value = chars.into_iter().collect();
+}
+
+/// Text that is being written, broken into rows.
+pub struct Written {
+    pub rows: Vec<String>,
+    /// The row and the column of the cursor.
+    pub cursor: (usize, usize),
+}
+
+/// What stands in front of a field for a question.
+const PROMPT: &str = "> ";
+
+impl Written {
+    /// For a field that is `width` columns wide. The cursor may stand behind the last
+    /// character, so that needs a column of its own.
+    pub fn for_field(text: &str, cursor: usize, width: u16) -> Self {
+        let taken = PROMPT.len() + 1;
+        Self::new(text, cursor, usize::from(width).saturating_sub(taken))
+    }
+
+    /// Draws the rows around the cursor, or what `empty` says when there is no text.
+    pub fn draw(&self, frame: &mut Frame, area: Rect, has_focus: bool, empty: &str) {
+        if area.is_empty() {
+            return;
+        }
+        let height = usize::from(area.height);
+        let (row, column) = self.cursor;
+        let first = (row + 1).saturating_sub(height);
+        for (index, place) in (first..self.rows.len()).zip(area.rows()) {
+            let prompt = Span::from(if index == 0 { PROMPT } else { "  " });
+            let text = match self.rows.as_slice() {
+                [only] if only.is_empty() => Span::from(empty.to_owned()).dim(),
+                rows => Span::from(rows[index].clone()),
+            };
+            let prompt = if has_focus { prompt.bold() } else { prompt };
+            frame.render_widget(Line::from(vec![prompt, text]), place);
+        }
+        let place = Position::new(
+            area.x + (PROMPT.len() + column) as u16,
+            area.y + (row - first) as u16,
+        );
+        if has_focus && area.contains(place) {
+            frame.set_cursor_position(place);
+        }
+    }
+
+    pub fn new(text: &str, cursor: usize, width: usize) -> Self {
+        let width = width.max(2);
+        let mut rows = vec![String::new()];
+        // Which character each row starts with.
+        let mut starts = vec![0];
+        for (index, c) in text.chars().enumerate() {
+            if c == '\n' {
+                rows.push(String::new());
+                starts.push(index + 1);
+                continue;
+            }
+            let row = rows.last_mut().expect("a row");
+            // A space at the end of a row may hang over its edge.
+            if c != ' ' && row.width() + c.width().unwrap_or(0) > width {
+                let word = row.rfind(' ').map(|space| row.split_off(space + 1));
+                let word = word.unwrap_or_default();
+                starts.push(index - word.chars().count());
+                rows.push(word);
+            }
+            rows.last_mut()
+                .expect("a row")
+                .push(if c == '\t' { ' ' } else { c });
+        }
+        let cursor = cursor.min(text.chars().count());
+        let row = starts.iter().rposition(|start| *start <= cursor);
+        let row = row.unwrap_or(0);
+        let before: String = rows[row].chars().take(cursor - starts[row]).collect();
+        Self {
+            cursor: (row, before.width().min(width)),
+            rows,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -247,9 +335,41 @@ mod tests {
     }
 
     #[test]
-    fn pasted_text_stays_on_its_line() {
-        let (mut value, mut cursor) = ("ac".to_owned(), 1);
-        insert(&mut value, &mut cursor, "\u{1b}b\r\n");
-        assert_eq!((value.as_str(), cursor), ("abc", 2));
+    fn line_breaks_in_pasted_text_fit_the_field() {
+        for (breaks, pasted, whole) in [
+            ("", "b\nc\n", "abcd"),
+            (" ", "\nb\rc\r\n", "ab cd"),
+            ("\n", "\u{1b}b\r\nc\n", "ab\nc\nd"),
+        ] {
+            let (mut value, mut cursor) = ("ad".to_owned(), 1);
+            insert(&mut value, &mut cursor, pasted, breaks);
+            assert_eq!(value, whole);
+            assert_eq!(cursor, whole.chars().count() - 1);
+        }
+    }
+
+    #[test]
+    fn written_text_is_broken_and_knows_its_cursor() {
+        let at = |text: &str, cursor: usize| {
+            let written = Written::new(text, cursor, 8);
+            (written.rows, written.cursor)
+        };
+        let rows = |rows: &[&str]| rows.iter().map(ToString::to_string).collect::<Vec<_>>();
+        assert_eq!(at("", 9), (rows(&[""]), (0, 0)));
+        assert_eq!(at("one two", 7), (rows(&["one two"]), (0, 7)));
+        // The word that does not fit moves as a whole, and the cursor with it.
+        assert_eq!(
+            at("one two three", 9),
+            (rows(&["one two ", "three"]), (1, 1))
+        );
+        assert_eq!(at("one twofer", 10), (rows(&["one ", "twofer"]), (1, 6)));
+        assert_eq!(at("abcdefgh ij", 9), (rows(&["abcdefgh ", "ij"]), (1, 0)));
+        assert_eq!(at("abcdefghij", 10), (rows(&["abcdefgh", "ij"]), (1, 2)));
+        assert_eq!(at("a\n\nb", 2), (rows(&["a", "", "b"]), (1, 0)));
+        assert_eq!(at("a\n", 2), (rows(&["a", ""]), (1, 0)));
+        assert_eq!(
+            at("\u{65e5}\u{672c}x", 2),
+            (rows(&["\u{65e5}\u{672c}x"]), (0, 4))
+        );
     }
 }

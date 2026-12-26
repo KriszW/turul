@@ -18,8 +18,8 @@ enum Act {
 
 /// Which dialog is open, so that one after another can be told apart.
 pub fn name(app: &App) -> Option<String> {
-    if let Some(question) = &app.question {
-        return Some(question.to_string());
+    if let Some(confirm) = &app.confirming {
+        return Some(confirm.to_string());
     }
     if let Some(typing) = &app.typing {
         let (account, kind) = (typing.account.name.raw(), typing.kind);
@@ -33,11 +33,11 @@ pub fn name(app: &App) -> Option<String> {
 /// Shows the dialog that is open, if any. `fresh` is true when it has just opened.
 pub fn show(app: &mut App, ctx: &egui::Context, fresh: bool) {
     let modal = |name: &str| Modal::new(Id::new(("dialog", name)));
-    if let Some(question) = app.question.as_ref().map(ToString::to_string) {
-        let shown = modal("question").show(ctx, |ui| {
+    if let Some(confirm) = app.confirming.as_ref().map(ToString::to_string) {
+        let shown = modal("confirm").show(ctx, |ui| {
             narrow(ui, ctx);
             ui.heading("Are you sure?");
-            ui.label(question);
+            ui.label(confirm);
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let yes = ui.button("Yes").clicked() || key(ui, Key::Y);
@@ -51,7 +51,7 @@ pub fn show(app: &mut App, ctx: &egui::Context, fresh: bool) {
         });
         match act(shown.inner, ctx) {
             Act::Go => app.confirm(),
-            Act::Stop => app.question = None,
+            Act::Stop => app.confirming = None,
             Act::Nothing => {}
         }
     } else if app.typing.is_some() {

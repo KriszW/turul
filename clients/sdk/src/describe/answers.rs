@@ -167,6 +167,16 @@ impl Question {
 }
 
 impl Answer {
+    /// Everything it says that may have tokens in it.
+    pub(crate) fn texts(&self) -> impl Iterator<Item = String> {
+        let statements = self.statements.iter().map(|one| one.text.to_string());
+        let citations = self.citations.iter().map(Citation::about);
+        statements
+            .chain([self.missing.to_string()])
+            .chain(citations)
+            .chain(self.gaps.iter().map(Text::line))
+    }
+
     /// How it came about, and what a person should know before trusting it.
     pub fn remarks(&self) -> Vec<String> {
         let mut remarks = vec![format!(

@@ -338,36 +338,28 @@ impl UsageReport {
 }
 
 impl ProfileSummary {
-    /// What it reads, who reviews and who answers questions.
+    /// What it reads and who answers questions.
     pub fn about(&self) -> String {
-        let mut text = format!("Reviews {}", self.source.line());
-        if !self.related.is_empty() {
-            text += &format!(" with {}", names(&self.related));
+        let sources = std::iter::once(&self.source);
+        let sources = sources.chain(&self.related).chain(&self.context);
+        let mut seen = Vec::new();
+        for source in sources.map(Text::line).filter(|name| !name.is_empty()) {
+            if !seen.contains(&source) {
+                seen.push(source);
+            }
         }
-        if !self.context.is_empty() {
-            text += &format!("; reads {}", names(&self.context));
-        }
-        let models: Vec<_> = self.reviewers.iter().map(|m| m.name.line()).collect();
-        text += &if models.is_empty() {
-            "; rules only, no model".to_owned()
-        } else {
-            format!("; asks {}", models.join(", "))
+        let answers = match &self.model {
+            Some(model) => format!("{} answers", model.name.line()),
+            None => "no model answers questions".to_owned(),
         };
-        if let Some(verifier) = &self.verifier {
-            text += &format!("; {} checks what they say", verifier.name.line());
-        }
-        text += &match &self.model {
-            Some(model) => format!("; {} answers questions", model.name.line()),
-            None => "; no model answers questions".to_owned(),
-        };
-        text + "."
+        format!("Reads {}; {answers}.", seen.join(", "))
     }
 
-    /// Says so when it cannot be used yet.
+    /// Says so when it cannot read everything yet.
     pub fn missing(&self) -> Option<String> {
         (!self.missing_accounts.is_empty()).then(|| {
             let missing = names(&self.missing_accounts);
-            format!("It needs accounts that are not linked: {missing}.")
+            format!("Not linked yet, so left out: {missing}.")
         })
     }
 }

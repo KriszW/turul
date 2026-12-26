@@ -4,27 +4,27 @@
 //! own threads, so the window never waits for the network.
 
 mod accounts;
+mod ask;
 mod connect;
 mod dialogs;
-mod diff;
-mod form;
-mod graph;
-mod history;
+mod found;
 mod look;
-mod review;
+mod question;
 
 use std::time::Duration;
 
 use eframe::egui;
 use egui::{CentralPanel, Id, Key, Modifiers, Panel, Popup, RichText, TextEdit, Ui};
-use turul_sdk::app::{App, Gate, Question, Section, unfinished};
+use turul_sdk::app::{App, Confirm, Gate, unfinished};
 use turul_sdk::text::clean_line;
 use turul_sdk::{Client, Secret};
+use uuid::Uuid;
 
+use crate::ask::row_of;
 use crate::connect::Connect;
 pub use crate::connect::{Choice, Settings};
 use crate::look::{Tone, pane, pressed};
-use crate::review::Look;
+use crate::question::Look;
 
 /// The application: a form that asks for a server, and then a window on that server.
 pub struct Desktop {
@@ -78,23 +78,34 @@ impl eframe::App for Desktop {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Place {
-    Reviews,
-    NewReview,
+    Ask,
+    LookUp,
     Accounts,
 }
 
 impl Place {
     const ALL: [(Self, &'static str, Key); 3] = [
-        (Self::Reviews, "Reviews", Key::Num1),
-        (Self::NewReview, "New review", Key::Num2),
+        (Self::Ask, "Ask", Key::Num1),
+        (Self::LookUp, "Look up", Key::Num2),
         (Self::Accounts, "Accounts", Key::Num3),
     ];
+}
+
+/// A page that lies on top of the place that the person came from.
+struct View {
+    /// Tells pages apart, so that each scrolls on its own.
+    key: u64,
+    /// What had the focus when it was opened.
+    from: Option<Id>,
 }
 
 struct Window {
     app: App,
     place: Place,
     look: Option<Look>,
+    views: Vec<View>,
+    /// How many pages have been opened.
+    opened: u64,
     was_open: bool,
     /// True until the view that was opened has given the focus to its first control.
     fresh: bool,
@@ -110,8 +121,10 @@ impl Window {
         let ctx = ctx.clone();
         Self {
             app: App::new(client, move || ctx.request_repaint()),
-            place: Place::Reviews,
+            place: Place::Ask,
             look: None,
+            views: Vec::new(),
+            opened: 0,
             was_open: false,
             fresh: true,
             dialog: None,
@@ -121,25 +134,73 @@ impl Window {
     }
 
     /// Shows what the application has opened or closed since the last time.
-    fn follow(&mut self) {
+    fn follow(&mut self, ui: &Ui) {
         let is_open = matches!(self.app.gate, Gate::Open(_));
         if self.was_open != is_open {
             self.was_open = is_open;
             self.fresh = true;
+            if !is_open {
+                self.place = Place::Ask;
+                self.look = None;
+            }
         }
+        self.follow_question(ui);
+        self.follow_pages(ui);
+        if self.app.page().is_some() {
+            return;
+        }
+        match (self.place, &self.look) {
+            (Place::Ask, Some(look)) => self.app.need(look.section),
+            (Place::LookUp, _) => self.app.need_sources(),
+            _ => {}
+        }
+    }
+
+    fn follow_question(&mut self, ui: &Ui) {
+        let last = self.look.as_ref().map(|look| look.id);
         let open = self.app.open.as_ref().map(|open| open.id);
-        if self.look.as_ref().map(|look| look.id) != open {
-            self.look = open.map(Look::new);
-            self.fresh = true;
+        if last == open {
+            return;
         }
-        if let Some(look) = &self.look {
-            self.app.need(look.section);
+        self.look = open.map(Look::new);
+        self.start_over(ui);
+        let rows = self.app.history.value.as_deref().unwrap_or_default();
+        if open.is_none()
+            && let Some(row) = rows.iter().find(|row| Some(row.id) == last)
+        {
+            ui.memory_mut(|memory| memory.request_focus(row_of(row.id)));
+            self.fresh = false;
         }
+    }
+
+    fn follow_pages(&mut self, ui: &Ui) {
+        while self.views.len() < self.app.depth() {
+            self.opened += 1;
+            self.views.push(View {
+                key: self.opened,
+                from: ui.memory(egui::Memory::focused),
+            });
+            self.start_over(ui);
+        }
+        while self.views.len() > self.app.depth() {
+            let from = self.views.pop().and_then(|view| view.from);
+            self.start_over(ui);
+            self.fresh = false;
+            if let Some(id) = from {
+                ui.memory_mut(|memory| memory.request_focus(id));
+            }
+        }
+    }
+
+    /// What is on top of everything else that is open.
+    fn what(&self) -> (usize, Option<Uuid>) {
+        (self.app.depth(), self.app.open.as_ref().map(|open| open.id))
     }
 
     fn show(&mut self, ui: &mut Ui) {
         self.keys(ui);
-        self.follow();
+        self.follow(ui);
+        let shown = self.what();
         let is_open = matches!(self.app.gate, Gate::Open(_));
         Panel::top("top").show(ui, |ui| self.top(ui));
         if self.app.notice.is_some() {
@@ -148,17 +209,21 @@ impl Window {
         CentralPanel::default().show(ui, |ui| {
             if !is_open {
                 self.gate(ui);
-            } else if self.look.is_some() {
-                self.review(ui);
+            } else if self.app.page().is_some() {
+                self.page(ui);
             } else {
                 match self.place {
-                    Place::Reviews => self.history(ui),
-                    Place::NewReview => self.form(ui),
+                    Place::Ask if self.look.is_some() => self.question(ui),
+                    Place::Ask => self.ask(ui),
+                    Place::LookUp => self.finder(ui),
                     Place::Accounts => self.accounts(ui),
                 }
             }
         });
         self.dialogs(ui);
+        if self.what() != shown {
+            ui.ctx().request_repaint();
+        }
         look::drop_lost_focus(ui.ctx());
     }
 
@@ -174,7 +239,13 @@ impl Window {
             }
             self.dialog = Some((name, before));
         } else if let Some((_, Some(id))) = self.dialog.take() {
-            ui.memory_mut(|memory| memory.request_focus(id));
+            // A view that has opened in the meantime has given the focus to its own control.
+            look::drop_lost_focus(ui.ctx());
+            ui.memory_mut(|memory| {
+                if memory.focused().is_none() {
+                    memory.request_focus(id);
+                }
+            });
         }
     }
 
@@ -205,33 +276,37 @@ impl Window {
             }
         }
         if command(Key::N) {
-            self.go(ui, Place::NewReview);
+            self.place = Place::Ask;
+            self.go(ui, Place::Ask);
         }
         // An open list closes with the same key.
         if !Popup::is_any_open(ui.ctx()) && pressed(ui, Key::Escape) {
-            self.go(ui, Place::Reviews);
+            self.leave(ui);
         }
-        if ui.ctx().text_edit_focused() || self.look.is_none() {
-            return;
-        }
-        let digits = [
-            Key::Num1,
-            Key::Num2,
-            Key::Num3,
-            Key::Num4,
-            Key::Num5,
-            Key::Num6,
-            Key::Num7,
-        ];
-        for (section, key) in Section::ALL.into_iter().zip(digits) {
-            if pressed(ui, key) {
-                self.turn_to(ui, section);
+        let is_writing = ui.ctx().text_edit_focused();
+        if self.app.page().is_some() {
+            if !is_writing {
+                self.keys_of_page(ui);
+            }
+        } else if self.place == Place::Ask && self.look.is_some() {
+            self.commands_of_question(ui);
+            if !is_writing {
+                self.keys_of_question(ui);
             }
         }
-        if pressed(ui, Key::X)
-            && let Some(open) = self.app.open.as_ref().filter(|open| open.is_running())
-        {
-            self.app.ask(Question::Cancel(open.id));
+    }
+
+    /// Goes one step back.
+    fn leave(&mut self, ui: &Ui) {
+        if self.app.back() {
+            return;
+        }
+        if self.place != Place::Ask {
+            self.go(ui, Place::Ask);
+        } else if self.look.is_some() {
+            self.app.close_question();
+        } else {
+            self.start_over(ui);
         }
     }
 
@@ -239,23 +314,28 @@ impl Window {
         if !matches!(self.app.gate, Gate::Open(_)) {
             return self.app.check_sign_in();
         }
-        if let Some(look) = &self.look {
-            return self.app.refresh_with(look.section);
+        if self.app.page().is_some() {
+            return self.app.refresh_page();
         }
-        match self.place {
-            Place::Reviews => self.app.refresh_history(),
-            Place::Accounts => self.app.refresh_accounts(),
-            Place::NewReview => {
+        match (self.place, &self.look) {
+            (Place::Ask, Some(look)) => self.app.refresh_with(look.section),
+            (Place::Ask, None) => {
+                self.app.refresh_history();
                 self.app.refresh_profiles();
-                if self.app.form.uncommitted {
-                    self.app.read_work();
-                }
             }
+            (Place::LookUp, _) => self.app.refresh_sources(),
+            (Place::Accounts, _) => self.app.refresh_accounts(),
         }
     }
 
+    /// Goes to a place. An open question waits there, until its place is chosen again.
     fn go(&mut self, ui: &Ui, place: Place) {
-        self.app.close_review();
+        while self.app.back() {}
+        self.views.clear();
+        if self.place == Place::Ask && place == Place::Ask {
+            self.app.close_question();
+            self.look = None;
+        }
         self.app.notice = None;
         self.place = place;
         if place == Place::Accounts {
@@ -290,8 +370,7 @@ impl Window {
             };
             let person = format!("{} at {server}", me.subject.line());
             for (place, name, _) in Place::ALL {
-                let is_here = self.look.is_none() && self.place == place;
-                if ui.selectable_label(is_here, name).clicked() {
+                if ui.selectable_label(self.place == place, name).clicked() {
                     self.go(ui, place);
                 }
             }
@@ -301,7 +380,7 @@ impl Window {
             }
             Tone::Weak.show(ui, person);
             if ui.button("Sign out").clicked() {
-                self.app.ask(Question::SignOut);
+                self.app.ask_first(Confirm::SignOut);
             }
         });
         ui.add_space(4.0);

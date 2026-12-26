@@ -5,97 +5,23 @@ use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
-use turul_sdk::app::{Gate, Section, unfinished};
+use turul_sdk::app::{Form, Gate, unfinished};
 use turul_sdk::describe::{NO_ACCOUNTS, count, short, when};
-use turul_sdk::git::Uncommitted;
-use turul_sdk::models::{ProfileSummary, ReviewState, Severity};
+use turul_sdk::models::{ProfileSummary, ReviewState};
 use turul_sdk::text::clean_line;
 use unicode_width::UnicodeWidthStr;
 
-use super::text::{fit, wrap};
-use super::{Input, Place, Ui};
+use super::text::{Written, fit, part, wrap};
+use super::{Focus, Place, Ui, View};
 
-type Keys = &'static [(&'static str, &'static str)];
+/// The keys that do something, the most important first, and what they do.
+pub type Keys = Vec<(&'static str, &'static str)>;
 
-const REVIEWS: Keys = &[
-    ("Enter", "open"),
-    ("n", "new review"),
-    ("a", "accounts"),
-    ("x", "stop"),
-    ("r", "refresh"),
-    ("o", "sign out"),
-    ("q", "quit"),
-];
-const ACCOUNTS: Keys = &[
-    ("Enter", "link"),
-    ("m", "link all missing"),
-    ("t", "type"),
-    ("c", "check"),
-    ("u", "unlink"),
-    ("Esc", "back"),
-    ("C", "check all linked"),
-    ("r", "refresh"),
-    ("n", "new review"),
-    ("q", "quit"),
-];
-const FORM: Keys = &[
-    ("Enter", "send"),
-    ("Tab", "next field"),
-    ("Esc", "back"),
-    ("Ctrl-R", "read again"),
-    ("PgDn PgUp", "files"),
-    ("Ctrl-L", "link accounts"),
-    ("Ctrl-U", "clear field"),
-];
-const SECTIONS: Keys = &[
-    ("Tab 1-7", "part"),
-    ("\u{2191}\u{2193} PgUp PgDn", "scroll"),
-    ("x", "stop"),
-    ("r", "refresh"),
-    ("Esc", "back"),
-];
-const FINDINGS: Keys = &[
-    ("Tab 1-7", "part"),
-    ("\u{2191}\u{2193}", "choose"),
-    ("Enter", "code"),
-    ("PgUp PgDn", "scroll"),
-    ("r", "refresh"),
-    ("Esc", "back"),
-];
-const DIFF: Keys = &[
-    ("Tab 1-7", "part"),
-    ("n p", "file"),
-    ("s", "source"),
-    ("f", "finding"),
-    ("\u{2190}\u{2192}", "sideways"),
-    ("Esc", "back"),
-    ("\u{2191}\u{2193} PgUp PgDn", "scroll"),
-    ("r", "refresh"),
-];
-const GRAPH: Keys = &[
-    ("Tab 1-7", "part"),
-    ("\u{2191}\u{2193}", "choose"),
-    ("Enter", "centre"),
-    ("0", "all"),
-    ("+ -", "depth"),
-    ("Esc", "back"),
-    ("\u{2190}\u{2192}", "scroll links"),
-    ("r", "refresh"),
-];
+/// The most rows that the field for a question gets.
+const FIELD: usize = 5;
 
 /// How wide the names of fields are.
-const NAME: u16 = 18;
-
-pub fn severity(severity: Severity) -> Span<'static> {
-    let style = match severity {
-        Severity::Critical => Style::new().red().bold(),
-        Severity::High => Style::new().red(),
-        Severity::Medium => Style::new().yellow(),
-        Severity::Low => Style::new().cyan(),
-    };
-    let name = severity.as_str().to_uppercase();
-    Span::styled(format!("{name:<9}"), style)
-}
+pub const NAME: u16 = 18;
 
 /// A list with one selected row, which is always in view.
 pub struct Rows {
@@ -125,14 +51,70 @@ impl Rows {
     }
 }
 
-fn colour(state: ReviewState, findings: Option<u64>) -> Style {
-    match (state, findings) {
+fn colour(state: ReviewState, statements: Option<u64>) -> Style {
+    match (state, statements) {
         (ReviewState::Queued | ReviewState::Running, _) => Style::new().cyan(),
-        (ReviewState::Completed, Some(0)) => Style::new().green(),
-        (ReviewState::Completed, _) => Style::new().yellow(),
+        (ReviewState::Completed, Some(0)) => Style::new().yellow(),
+        (ReviewState::Completed, _) => Style::new().green(),
         (ReviewState::Failed | ReviewState::Interrupted | ReviewState::Cancelled, _) => {
             Style::new().red()
         }
+    }
+}
+
+/// Draws the part of a long text that was scrolled to, and marks when there is more.
+pub fn scrolled(frame: &mut Frame, area: Rect, lines: Vec<Line<'static>>, view: &mut View) {
+    let lines = wrap(lines, area.width.into());
+    let height = usize::from(area.height);
+    view.scroll = view.scroll.min(lines.len().saturating_sub(height));
+    let more = lines.len() > view.scroll + height;
+    let shown: Vec<_> = lines.into_iter().skip(view.scroll).take(height).collect();
+    frame.render_widget(Paragraph::new(shown), area);
+    if more && !area.is_empty() {
+        let corner = Rect::new(area.right() - 1, area.bottom() - 1, 1, 1);
+        frame.render_widget(Line::from("\u{2193}").reversed(), corner);
+    }
+}
+
+/// What became of the question in a field.
+pub fn sending(form: &Form) -> Vec<Line<'static>> {
+    if form.sending {
+        return vec![Line::from("Sending\u{2026}").cyan()];
+    }
+    let error = form.error.as_ref();
+    error.map_or_else(Vec::new, |error| vec![Line::from(error.sentence()).red()])
+}
+
+/// A line of text with its name. Secrets show only how long they are. With a cursor, the
+/// part around it is shown.
+pub fn draw_field(
+    frame: &mut Frame,
+    area: Rect,
+    name: &str,
+    value: &str,
+    is_secret: bool,
+    cursor: Option<usize>,
+) {
+    if area.width <= NAME + 1 || area.height == 0 {
+        return;
+    }
+    let room = usize::from(area.width - NAME - 1);
+    let shown = if is_secret {
+        "\u{2022}".repeat(value.chars().count())
+    } else {
+        clean_line(value)
+    };
+    let before: String = shown.chars().take(cursor.unwrap_or(0)).collect();
+    let hidden = before.width().saturating_sub(room);
+    let name = Span::from(fit(name, NAME.into()));
+    let line = Line::from(vec![
+        if cursor.is_some() { name.bold() } else { name },
+        Span::from(part(&shown, hidden, room)).underlined(),
+    ]);
+    frame.render_widget(line, area);
+    if cursor.is_some() {
+        let column = area.x + NAME + (before.width() - hidden) as u16;
+        frame.set_cursor_position(Position::new(column, area.y));
     }
 }
 
@@ -163,24 +145,29 @@ impl Ui {
 
         if !matches!(self.app.gate, Gate::Open(_)) {
             self.draw_gate(frame, body);
-        } else if self.look.is_some() {
-            self.draw_review(frame, body);
+        } else if self.app.page().is_some() {
+            self.draw_page(frame, body);
         } else {
-            match self.place {
-                Place::Reviews => self.draw_history(frame, body),
-                Place::NewReview => self.draw_form(frame, body),
-                Place::Accounts => self.draw_accounts(frame, body),
+            match (self.place, &self.look) {
+                (Place::Ask, Some(_)) => self.draw_question(frame, body),
+                (Place::Ask, None) => self.draw_ask(frame, body),
+                (Place::LookUp, _) => self.draw_finder(frame, body),
+                (Place::Accounts, _) => self.draw_accounts(frame, body),
             }
         }
         self.draw_dialog(frame);
     }
 
     fn top_line(&self, width: usize) -> Line<'static> {
-        let place = match (&self.app.gate, &self.look, self.place) {
-            (Gate::Open(_), Some(look), _) => format!("Review {}", short(look.id)),
-            (Gate::Open(_), _, Place::Reviews) => "Reviews".into(),
-            (Gate::Open(_), _, Place::NewReview) => "New review".into(),
-            (Gate::Open(_), _, Place::Accounts) => "Accounts".into(),
+        let place = match (&self.app.gate, self.place, &self.app.open) {
+            (Gate::Open(_), Place::Ask, Some(open)) => {
+                let place = open.place();
+                let place = place.map(|(at, of)| format!(", {at} of {of}"));
+                format!("Question {}{}", short(open.id), place.unwrap_or_default())
+            }
+            (Gate::Open(_), Place::Ask, None) => "Ask".into(),
+            (Gate::Open(_), Place::LookUp, _) => "Look up".into(),
+            (Gate::Open(_), Place::Accounts, _) => "Accounts".into(),
             _ => "Sign in".into(),
         };
         let left = format!("Turul  {place}");
@@ -202,62 +189,99 @@ impl Ui {
     }
 
     fn keys(&self) -> Keys {
-        if self.app.question.is_some() {
-            return &[("y", "yes"), ("n", "no")];
+        if self.app.confirming.is_some() {
+            return vec![("y", "yes"), ("n", "no")];
         }
         if let Some(typing) = &self.app.typing {
-            return if typing.account.accepts.len() > 1 {
-                &[
-                    ("Enter", "go on"),
-                    ("Ctrl-T", "other kind"),
-                    ("Esc", "stop"),
-                ]
-            } else {
-                &[("Enter", "go on"), ("Esc", "stop")]
-            };
+            let mut keys = vec![("Enter", "go on"), ("Esc", "stop")];
+            if typing.account.accepts.len() > 1 {
+                keys.insert(1, ("Ctrl-T", "other kind"));
+            }
+            return keys;
         }
         if self.app.agreement.is_some() {
-            return &[("o", "open the page"), ("Esc", "stop")];
+            return vec![("o", "open the page"), ("Esc", "stop")];
         }
-        match (&self.app.gate, &self.look, self.place) {
-            (Gate::Checking, ..) => &[("q", "quit")],
-            (Gate::SignedOut, ..) => &[("Enter", "sign in"), ("Esc", "quit")],
-            (Gate::Failed(_), ..) => &[("r", "try again"), ("q", "quit")],
-            (_, Some(look), _) => match look.section {
-                Section::Findings => FINDINGS,
-                Section::Diff => DIFF,
-                Section::Graph => GRAPH,
-                _ => SECTIONS,
-            },
-            (.., Place::Reviews) => REVIEWS,
-            (.., Place::NewReview) => FORM,
-            (.., Place::Accounts) => ACCOUNTS,
+        match self.app.gate {
+            Gate::Checking => return vec![("q", "quit")],
+            Gate::SignedOut => return vec![("Enter", "sign in"), ("Esc", "quit")],
+            Gate::Failed(_) => return vec![("r", "try again"), ("q", "quit")],
+            Gate::Open(_) => {}
+        }
+        if let Some(page) = self.app.page() {
+            return self.keys_of_page(page);
+        }
+        match (self.place, &self.look, &self.app.open) {
+            (Place::Ask, Some(look), Some(open)) => self.keys_of_question(look, open),
+            (Place::Ask, ..) => self.keys_of_ask(),
+            (Place::LookUp, ..) => vec![
+                ("Enter", "look up"),
+                ("Tab", "next field"),
+                ("\u{2190}\u{2192}", "choose"),
+                ("Esc", "back"),
+                ("PgUp PgDn", "sources"),
+                ("Ctrl-U", "clear field"),
+                ("Ctrl-R", "refresh sources"),
+                ("Ctrl-L", "link accounts"),
+                ("Ctrl-O", "accounts"),
+            ],
+            (Place::Accounts, ..) => vec![
+                ("Enter", "link"),
+                ("m", "link all missing"),
+                ("t", "type"),
+                ("c", "check"),
+                ("u", "unlink"),
+                ("Esc", "back"),
+                ("C", "check all linked"),
+                ("r", "refresh"),
+                ("o", "sign out"),
+                ("Ctrl-F", "look up"),
+                ("q", "quit"),
+            ],
         }
     }
 
-    /// Whether `?` shows help here, and is not part of what the person types.
-    fn has_help(&self) -> bool {
-        let is_covered = self.app.question.is_some()
-            || self.app.typing.is_some()
-            || self.app.agreement.is_some();
-        matches!(self.app.gate, Gate::Open(_))
-            && !is_covered
-            && (self.look.is_some()
-                || self.place != Place::NewReview
-                || matches!(self.input, Input::Profile | Input::Uncommitted))
+    fn keys_of_ask(&self) -> Keys {
+        let is_writing = !self.app.form.text.trim().is_empty();
+        let rows = self.rows();
+        let mut keys = Vec::new();
+        if is_writing {
+            keys.extend([("Enter", "ask"), ("Ctrl-J", "new line")]);
+        } else if !rows.is_empty() {
+            keys.extend([("Enter", "open"), ("\u{2191}\u{2193}", "choose")]);
+        }
+        let profiles = self.app.profiles.value.as_ref();
+        if profiles.is_some_and(|profiles| profiles.len() > 1) {
+            keys.push(("Tab", "other profile"));
+        }
+        keys.extend([("Ctrl-F", "look up"), ("Ctrl-O", "accounts")]);
+        if rows
+            .get(self.row())
+            .is_some_and(|row| !row.state.is_final())
+        {
+            keys.push(("Ctrl-X", "stop"));
+        }
+        if is_writing {
+            keys.push(("Ctrl-U", "clear"));
+        }
+        if !self.app.missing().is_empty() {
+            keys.push(("Ctrl-L", "link accounts"));
+        }
+        keys.push(("Ctrl-R", "refresh"));
+        keys
     }
 
     fn key_line(&self, width: usize) -> Line<'static> {
         let mut line = Line::default();
         let help = if self.has_help() { 8 } else { 0 };
-        for (key, does) in self.keys() {
+        for (index, (key, does)) in self.keys().into_iter().enumerate() {
             if line.width() + key.width() + does.width() + 3 + help > width {
                 break;
             }
-            if !line.spans.is_empty() {
+            if index > 0 {
                 line.push_span("  ");
             }
-            line.push_span(Span::from(*key).bold());
+            line.push_span(Span::from(key).bold());
             line.push_span(format!(" {does}"));
         }
         if self.has_help() {
@@ -291,101 +315,88 @@ impl Ui {
         frame.render_widget(Paragraph::new(lines), area);
         if matches!(self.app.gate, Gate::SignedOut) && self.app.takes_token {
             let line = Rect::new(area.x, row, area.width, 1).intersection(area);
-            self.draw_field(frame, line, "Token", &self.token, true, true);
+            let cursor = (self.focus() == Focus::Token).then_some(self.cursor);
+            draw_field(frame, line, "Token", &self.token, true, cursor);
         }
     }
 
-    /// A line of text with its name. Secrets show only how long they are.
-    fn draw_field(
-        &self,
-        frame: &mut Frame,
-        area: Rect,
-        name: &str,
-        value: &str,
-        is_secret: bool,
-        has_focus: bool,
-    ) {
-        if area.width <= NAME + 1 || area.height == 0 {
-            return;
-        }
-        let room = usize::from(area.width - NAME - 1);
-        let shown = if is_secret {
-            "\u{2022}".repeat(value.chars().count())
-        } else {
-            clean_line(value)
-        };
-        let before: String = shown.chars().take(self.cursor).collect();
-        let hidden = if has_focus {
-            before.width().saturating_sub(room)
-        } else {
-            0
-        };
-        let name = Span::from(fit(name, NAME.into()));
-        let line = Line::from(vec![
-            if has_focus { name.bold() } else { name },
-            Span::from(super::text::part(&shown, hidden, room)).underlined(),
-        ]);
-        frame.render_widget(line, area);
-        if has_focus {
-            let column = area.x + NAME + (before.width() - hidden) as u16;
-            frame.set_cursor_position(Position::new(column, area.y));
-        }
-    }
-
-    fn draw_history(&mut self, frame: &mut Frame, area: Rect) {
+    fn draw_ask(&mut self, frame: &mut Frame, area: Rect) {
         let width = usize::from(area.width);
+        let share = usize::from(area.height / 3).max(1);
+        let has_focus = self.focus() == Focus::Question;
+        let written = Written::for_field(&self.app.form.text, self.cursor, area.width);
+        let field = written.rows.len().min(FIELD).min(share);
+        let mut note = wrap(sending(&self.app.form), width);
+        note.truncate(3);
+
+        let mut about = Vec::new();
+        let profiles = &self.app.profiles;
+        if let Some(note) = profiles.note() {
+            about.push(Line::from(note).yellow());
+        } else if profiles.value.as_ref().is_some_and(Vec::is_empty) {
+            about.push(Line::from("You may not use any profile.").yellow());
+        }
+        if let Some(profile) = self.app.profile() {
+            about.extend(describe_profile(profile, self.app.obstacle()));
+        }
+        let mut about = wrap(about, width);
+        about.truncate(share);
+
         let history = &self.app.history;
         let mut head = Vec::new();
         if let Some(note) = history.note() {
             head.push(Line::from(note).yellow());
         }
         if history.value.as_ref().is_some_and(Vec::is_empty) {
-            head.push(Line::from(
-                "There are no reviews yet. Press n to ask for one.",
-            ));
-        }
-        let accounts = self.app.accounts.value.as_deref().unwrap_or_default();
-        if !accounts.is_empty() && accounts.iter().all(|account| !account.linked) {
-            head.push(Line::from("No account is linked yet. Press a to link them.").yellow());
+            head.push(Line::from("You have not asked anything yet."));
         }
         let head = wrap(head, width);
-        let [top, names, list, more] = Layout::vertical([
-            Constraint::Length(head.len() as u16),
+        let rows = self.rows();
+        let [top, below, text, _, notes, names, list, more] = Layout::vertical([
+            Constraint::Length(field as u16),
+            Constraint::Length(note.len() as u16),
+            Constraint::Length(about.len() as u16),
             Constraint::Length(1),
+            Constraint::Length(head.len() as u16),
+            Constraint::Length(u16::from(!rows.is_empty())),
             Constraint::Min(0),
             Constraint::Length(u16::from(self.app.next.is_some())),
         ])
         .areas(area);
-        frame.render_widget(Paragraph::new(head), top);
-        // The title and the result share what the other columns leave.
-        let rest = width.saturating_sub(8 + 16 + 10 + 4);
-        let result = rest * 45 / 100;
-        let columns = |cells: [&str; 4]| {
+        written.draw(frame, top, has_focus, "Ask anything about the business");
+        frame.render_widget(Paragraph::new(note), below);
+        frame.render_widget(Paragraph::new(about), text);
+        frame.render_widget(Paragraph::new(head), notes);
+
+        // The question and the result share what the other columns leave.
+        let rest = width.saturating_sub(16 + 10 + 3);
+        let result = rest * 35 / 100;
+        let columns = |cells: [&str; 3]| {
             format!(
-                "{} {} {} {} ",
-                fit(cells[0], 8),
-                fit(cells[1], 16),
-                fit(cells[2], 10),
-                fit(cells[3], rest - result),
+                "{} {} {} ",
+                fit(cells[0], 16),
+                fit(cells[1], 10),
+                fit(cells[2], rest - result),
             )
         };
-        let title = columns(["REVIEW", "ASKED", "PROFILE", "CHANGE"]) + "RESULT";
+        let title = columns(["ASKED", "PROFILE", "QUESTION"]) + "RESULT";
         frame.render_widget(Line::from(title).dim(), names);
-        let rows = self.rows();
         Rows::new(rows.len(), self.row()).draw(frame, list, |index| {
             let row = &rows[index];
-            let cells = [
-                &short(row.id),
-                &when(row.created_at),
-                &row.profile.line(),
-                &row.heading(),
-            ];
+            let mut asked = row.heading();
+            if row.conversation != row.id {
+                asked.insert_str(0, "\u{21b3} ");
+            }
+            let cells = [&when(row.created_at), &row.profile.line(), &asked];
             Line::from(vec![
                 Span::from(columns(cells.map(String::as_str))),
-                Span::styled(fit(&row.outcome(), result), colour(row.state, row.findings)),
+                Span::styled(
+                    fit(&row.outcome(), result),
+                    colour(row.state, row.statements),
+                ),
             ])
         });
-        frame.render_widget(Line::from("Go down for older reviews.").dim(), more);
+        frame.render_widget(Line::from("Go down for older questions.").dim(), more);
         self.page = usize::from(list.height).max(1);
     }
 
@@ -450,112 +461,6 @@ impl Ui {
         self.page = usize::from(list.height).max(1);
     }
 
-    fn draw_form(&mut self, frame: &mut Frame, area: Rect) {
-        let width = usize::from(area.width);
-        let form = &self.app.form;
-        let profiles = self.app.profiles.value.as_deref().unwrap_or_default();
-
-        let mut about = Vec::new();
-        if let Some(note) = self.app.profiles.note() {
-            about.push(Line::from(note).yellow());
-        } else if profiles.is_empty() {
-            about.push(Line::from("You may not use any profile.").yellow());
-        }
-        if let Some(profile) = self.app.profile() {
-            about.extend(describe_profile(profile));
-        }
-        let mut about = wrap(about, width);
-        about.truncate(usize::from(area.height / 3));
-
-        let mut foot = Vec::new();
-        if form.sending {
-            foot.push(Line::from("Sending\u{2026}").cyan());
-        } else if let Some(error) = &form.error {
-            foot.push(Line::from(error.sentence()).red());
-        }
-        let foot = wrap(foot, width);
-        let [fields, _, text, _, files, bottom] = Layout::vertical([
-            Constraint::Length(Input::ALL.len() as u16),
-            Constraint::Length(1),
-            Constraint::Length(about.len() as u16),
-            Constraint::Length(1),
-            Constraint::Min(0),
-            Constraint::Length(foot.len() as u16),
-        ])
-        .areas(area);
-        for (line, input) in fields.rows().zip(Input::ALL) {
-            if input != Input::Repository || form.uncommitted {
-                self.draw_input(frame, line, input, profiles.len());
-            }
-        }
-        frame.render_widget(Paragraph::new(about), text);
-        frame.render_widget(Paragraph::new(foot), bottom);
-
-        if !form.uncommitted {
-            let help = "A change is a number, or BASE..HEAD. Related changes look like \
-                        storefront=12 billing=main..next. Tickets and related changes are \
-                        optional.";
-            let help = wrap(vec![Line::from(help).dim()], width);
-            frame.render_widget(Paragraph::new(help), files);
-            return;
-        }
-        let mut lines = Vec::new();
-        if let Some(note) = form.work.note() {
-            lines.push(Line::from(note).yellow());
-        }
-        if let Some(work) = &form.work.value {
-            lines.extend(describe_work(work));
-        }
-        let lines = wrap(lines, width);
-        let height = usize::from(files.height);
-        self.files = self.files.min(lines.len().saturating_sub(height));
-        let hidden = lines.len().saturating_sub(self.files + height);
-        let mut shown: Vec<_> = lines.into_iter().skip(self.files).take(height).collect();
-        if hidden > 0
-            && let Some(last) = shown.last_mut()
-        {
-            let hidden = count(hidden as u64 + 1, "more line");
-            *last = Line::from(format!("\u{2193} {hidden}; PgDn shows them")).dim();
-        }
-        frame.render_widget(Paragraph::new(shown), files);
-        self.page = height.saturating_sub(1).max(1);
-    }
-
-    fn draw_input(&self, frame: &mut Frame, area: Rect, input: Input, profiles: usize) {
-        let form = &self.app.form;
-        let has_focus = self.input == input && self.app.typing.is_none();
-        let (name, value) = match input {
-            Input::Profile if profiles > 1 => {
-                let name = clean_line(&form.profile);
-                ("Profile", format!("\u{2190} {name} \u{2192}"))
-            }
-            Input::Profile => ("Profile", clean_line(&form.profile)),
-            Input::Uncommitted => {
-                let mark = if form.uncommitted { 'x' } else { ' ' };
-                ("Uncommitted work", format!("[{mark}] send it along"))
-            }
-            Input::Repository if form.repository.is_empty() && !has_focus => {
-                ("Local repository", "(where Turul was started)".into())
-            }
-            Input::Change | Input::Tickets | Input::Related | Input::Repository => {
-                let (name, value) = match input {
-                    Input::Change => ("Change", &form.change),
-                    Input::Tickets => ("Tickets", &form.tickets),
-                    Input::Related => ("Related changes", &form.related),
-                    _ => ("Local repository", &form.repository),
-                };
-                return self.draw_field(frame, area, name, value, false, has_focus);
-            }
-        };
-        let (name, value) = (Span::from(fit(name, NAME.into())), Span::from(value));
-        let line = Line::from(if has_focus {
-            vec![name.bold(), value.reversed()]
-        } else {
-            vec![name, value]
-        });
-        frame.render_widget(line, area);
-    }
-
     // --- dialogs ----------------------------------------------------------------------
 
     fn draw_dialog(&self, frame: &mut Frame) {
@@ -566,16 +471,16 @@ impl Ui {
             };
             let mut lines: Vec<_> = self
                 .keys()
-                .iter()
+                .into_iter()
                 .map(|(key, does)| row(key, does))
                 .collect();
             lines.push(row("Ctrl-C", "quit, from anywhere"));
             lines.push(Line::default());
             lines.push(Line::from("Any key closes this.").dim());
             dialog(frame, "Keys", lines);
-        } else if let Some(question) = &self.app.question {
+        } else if let Some(confirm) = &self.app.confirming {
             let lines = vec![
-                Line::from(question.to_string()),
+                Line::from(confirm.to_string()),
                 Line::default(),
                 Line::from("Press y for yes or n for no."),
             ];
@@ -605,7 +510,8 @@ impl Ui {
             {
                 let value = typing.values.get(index).map_or("", String::as_str);
                 let has_focus = index == self.field && !typing.sending;
-                self.draw_field(frame, area, name, value, *is_secret, has_focus);
+                let cursor = has_focus.then_some(self.cursor);
+                draw_field(frame, area, name, value, *is_secret, cursor);
             }
         } else if let Some(agreement) = &self.app.agreement {
             let lines = match &agreement.prompt {
@@ -658,23 +564,18 @@ fn dialog(frame: &mut Frame, title: &str, lines: Vec<Line<'static>>) -> Rect {
     inside
 }
 
-fn describe_profile(profile: &ProfileSummary) -> Vec<Line<'static>> {
-    let mut lines = Vec::new();
+fn describe_profile(profile: &ProfileSummary, obstacle: Option<String>) -> Vec<Line<'static>> {
+    let mut first = Line::from(vec![
+        Span::from("Profile "),
+        Span::from(profile.name.line()).bold(),
+    ]);
     if !profile.description.is_empty() {
-        lines.push(Line::from(profile.description.line()));
+        first.push_span(format!("  {}", profile.description.line()));
     }
+    let mut lines = vec![first];
+    lines.extend(obstacle.map(|text| Line::from(text).yellow()));
+    let missing = profile.missing();
+    lines.extend(missing.map(|text| Line::from(text + " Ctrl-L links them.").yellow()));
     lines.push(Line::from(profile.about()).dim());
-    if let Some(missing) = profile.missing() {
-        lines.push(Line::from(missing + " Ctrl-L links them.").yellow());
-    }
-    lines
-}
-
-fn describe_work(work: &Uncommitted) -> Vec<Line<'static>> {
-    let mut lines = vec![Line::from(work.summary())];
-    let skipped = work.skipped.iter().map(|skipped| skipped.about());
-    lines.extend(skipped.map(|text| Line::from(format!("- {text}")).yellow()));
-    let files = work.files.iter().map(|file| file.about());
-    lines.extend(files.map(|text| Line::from(format!("- {text}"))));
     lines
 }

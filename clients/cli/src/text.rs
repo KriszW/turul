@@ -3,10 +3,10 @@
 use std::fmt::Write as _;
 
 use turul_sdk::Text;
-use turul_sdk::describe::{ESTIMATES, FILE_CUT, NO_CONTEXT, NO_GRAPH, NO_USAGE, Rank};
+use turul_sdk::describe::{ESTIMATES, FILE_CUT, NO_GRAPH, NO_USAGE, Rank};
 use turul_sdk::describe::{count, short, thousands, tokens, when};
 use turul_sdk::models::{
-    ContextReport, Diff, Finding, GraphView, Review, ReviewResult, RowKind, Side, UsageReport,
+    Diff, Finding, GraphView, Review, ReviewResult, RowKind, Side, UsageReport,
 };
 
 use crate::output::{BOLD, DIM, indented, section, severity, table};
@@ -79,27 +79,6 @@ pub fn finding(number: usize, finding: &Finding) -> String {
         let _ = writeln!(text, "   {DIM}{}{DIM:#}", assessment.about());
     }
     text
-}
-
-pub fn context(report: &ContextReport) -> String {
-    if report.facts.is_empty() && report.gaps.is_empty() {
-        return format!("{NO_CONTEXT}\n");
-    }
-    let mut text = String::new();
-    for fact in &report.facts {
-        let (title, origin) = (fact.title.line(), fact.origin());
-        let _ = writeln!(text, "{BOLD}{title}{BOLD:#}  {origin}");
-        for detail in fact.details() {
-            let _ = writeln!(text, "  {detail}");
-        }
-        if let Some(detail) = &fact.text {
-            text += &indented(detail, "  | ");
-        }
-        let _ = writeln!(text, "  {DIM}seen {}{DIM:#}", when(fact.observed_at));
-    }
-    let gaps: Vec<_> = report.gaps.iter().map(Text::line).collect();
-    text += &section("Gaps: context that could not be read", &gaps);
-    text.trim_start_matches('\n').into()
 }
 
 pub fn diff(diff: &Diff) -> String {

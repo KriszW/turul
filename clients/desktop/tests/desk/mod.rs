@@ -26,6 +26,7 @@ pub fn settings(address: &str, ca_file: &str, store: Arc<dyn TokenStore>) -> Set
     }
 }
 
+#[allow(dead_code)] // The journeys through the lab need less than the other tests.
 impl Desk {
     pub fn open(settings: Settings) -> Self {
         let harness = Harness::builder()
@@ -34,7 +35,6 @@ impl Desk {
         Self { harness }
     }
 
-    #[allow(dead_code)] // The journeys through the lab need less than the other tests.
     pub fn resize(&mut self, width: f32, height: f32) {
         self.harness.set_size(Vec2::new(width, height));
         self.harness.run_steps(3);
@@ -105,13 +105,25 @@ impl Desk {
         self.harness.run_steps(2);
     }
 
+    /// Clicks on the row of a list that says this.
+    #[track_caller]
+    pub fn click_row(&mut self, text: &str) {
+        let is_row = |line: &str| line.contains(text) && line.contains("  ");
+        let texts = self.until(text, |texts| texts.lines().any(is_row));
+        let row = texts.lines().find(|line| is_row(line)).unwrap_or_default();
+        self.click(row);
+    }
+
     pub fn press(&mut self, key: Key) {
-        self.harness.key_press(key);
-        self.harness.run_steps(2);
+        self.press_with(Modifiers::NONE, key);
     }
 
     pub fn command(&mut self, key: Key) {
-        self.harness.key_press_modifiers(Modifiers::COMMAND, key);
+        self.press_with(Modifiers::COMMAND, key);
+    }
+
+    pub fn press_with(&mut self, modifiers: Modifiers, key: Key) {
+        self.harness.key_press_modifiers(modifiers, key);
         self.harness.run_steps(2);
     }
 
@@ -130,7 +142,10 @@ impl Desk {
             .query_all_by_label(name)
             .find(|node| {
                 let role = node.accesskit_node().role();
-                matches!(role, Role::TextInput | Role::PasswordInput)
+                matches!(
+                    role,
+                    Role::TextInput | Role::MultilineTextInput | Role::PasswordInput
+                )
             })
             .unwrap_or_else(|| panic!("no field is called {name}"));
         field.focus();
@@ -141,7 +156,6 @@ impl Desk {
     }
 
     /// The name of the control that has the focus.
-    #[allow(dead_code)]
     pub fn focused(&mut self) -> String {
         self.harness.step();
         let mut nodes = self.harness.root().children_recursive();

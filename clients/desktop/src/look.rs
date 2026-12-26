@@ -1,13 +1,17 @@
 //! Colours, fonts and the widgets that every part of the window uses.
 
+use std::fmt::Debug;
+use std::hash::Hash;
 use std::sync::Arc;
 
 use eframe::egui;
+use egui::accesskit::Role;
+use egui::style::ScrollAnimation;
 use egui::{
     Align2, Color32, FontData, FontId, Id, Key, Label, Modifiers, Response, RichText, ScrollArea,
-    Sense, StrokeKind, TextStyle, Theme, Ui, WidgetInfo, WidgetType, vec2,
+    Sense, StrokeKind, TextStyle, Theme, Ui, UiBuilder, WidgetInfo, WidgetText, WidgetType, vec2,
 };
-use turul_sdk::models::{NodeChange, ReviewState, Severity};
+use turul_sdk::models::ReviewState;
 
 /// What a colour says. The words say it too, so nobody has to see the colours.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,33 +48,12 @@ impl Tone {
     }
 }
 
-impl From<Severity> for Tone {
-    fn from(severity: Severity) -> Self {
-        match severity {
-            Severity::Critical | Severity::High => Self::Bad,
-            Severity::Medium => Self::Careful,
-            Severity::Low => Self::Busy,
-        }
-    }
-}
-
-impl From<NodeChange> for Tone {
-    fn from(change: NodeChange) -> Self {
-        match change {
-            NodeChange::Added => Self::Good,
-            NodeChange::Removed => Self::Bad,
-            NodeChange::Changed => Self::Careful,
-            NodeChange::Unchanged => Self::Weak,
-        }
-    }
-}
-
-/// How a review is going. Only a completed review without findings looks good.
-pub fn tone_of(state: ReviewState, findings: Option<u64>) -> Tone {
-    match (state, findings) {
+/// How a question is going. Only an answer looks good: finding nothing does not.
+pub fn tone_of(state: ReviewState, statements: Option<u64>) -> Tone {
+    match (state, statements) {
         (ReviewState::Queued | ReviewState::Running, _) => Tone::Busy,
-        (ReviewState::Completed, Some(0)) => Tone::Good,
-        (ReviewState::Completed, _) => Tone::Careful,
+        (ReviewState::Completed, None | Some(0)) => Tone::Careful,
+        (ReviewState::Completed, _) => Tone::Good,
         (ReviewState::Failed | ReviewState::Interrupted | ReviewState::Cancelled, _) => Tone::Bad,
     }
 }
@@ -90,6 +73,7 @@ pub fn set(ctx: &egui::Context) {
             visuals.widgets.inactive.fg_stroke.color = Color32::from_gray(plain);
             visuals.weak_text_color = Some(Color32::from_gray(weak));
             if theme == Theme::Light {
+                visuals.hyperlink_color = Color32::from_rgb(0, 85, 170);
                 visuals.widgets.active.bg_fill = Color32::from_gray(215);
                 visuals.widgets.active.weak_bg_fill = Color32::from_gray(215);
             }
@@ -126,31 +110,30 @@ pub fn pressed(ui: &Ui, key: Key) -> bool {
     ui.input_mut(|input| input.consume_key(Modifiers::NONE, key))
 }
 
-/// How far the keyboard scrolls the text that is shown. Arrows only do so while no
-/// control has the focus, because otherwise they move the focus.
-pub fn scroll_keys(ui: &Ui, height: f32) -> egui::Vec2 {
-    let page = (height - 40.0).max(40.0);
-    let mut by = egui::Vec2::ZERO;
-    if ui.ctx().text_edit_focused() || ui.memory(|memory| memory.top_modal_layer().is_some()) {
-        return by;
+/// Adds up what the keys scroll. Keys that also do something else count only while nothing
+/// has the focus, or while no text is being written.
+fn scrolled(ui: &Ui, keys: &[(Key, f32, Needs)]) -> f32 {
+    if ui.memory(|memory| memory.top_modal_layer().is_some()) {
+        return 0.0;
     }
+    let is_writing = ui.ctx().text_edit_focused();
     let is_free = ui.memory(|memory| memory.focused().is_none());
-    let keys = [
-        (Key::PageDown, vec2(0.0, page), false),
-        (Key::PageUp, vec2(0.0, -page), false),
-        (Key::End, vec2(0.0, 1e7), false),
-        (Key::Home, vec2(0.0, -1e7), false),
-        (Key::ArrowDown, vec2(0.0, 40.0), true),
-        (Key::ArrowUp, vec2(0.0, -40.0), true),
-        (Key::ArrowRight, vec2(40.0, 0.0), true),
-        (Key::ArrowLeft, vec2(-40.0, 0.0), true),
-    ];
-    for (key, step, needs_freedom) in keys {
-        if (is_free || !needs_freedom) && pressed(ui, key) {
-            by += step;
-        }
-    }
-    by
+    let may = |needs| match needs {
+        Needs::Nothing => true,
+        Needs::NoText => !is_writing,
+        Needs::NoFocus => is_free,
+    };
+    let keys = keys
+        .iter()
+        .filter(|(key, _, needs)| may(*needs) && pressed(ui, *key));
+    keys.map(|(_, by, _)| by).sum()
+}
+
+#[derive(Clone, Copy)]
+enum Needs {
+    Nothing,
+    NoText,
+    NoFocus,
 }
 
 /// Gives the focus to the first control of a view that has just been opened.
@@ -172,24 +155,81 @@ pub fn drop_lost_focus(ctx: &egui::Context) {
     }
 }
 
-/// Keeps a control in view when the keyboard moves to it.
+/// Keeps a control in view when the keyboard moves to it. A click moves the focus to it as
+/// well, so that the way back leads to what was opened.
 pub fn link(response: Response) -> Response {
+    if response.clicked() {
+        response.request_focus();
+    }
     if response.gained_focus() {
         response.scroll_to_me(None);
     }
     response
 }
 
+/// A text that opens something in this window.
+pub fn text_link(ui: &mut Ui, text: impl Into<WidgetText>) -> Response {
+    let response = link(ui.link(text));
+    // Because its text can be selected, egui calls it a mere text.
+    let ctx = ui.ctx();
+    ctx.accesskit_node_builder(response.id, |node| node.set_role(Role::Link));
+    response
+}
+
+/// A part whose controls stay the same ones when something appears above it. Without this,
+/// a control would lose the focus then.
+pub fn block<R>(ui: &mut Ui, id: impl Hash + Debug, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let id = ui.id().with(id);
+    ui.scope_builder(UiBuilder::new().id(id), add).inner
+}
+
 /// A text that scrolls with the wheel and with the keyboard.
-pub fn pane<R>(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+pub fn pane<R>(ui: &mut Ui, id: impl Hash + Debug, add: impl FnOnce(&mut Ui) -> R) -> R {
     let area = ScrollArea::vertical().id_salt(id).auto_shrink(false);
     let shown = area.show(ui, |ui| {
-        let by = scroll_keys(ui, ui.clip_rect().height());
-        if by.y != 0.0 {
-            ui.scroll_with_delta_animation(-by, egui::style::ScrollAnimation::none());
+        let page = (ui.clip_rect().height() - 40.0).max(40.0);
+        let by = scrolled(
+            ui,
+            &[
+                (Key::PageDown, page, Needs::Nothing),
+                (Key::PageUp, -page, Needs::Nothing),
+                (Key::End, 1e7, Needs::NoText),
+                (Key::Home, -1e7, Needs::NoText),
+                (Key::ArrowDown, 40.0, Needs::NoFocus),
+                (Key::ArrowUp, -40.0, Needs::NoFocus),
+            ],
+        );
+        if by != 0.0 {
+            ui.scroll_with_delta_animation(vec2(0.0, -by), ScrollAnimation::none());
+        }
+        block(ui, "content", add)
+    });
+    shown.inner
+}
+
+/// Something that may be wider than the window. The first one in view that is takes the
+/// arrow keys.
+pub fn sideways<R>(ui: &mut Ui, id: impl Hash + Debug, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let id = ui.id().with(id);
+    let is_wide = ui.data_mut(|data| data.get_temp::<bool>(id).unwrap_or_default());
+    let area = ScrollArea::horizontal()
+        .id_salt(id)
+        .auto_shrink([false, true]);
+    let shown = area.show(ui, |ui| {
+        if is_wide && ui.clip_rect().is_positive() {
+            let keys = [
+                (Key::ArrowRight, 80.0, Needs::NoFocus),
+                (Key::ArrowLeft, -80.0, Needs::NoFocus),
+            ];
+            let by = scrolled(ui, &keys);
+            if by != 0.0 {
+                ui.scroll_with_delta_animation(vec2(-by, 0.0), ScrollAnimation::none());
+            }
         }
         add(ui)
     });
+    let is_wide = shown.content_size.x > shown.inner_rect.width() + 1.0;
+    ui.data_mut(|data| data.insert_temp(id, is_wide));
     shown.inner
 }
 
@@ -276,4 +316,45 @@ pub fn button(ui: &mut Ui, text: &str, about: &str) -> Response {
         WidgetInfo::labeled(WidgetType::Button, enabled, format!("{text} {about}"))
     });
     response
+}
+
+/// Gives a control without a visible name one for a screen reader.
+pub fn name(ui: &Ui, response: &Response, name: &str) {
+    let ctx = ui.ctx();
+    ctx.accesskit_node_builder(response.id, |node| node.set_label(name));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_answer_looks_good() {
+        for (state, statements, tone) in [
+            (ReviewState::Completed, Some(2), Tone::Good),
+            (ReviewState::Completed, Some(0), Tone::Careful),
+            (ReviewState::Completed, None, Tone::Careful),
+            (ReviewState::Running, Some(2), Tone::Busy),
+            (ReviewState::Queued, None, Tone::Busy),
+            (ReviewState::Failed, Some(2), Tone::Bad),
+            (ReviewState::Interrupted, None, Tone::Bad),
+            (ReviewState::Cancelled, None, Tone::Bad),
+        ] {
+            assert_eq!(tone_of(state, statements), tone, "{state:?} {statements:?}");
+        }
+    }
+
+    /// Not every computer has a font with everything.
+    #[test]
+    fn the_built_in_fonts_have_every_sign_of_the_window() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+        let font = FontId::proportional(14.0);
+        for sign in [crate::ask::FOLLOWS, "\u{2026}", "\u{b7}", "\u{2022}"] {
+            assert!(
+                ctx.fonts_mut(|fonts| fonts.has_glyphs(&font, sign)),
+                "{sign}"
+            );
+        }
+    }
 }

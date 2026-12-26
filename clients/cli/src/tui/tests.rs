@@ -6,10 +6,15 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use turul_sdk::text::is_hostile;
 use turul_sdk::{MemoryStore, Server};
-use turul_testkit::turul::{Consent, FINISHED, Outcome};
-use turul_testkit::{Answer, Repository, Turul};
+use turul_testkit::questions::{ANSWERED, FOLLOWED};
+use turul_testkit::turul::{Consent, Outcome};
+use turul_testkit::{Answer, Turul};
 
 use super::*;
+
+/// A question that is in the history from the start.
+const ASKED: &str = "Who may cancel an order?";
+const CTRL: KeyModifiers = KeyModifiers::CONTROL;
 
 struct Desk {
     turul: Turul,
@@ -34,7 +39,7 @@ fn signed_in() -> Desk {
     let mut desk = desk();
     desk.sees("Press Enter to sign in");
     desk.press(KeyCode::Enter);
-    desk.sees("6f1c0d52");
+    desk.sees(ASKED);
     desk
 }
 
@@ -44,7 +49,7 @@ impl Desk {
     }
 
     fn key(&mut self, code: KeyCode, modifiers: KeyModifiers) {
-        self.ui.event(Event::Key(KeyEvent::new(code, modifiers)));
+        self.ui.event(&Event::Key(KeyEvent::new(code, modifiers)));
     }
 
     fn types(&mut self, text: &str) {
@@ -115,7 +120,7 @@ fn signing_in_shows_the_page_and_the_code() {
 
     desk.turul.world().consent = Consent::Agree;
     desk.press(KeyCode::Enter);
-    let screen = desk.sees("6f1c0d52");
+    let screen = desk.sees(ASKED);
     assert!(screen.contains("alice at http://127.0.0.1"), "{screen}");
 }
 
@@ -130,15 +135,16 @@ fn a_typed_token_is_never_on_the_screen() {
     assert!(!desk.screen().contains("wrong"));
     desk.press(KeyCode::Enter);
     desk.sees("is not valid");
-    desk.ui.event(Event::Paste("handed-out\r\n".into()));
+    desk.ui.event(&Event::Paste("handed-out\r\n".into()));
     assert!(!desk.screen().contains("handed"));
     desk.press(KeyCode::Enter);
-    desk.sees("6f1c0d52");
+    desk.sees(ASKED);
 }
 
 #[test]
 fn signing_out_is_asked_about() {
     let mut desk = signed_in();
+    desk.key(KeyCode::Char('o'), CTRL);
     desk.press(KeyCode::Char('o'));
     desk.sees("Are you sure?");
     desk.press(KeyCode::Char('n'));
@@ -146,6 +152,9 @@ fn signing_out_is_asked_about() {
     desk.press(KeyCode::Char('o'));
     desk.press(KeyCode::Char('y'));
     desk.sees("You have signed out.");
+    // Whoever comes next does not start where this person was.
+    desk.press(KeyCode::Enter);
+    desk.sees("Ask anything about the business");
 }
 
 // --- accounts --------------------------------------------------------------------------
@@ -153,7 +162,7 @@ fn signing_out_is_asked_about() {
 #[test]
 fn accounts_are_linked_with_one_sign_in_and_typed_credentials() {
     let mut desk = signed_in();
-    desk.press(KeyCode::Char('a'));
+    desk.key(KeyCode::Char('o'), CTRL);
     desk.sees("work-items");
     desk.press(KeyCode::Char('m'));
     desk.sees("Link personal");
@@ -184,7 +193,7 @@ fn accounts_are_linked_with_one_sign_in_and_typed_credentials() {
 #[test]
 fn a_refused_credential_can_be_typed_again() {
     let mut desk = signed_in();
-    desk.press(KeyCode::Char('a'));
+    desk.key(KeyCode::Char('o'), CTRL);
     desk.sees("personal");
     desk.press(KeyCode::End);
     desk.press(KeyCode::Up);
@@ -208,219 +217,376 @@ fn a_refused_credential_can_be_typed_again() {
     desk.sees("Are you sure?");
 }
 
-// --- asking for reviews ----------------------------------------------------------------
+// --- asking ----------------------------------------------------------------------------
 
-#[test]
-fn a_change_is_reviewed_and_watched() {
-    let mut desk = signed_in();
-    desk.press(KeyCode::Char('n'));
-    desk.sees("backend");
-    desk.press(KeyCode::Right);
-    desk.sees("rules-only");
-    desk.press(KeyCode::Tab);
-    desk.types("wrong..");
-    desk.press(KeyCode::Enter);
-    desk.sees("both sides of the dots");
-    desk.key(KeyCode::Char('u'), KeyModifiers::CONTROL);
-    desk.types("102");
-    desk.press(KeyCode::Tab);
-    desk.types("SHOP-7");
-    desk.press(KeyCode::Enter);
-    let screen = desk.sees("2 findings, 4 gaps");
-    assert!(screen.contains("Change 102"), "{screen}");
-    let sent = desk.turul.stub.asked("/v1/reviews");
-    let sent = sent
-        .iter()
-        .find(|request| request.method == "POST")
-        .unwrap();
-    assert_eq!(sent.json()["profile"], "rules-only");
-    assert_eq!(sent.json()["selection"]["change"], 102);
-    assert_eq!(sent.json()["tickets"][0], "SHOP-7");
+/// The questions that were sent, the first one first.
+fn sent(desk: &Desk) -> Vec<serde_json::Value> {
+    let asked = desk.turul.stub.asked("/v1/questions");
+    let asked = asked.iter().filter(|request| request.method == "POST");
+    asked.map(turul_testkit::Request::json).collect()
 }
 
 #[test]
-fn a_running_review_is_stopped_after_a_question() {
+fn a_question_is_asked_answered_and_followed_by_another() {
+    let mut desk = signed_in();
+    desk.types("Why?");
+    desk.key(KeyCode::Char('j'), CTRL);
+    desk.types("jk q");
+    let screen = desk.screen();
+    assert!(screen.contains("> Why?\n  jk q\n"), "{screen}");
+    for modifier in [CTRL, KeyModifiers::SHIFT, KeyModifiers::ALT] {
+        desk.key(KeyCode::Enter, modifier);
+        assert_eq!(desk.ui.app.form.text, "Why?\njk q\n");
+        desk.press(KeyCode::Backspace);
+    }
+    assert!(!desk.ui.help && !desk.ui.done);
+    desk.press(KeyCode::Enter);
+    let screen = desk.sees("Only staff may cancel an order. [e1, e2]");
+    assert!(screen.contains("e2  file docs/cancel.md"), "{screen}");
+    assert_eq!(sent(&desk)[0]["question"], "Why?\njk q");
+    assert_eq!(sent(&desk)[0]["profile"], "backend");
+    assert_eq!(desk.ui.app.form.text, "");
+
+    desk.press(KeyCode::Char('f'));
+    desk.sees("What else do you want to know?");
+    desk.types("Since when? 2");
+    desk.press(KeyCode::Enter);
+    desk.sees(", 2 of 2");
+    desk.sees("Only staff may cancel an order.");
+    let follow_up = &sent(&desk)[1];
+    assert_eq!(follow_up["question"], "Since when? 2");
+    assert!(follow_up["follows"].is_string(), "{follow_up}");
+    desk.press(KeyCode::Left);
+    desk.sees(", 1 of 2");
+    desk.press(KeyCode::Esc);
+    let screen = desk.sees("ASKED ");
+    assert!(screen.contains("\u{21b3} Since when? 2"), "{screen}");
+}
+
+#[test]
+fn a_profile_is_chosen_before_asking() {
+    let mut desk = signed_in();
+    desk.sees("Profile backend");
+    desk.types("a");
+    desk.press(KeyCode::Tab);
+    let screen = desk.sees("Profile rules-only");
+    assert!(screen.contains("> a\n"), "{screen}");
+    desk.press(KeyCode::Tab);
+    desk.sees("Profile backend");
+    desk.press(KeyCode::BackTab);
+    desk.sees("Profile rules-only");
+    let refusal = Answer::error(422, "invalid", "this profile has no model");
+    desk.turul.world().answer("POST /v1/questions", refusal);
+    desk.press(KeyCode::Enter);
+    desk.sees("This profile has no model.");
+    // What was written is still there, and the message goes when it is changed.
+    desk.types("b");
+    let screen = desk.loses("This profile has no model.");
+    assert!(screen.contains("> ab\n"), "{screen}");
+}
+
+#[test]
+fn a_running_question_is_stopped_after_asking_back() {
     let mut desk = signed_in();
     desk.turul.world().outcome = Outcome::Endless;
-    desk.press(KeyCode::Char('n'));
-    desk.sees("backend");
-    desk.press(KeyCode::Tab);
-    desk.types("101");
+    desk.types("Is anybody there?");
     desk.press(KeyCode::Enter);
-    desk.sees("Result    running");
+    desk.sees("x stop");
     desk.press(KeyCode::Char('x'));
     desk.sees("Are you sure?");
     desk.press(KeyCode::Char('y'));
     desk.sees("cancelled");
+
+    // The same from the list.
+    desk.press(KeyCode::Esc);
+    desk.types("And now?");
+    desk.press(KeyCode::Enter);
+    desk.sees("x stop");
+    desk.press(KeyCode::Esc);
+    desk.until("it in the list", |_, screen| {
+        screen.contains("ASKED ") && screen.contains("And now?") && screen.contains("running")
+    });
+    desk.press(KeyCode::Home);
+    desk.press(KeyCode::PageUp);
+    desk.key(KeyCode::Char('x'), CTRL);
+    desk.sees("Are you sure?");
+    desk.press(KeyCode::Char('y'));
+    desk.until("nothing running", |_, screen| !screen.contains("running"));
 }
 
 #[test]
-fn local_files_are_listed_before_they_are_sent() {
-    let repository = Repository::new(&[("src/a.cs", "one\n"), ("gone.cs", "text\n")]);
-    repository.write("src/a.cs", "two\n");
-    repository.write("src/new.cs", "new\n");
-    repository.write("image.png", "\0binary");
-    std::fs::remove_file(repository.path().join("gone.cs")).unwrap();
+fn a_question_can_be_changed_and_asked_again() {
     let mut desk = signed_in();
-    desk.press(KeyCode::Char('n'));
-    desk.sees("backend");
-    for _ in 0..4 {
-        desk.press(KeyCode::Tab);
-    }
-    desk.ui.app.form.repository = repository.path().display().to_string();
-    desk.press(KeyCode::Char(' '));
-    let screen = desk.sees("3 local files");
-    for line in [
-        "- added    src/new.cs",
-        "- deleted  gone.cs",
-        "- modified src/a.cs",
-        "- not sent: image.png",
-    ] {
-        assert!(screen.contains(line), "{line}: {screen}");
-    }
-
-    // Work that changed in between is shown again and not sent unseen.
-    repository.write("src/late.cs", "late\n");
+    open(&mut desk, ASKED);
+    desk.press(KeyCode::Char('e'));
+    let screen = desk.sees(&format!("> {ASKED}"));
+    assert!(screen.contains("ASKED "), "{screen}");
+    desk.press(KeyCode::Backspace);
+    desk.types(" now?");
     desk.press(KeyCode::Enter);
-    desk.sees("The local files have changed");
-    let screen = desk.sees("4 local files");
-    assert!(screen.contains("src/late.cs"), "{screen}");
-    let posts = |desk: &Desk| {
-        let asked = desk.turul.stub.asked("/v1/reviews");
-        asked
-            .into_iter()
-            .filter(|r| r.method == "POST")
+    desk.sees("Only staff may cancel an order.");
+    assert_eq!(sent(&desk)[0]["question"], "Who may cancel an order now?");
+    desk.press(KeyCode::Esc);
+
+    // A question that followed another goes back below that one.
+    open(&mut desk, "And who decided that?");
+    desk.press(KeyCode::Char('e'));
+    desk.sees("> And who decided that?");
+    desk.press(KeyCode::Enter);
+    desk.until("asked again", |ui, _| {
+        ui.app
+            .open
+            .as_ref()
+            .is_some_and(|open| open.id.to_string() != ANSWERED && open.id.to_string() != FOLLOWED)
+    });
+    assert_eq!(sent(&desk)[1]["follows"], ANSWERED);
+}
+
+#[test]
+fn pasted_lines_are_not_sent_one_by_one() {
+    let key = |code: KeyCode| Event::Key(KeyEvent::from(code));
+    let letters = |text: &str| {
+        text.chars()
+            .map(|c| key(KeyCode::Char(c)))
             .collect::<Vec<_>>()
     };
-    assert!(posts(&desk).is_empty());
-    desk.press(KeyCode::Enter);
-    desk.sees("2 findings, 4 gaps");
-    assert_eq!(
-        posts(&desk)[0].json()["pending"].as_array().unwrap().len(),
-        4
-    );
-}
-
-// --- one review ------------------------------------------------------------------------
-
-#[test]
-fn every_part_of_a_review_can_be_reached() {
     let mut desk = signed_in();
-    desk.press(KeyCode::Enter);
-    let screen = desk.sees("2 findings, 4 gaps in what was looked at");
-    assert!(screen.contains("- concurrency review by reviewer failed"));
-    for (key, text) in [
-        ('2', "signal: A possible race that nobody settled"),
-        ('3', "builds: the build server did not answer"),
-        ('4', "src/OrdersController.cs (modified, 1 finding)"),
-        ('5', "Points here"),
-        ('6', "names_paths_and_source_withheld"),
-        ('7', "these numbers are too low"),
-        ('1', "Limits: what this review could not know"),
-    ] {
-        desk.press(KeyCode::Char(key));
-        if key == '6' {
-            desk.sees("Only this may reach a coding agent");
-            desk.press(KeyCode::End);
-        }
-        desk.sees(text);
-    }
-    desk.press(KeyCode::BackTab);
-    desk.sees("not an invoice");
+    let mut events = letters("one");
+    events.push(key(KeyCode::Enter));
+    events.extend(letters("two"));
+    desk.ui.take(&events, true);
+    let screen = desk.screen();
+    assert!(screen.contains("> one\n  two\n"), "{screen}");
+    // A line break at the end can also be the key, and sends the text.
+    desk.ui.take(&[key(KeyCode::Enter)], true);
+    desk.sees("Only staff may cancel an order.");
+    assert_eq!(sent(&desk).len(), 1);
+    assert_eq!(sent(&desk)[0]["question"], "one\ntwo");
+
     desk.press(KeyCode::Esc);
-    desk.sees("REVIEW   ASKED");
+    desk.ui.event(&Event::Paste("three\r\nfour".into()));
+    let screen = desk.screen();
+    assert!(screen.contains("> three\n  four\n"), "{screen}");
+}
+
+// --- one question ----------------------------------------------------------------------
+
+/// Opens a question that is in the list.
+#[track_caller]
+fn open(desk: &mut Desk, text: &str) {
+    desk.sees("ASKED ");
+    desk.until("listed", |ui, _| {
+        ui.rows().iter().any(|row| row.heading() == text)
+    });
+    let row = desk.ui.rows().iter().position(|row| row.heading() == text);
+    desk.press(KeyCode::PageUp);
+    for _ in 0..row.unwrap() {
+        desk.press(KeyCode::Down);
+    }
+    desk.press(KeyCode::Enter);
+    desk.sees("1 Answer");
 }
 
 #[test]
-fn a_finding_leads_to_its_code() {
+fn every_part_of_an_answer_can_be_reached() {
     let mut desk = signed_in();
-    desk.press(KeyCode::Enter);
-    desk.press(KeyCode::Char('2'));
-    desk.sees("1. CRITICAL");
-    desk.press(KeyCode::Down);
-    desk.press(KeyCode::Down);
-    let screen = desk.sees("3. HIGH");
-    assert!(screen.contains("signal"), "{screen}");
+    open(&mut desk, ASKED);
+    // The names are read again, because the model never saw them.
+    let screen = desk.sees("Ilona Varga");
+    assert!(screen.contains("reported that a stranger"), "{screen}");
+    desk.press(KeyCode::PageDown);
+    desk.sees("Nothing says since when.");
+    desk.press(KeyCode::End);
+    desk.sees("builds: the build server did not answer");
     desk.press(KeyCode::Home);
-    desk.press(KeyCode::Up);
-    desk.press(KeyCode::Up);
+    desk.press(KeyCode::Char('t'));
+    let screen = desk.sees("<person:1> reported");
+    assert!(!screen.contains("Ilona"), "{screen}");
+    desk.press(KeyCode::Char('t'));
+    desk.sees("Ilona Varga");
+
+    desk.press(KeyCode::Char('2'));
+    let screen = desk.sees("Shown to the model");
+    assert!(
+        screen.contains("e3  step 2: rows requests in logs"),
+        "{screen}"
+    );
+    desk.press(KeyCode::Tab);
+    desk.sees("This is request 2 of 2");
+    desk.press(KeyCode::Char('n'));
+    desk.sees("This is request 1 of 2");
+    desk.press(KeyCode::Char('p'));
+    desk.sees("This is request 2 of 2");
+    desk.press(KeyCode::Char('p'));
+    desk.sees("This is request 1 of 2");
+    desk.press(KeyCode::Char('4'));
+    desk.sees("not an invoice");
+    desk.press(KeyCode::BackTab);
+    desk.sees("This is request 1 of 2");
+    desk.press(KeyCode::Char('q'));
+    desk.sees("ASKED ");
+    assert!(!desk.ui.done);
+}
+
+#[test]
+fn a_source_of_an_answer_is_opened() {
+    let mut desk = signed_in();
+    open(&mut desk, ASKED);
+    desk.sees("Sources");
+    desk.press(KeyCode::Down);
     desk.press(KeyCode::Enter);
-    let screen = desk.sees("file 1 of 2");
-    assert!(screen.contains("* finding: The storefront calls a removed endpoint"));
+    let screen = desk.sees("Only staff may cancel.");
+    assert!(screen.contains("e2: file docs/cancel.md"), "{screen}");
     let asked = desk
         .turul
         .stub
-        .asked(&format!("/v1/reviews/{FINISHED}/diff"));
-    let last = asked.last().unwrap();
+        .asked(&format!("/v1/questions/{ANSWERED}/evidence/e2"));
+    assert_eq!(asked.len(), 1);
+    // More of the file, and back one step after the other.
+    desk.press(KeyCode::Char('m'));
+    desk.until("read on", |ui, _| {
+        ui.app.page().is_some_and(|page| !page.found.loading)
+    });
+    assert_eq!(desk.ui.app.depth(), 2);
+    let lookups = desk.turul.stub.asked("/v1/lookups");
+    assert_eq!(lookups[0].json()["lookup"]["first"], 10);
+    desk.press(KeyCode::Esc);
+    desk.sees("e2: file docs/cancel.md");
+    desk.press(KeyCode::Esc);
+    let screen = desk.sees("Sources");
     assert_eq!(
-        last.field("path").as_deref(),
-        Some("src/OrdersController.cs")
+        desk.ui
+            .look
+            .as_ref()
+            .map(|look| look.id.to_string())
+            .as_deref(),
+        Some(ANSWERED)
     );
-    assert_eq!(last.field("source").as_deref(), Some("orders"));
-
-    desk.press(KeyCode::Char('n'));
-    desk.sees("file 2 of 2: src/Startup.cs");
-    desk.press(KeyCode::Char('n'));
-    desk.sees("file 1 of 2");
-    desk.press(KeyCode::Char('p'));
-    desk.sees("file 2 of 2");
-    desk.press(KeyCode::Char('s'));
-    desk.sees("storefront  file 1 of 2");
-}
-
-#[test]
-fn the_graph_can_be_centred_on_a_node() {
-    let mut desk = signed_in();
-    desk.press(KeyCode::Enter);
-    desk.press(KeyCode::Char('5'));
-    desk.sees("Points here");
-    desk.press(KeyCode::Down);
-    desk.sees("Points to");
-    let last = |desk: &Desk| {
-        let asked = desk
-            .turul
-            .stub
-            .asked(&format!("/v1/reviews/{FINISHED}/graph"));
-        let last = asked.last().unwrap();
-        (last.field("focus"), last.field("depth"))
-    };
-    desk.press(KeyCode::Enter);
-    desk.sees("within 2 steps of one node");
-    assert_eq!(last(&desk), (Some("n2".into()), Some("2".into())));
-    for _ in 0..9 {
-        desk.press(KeyCode::Char('+'));
-    }
-    desk.sees("within 6 steps");
-    for _ in 0..9 {
-        desk.press(KeyCode::Char('-'));
-    }
-    desk.sees("within 1 step of");
-    desk.press(KeyCode::Char('0'));
-    let screen = desk.sees("3 nodes");
-    assert!(!screen.contains("within"), "{screen}");
-    assert_eq!(last(&desk).0, None);
-}
-
-#[test]
-fn failed_and_withheld_reviews_say_so() {
-    let mut desk = signed_in();
-    desk.press(KeyCode::Down);
-    desk.press(KeyCode::Enter);
-    desk.sees("denied access");
-    desk.press(KeyCode::Char('2'));
-    let screen = desk.screen();
     assert!(
-        !screen.contains("0 findings") && !screen.contains("No findings"),
+        screen.contains("Only staff may cancel an order."),
         "{screen}"
     );
-    desk.press(KeyCode::Esc);
+}
 
-    let screen = desk.sees("(title withheld)");
-    assert!(!screen.contains("0 findings"), "{screen}");
-    desk.press(KeyCode::Down);
+#[test]
+fn failed_and_withheld_questions_say_so() {
+    let mut desk = signed_in();
+    let list = desk.sees("(title withheld)");
+    assert!(!list.contains("0 statements"), "{list}");
+    let row = |desk: &Desk, id: &str| {
+        let rows = desk.ui.rows().iter();
+        rows.map(|row| row.id.to_string())
+            .position(|row| row == id)
+            .unwrap()
+    };
+    for (id, says) in [
+        (
+            turul_testkit::questions::UNANSWERED,
+            "the model declined to answer",
+        ),
+        (turul_testkit::questions::HIDDEN, "withheld"),
+    ] {
+        desk.press(KeyCode::PageUp);
+        for _ in 0..row(&desk, id) {
+            desk.press(KeyCode::Down);
+        }
+        desk.press(KeyCode::Enter);
+        let screen = desk.sees("1 Answer").to_lowercase();
+        let screen = screen + &desk.until(says, |_, now| now.to_lowercase().contains(says));
+        assert!(!screen.contains("does not answer this"), "{screen}");
+        desk.press(KeyCode::Char('2'));
+        desk.until(says, |_, now| now.to_lowercase().contains(says));
+        desk.press(KeyCode::Esc);
+        desk.sees("ASKED ");
+    }
+}
+
+// --- looking things up -----------------------------------------------------------------
+
+#[test]
+fn things_are_looked_up_without_a_model() {
+    let mut desk = signed_in();
+    desk.key(KeyCode::Char('f'), CTRL);
+    let screen = desk.sees("The order service");
+    assert!(screen.contains("refund deadline"), "{screen}");
+    desk.press(KeyCode::PageDown);
+    desk.sees("builds: the build server did not answer");
     desk.press(KeyCode::Enter);
-    let screen = desk.sees("withheld");
-    assert!(!screen.contains("0 findings"), "{screen}");
+    desk.sees("Write what to look for.");
+    desk.types("cancel q?");
+    let screen = desk.loses("Write what to look for.");
+    assert!(screen.contains("cancel q?"), "{screen}");
+    desk.press(KeyCode::Enter);
+    let screen = desk.sees("Ilona Varga writes.");
+    assert!(screen.contains("search cancel q?"), "{screen}");
+    desk.press(KeyCode::Down);
+    desk.sees("Only staff may cancel.");
+    desk.press(KeyCode::Enter);
+    desk.until("the document", |ui, _| ui.app.depth() == 2);
+    desk.press(KeyCode::Esc);
+    let screen = desk.sees("Only staff may cancel.");
+    assert!(screen.contains("search cancel q?"), "{screen}");
+    desk.press(KeyCode::Esc);
+    // What was written is still there.
+    let screen = desk.sees("What this profile can look things up in");
+    assert!(screen.contains("cancel q?"), "{screen}");
+    assert!(sent(&desk).is_empty());
+    desk.press(KeyCode::Esc);
+    desk.sees("Ask anything about the business");
+}
+
+#[test]
+fn logs_are_looked_up_as_a_table() {
+    let mut desk = signed_in();
+    desk.key(KeyCode::Char('f'), CTRL);
+    desk.press(KeyCode::BackTab);
+    desk.press(KeyCode::BackTab);
+    desk.press(KeyCode::Left);
+    let screen = desk.sees("logs, requests and measurements");
+    assert!(screen.contains("Conditions"), "{screen}");
+    desk.press(KeyCode::Tab);
+    desk.press(KeyCode::Tab);
+    desk.types("requests");
+    desk.press(KeyCode::Tab);
+    desk.types("Status");
+    desk.press(KeyCode::Enter);
+    desk.until("a complaint", |ui, _| ui.app.finder.error.is_some());
+    desk.types("=500");
+    desk.press(KeyCode::Enter);
+    let screen = desk.sees("Caller");
+    assert!(screen.contains("Ilona Varga"), "{screen}");
+    let lookup = &desk.turul.stub.asked("/v1/lookups")[0].json()["lookup"];
+    assert_eq!(lookup["filters"][0]["value"], "500");
+    desk.resize(16, 24);
+    desk.sees("Caller");
+    for _ in 0..9 {
+        desk.press(KeyCode::Right);
+    }
+    desk.loses("Caller");
+    for _ in 0..9 {
+        desk.press(KeyCode::Left);
+    }
+    desk.sees("Caller");
+}
+
+#[test]
+fn what_is_not_there_is_said() {
+    let mut desk = signed_in();
+    desk.key(KeyCode::Char('f'), CTRL);
+    desk.press(KeyCode::Up);
+    desk.press(KeyCode::Up);
+    desk.press(KeyCode::Right);
+    desk.sees("one file, ticket, change, commit or mail");
+    desk.press(KeyCode::Down);
+    desk.press(KeyCode::Down);
+    desk.types("SHOP-99");
+    desk.press(KeyCode::Enter);
+    let screen = desk.sees("there is no such thing here");
+    assert!(screen.contains("open SHOP-99"), "{screen}");
+    // Going elsewhere closes the page.
+    desk.key(KeyCode::Char('o'), CTRL);
+    desk.sees("LINKED BY");
+    assert_eq!(desk.ui.app.depth(), 0);
 }
 
 // --- trouble ---------------------------------------------------------------------------
@@ -428,9 +594,11 @@ fn failed_and_withheld_reviews_say_so() {
 #[test]
 fn a_slow_server_does_not_hold_up_the_keys() {
     let mut desk = signed_in();
-    let call = format!("GET /v1/reviews/{FINISHED}");
-    let late = Answer::error(503, "unavailable", "too busy").after(Duration::from_secs(3));
-    desk.turul.world().answer(&call, late);
+    let late = || Answer::error(503, "unavailable", "too busy").after(Duration::from_secs(3));
+    for id in [ANSWERED, FOLLOWED] {
+        let call = format!("GET /v1/questions/{id}");
+        desk.turul.world().answer(&call, late());
+    }
     let start = Instant::now();
     desk.press(KeyCode::Enter);
     desk.sees("Loading");
@@ -444,12 +612,12 @@ fn a_slow_server_does_not_hold_up_the_keys() {
 fn an_outage_is_told_and_passes() {
     let mut desk = signed_in();
     let outage = Answer::error(503, "unavailable", "the database is away");
-    desk.turul.world().answer("GET /v1/reviews", outage);
-    desk.press(KeyCode::Char('r'));
+    desk.turul.world().answer("GET /v1/questions", outage);
+    desk.key(KeyCode::Char('r'), CTRL);
     let screen = desk.sees("Not up to date. The database is away.");
-    assert!(screen.contains("6f1c0d52"), "{screen}");
+    assert!(screen.contains(ASKED), "{screen}");
     desk.turul.world().instead.clear();
-    desk.press(KeyCode::Char('r'));
+    desk.key(KeyCode::Char('r'), CTRL);
     desk.loses("Not up to date");
 }
 
@@ -468,15 +636,20 @@ fn a_server_that_is_away_can_be_tried_again() {
 #[test]
 fn only_the_right_keys_leave() {
     let mut desk = signed_in();
-    let mut release = KeyEvent::from(KeyCode::Char('q'));
+    let mut release = KeyEvent::from(KeyCode::Enter);
     release.kind = KeyEventKind::Release;
-    desk.ui.event(Event::Key(release));
-    desk.press(KeyCode::Char('n'));
-    desk.press(KeyCode::Tab);
+    desk.ui.event(&Event::Key(release));
+    assert!(desk.ui.app.open.is_none());
+    desk.press(KeyCode::Esc);
     desk.types("q?");
     assert!(!desk.ui.done && !desk.ui.help);
-    assert_eq!(desk.ui.app.form.change, "q?");
-    desk.key(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    assert_eq!(desk.ui.app.form.text, "q?");
+    desk.key(KeyCode::Char('u'), CTRL);
+    desk.types("?");
+    assert!(desk.ui.help);
+    desk.press(KeyCode::Char('q'));
+    assert!(!desk.ui.help && !desk.ui.done);
+    desk.key(KeyCode::Char('c'), CTRL);
     assert!(desk.ui.done);
 }
 
@@ -499,23 +672,44 @@ fn every_screen_can_be_drawn_at_any_size() {
         }
     };
     draw(&mut desk);
-    for place in ['n', 'a'] {
-        desk.press(KeyCode::Char(place));
-        draw(&mut desk);
-        desk.press(KeyCode::Char('?'));
-        draw(&mut desk);
-        desk.press(KeyCode::Esc);
-        desk.press(KeyCode::Esc);
-    }
+    desk.press(KeyCode::Char('?'));
+    draw(&mut desk);
+    desk.press(KeyCode::Esc);
+    desk.types(&"long words \u{65e5}\u{672c} ".repeat(40));
+    draw(&mut desk);
+    desk.key(KeyCode::Char('u'), CTRL);
+    desk.key(KeyCode::Char('o'), CTRL);
+    draw(&mut desk);
     desk.press(KeyCode::Enter);
-    desk.sees("2 findings, 4 gaps");
-    for section in '1'..='7' {
+    draw(&mut desk);
+    desk.press(KeyCode::Esc);
+    desk.key(KeyCode::Char('f'), CTRL);
+    for _ in 0..turul_sdk::app::TOOLS.len() {
+        desk.press(KeyCode::Up);
+        desk.press(KeyCode::Up);
+        desk.press(KeyCode::Right);
+        desk.press(KeyCode::Down);
+        desk.press(KeyCode::Down);
+        desk.types("requests");
+        desk.press(KeyCode::Enter);
+        draw(&mut desk);
+        desk.press(KeyCode::End);
+        desk.press(KeyCode::Right);
+        draw(&mut desk);
+        if desk.ui.app.depth() > 0 {
+            desk.press(KeyCode::Esc);
+        }
+    }
+    desk.press(KeyCode::Esc);
+    open(&mut desk, ASKED);
+    for section in '1'..='4' {
         desk.press(KeyCode::Char(section));
         desk.loses("Loading");
         draw(&mut desk);
         desk.press(KeyCode::End);
         draw(&mut desk);
-        desk.press(KeyCode::Right);
-        draw(&mut desk);
     }
+    desk.press(KeyCode::Char('f'));
+    desk.types(&"and more ".repeat(60));
+    draw(&mut desk);
 }

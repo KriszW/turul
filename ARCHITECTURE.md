@@ -14,8 +14,9 @@ for rationale and changes, and [OPERATIONS.md](OPERATIONS.md) for running a serv
 ## What exists
 
 Turul is moving from code reviews to questions and context (D58-D65). The table describes
-the code as it is now, which still reviews changes. Sections marked **target** describe
-what is being built.
+the code as it is now. The server and the command line can still review changes, the
+terminal interface and the desktop application no longer do. Sections marked **target**
+describe what is being built.
 
 | Part | Where | State |
 | --- | --- | --- |
@@ -233,9 +234,9 @@ removed, send models only facts from a closed vocabulary (D38).
 ## Questions and context packs
 
 The worker answers questions as described here, and the API offers questions, single lookups
-and context packs. The command line offers all of them, and coding agents use the last two
-through `turul mcp`. The terminal interface and the desktop application do not offer them
-yet.
+and context packs. The command line offers all of them. The terminal interface and the
+desktop application offer questions and lookups, and share everything except drawing and
+keys (D81). Coding agents use lookups and packs through `turul mcp`.
 
 1. Authorize the person and the profile. Refresh the index with their account.
 2. Give the model the question, the conversation and the first evidence found.
