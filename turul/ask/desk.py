@@ -68,6 +68,7 @@ RUNNING = ("delivery", "cloud", "runtime", "operations")
 EVERYWHERE = ("search", "files", "related")
 # The end of these texts matters most.
 LOGGED = ("build", "deployment")
+NOT_HERE = "there is no such thing here, or it is not visible to you"
 PROBLEMS = ("build_failed", "release_failed", "workload_degraded")
 
 _NUMBER = re.compile(r"\b(work items?|bugs?|tickets?|issues?|items?)\s+#?(\d{1,9})\b", re.I)
@@ -228,7 +229,9 @@ class Desk:
     def alone(self, lookup: Lookup) -> Found:
         """One lookup on its own, which also says what it could not look through."""
         found = self.look(lookup)
-        if lookup.tool not in EVERYWHERE or found.mistaken:
+        looked = lookup.tool in EVERYWHERE and not found.mistaken
+        # A file of a repository that could not be read is not known either.
+        if not looked and NOT_HERE not in found.gaps:
             return found
         return found.model_copy(update={"gaps": [*dict.fromkeys([*found.gaps, *self.gaps])]})
 
@@ -467,8 +470,7 @@ class Desk:
         """A ticket, change, build or similar thing, by the reference that people use."""
         facts, gaps = self._find(reference, lookup)
         if not facts:
-            missing = "there is no such thing here, or it is not visible to you"
-            return Found(gaps=gaps or [missing], mistaken=not gaps)
+            return Found(gaps=gaps or [NOT_HERE], mistaken=not gaps)
         most = PAGE // len(facts)
         items = []
         for fact in facts:

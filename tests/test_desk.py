@@ -288,6 +288,18 @@ def test_a_ticket_that_nobody_could_be_asked_about_says_which_system_is_missing(
     assert null.items == [] and null.mistaken and "null character" in null.gaps[0]
 
 
+def test_a_file_of_a_repository_that_nobody_could_read_says_which_one_is_missing(desk):
+    path = Lookup(tool="open", reference="src/OrdersController.cs")
+    unlinked = desk(without=("orders",)).alone(path)
+    assert unlinked.items == [] and "not visible to you" in unlinked.gaps[0]
+    assert "link an account for 'orders' first" in unlinked.gaps
+    # What was found, and what cannot be asked for, has nothing to do with it.
+    other = desk(without=("ledger",))
+    assert other.alone(path).gaps == []
+    (unknown,) = other.alone(path.model_copy(update={"sources": ["nowhere"]})).gaps
+    assert "no such source" in unknown
+
+
 def test_changes_and_commits_are_opened(world, desk):
     found = desk()
     (change,) = look(found, "open", reference="change 102", sources=["orders"]).items
