@@ -22,6 +22,8 @@ _PROSE = (".md", ".markdown", ".mdx", ".rst", ".adoc", ".txt")
 _HEADING = re.compile(r"(#{1,6})\s+(.+?)\s*#*\s*$")
 _FENCE = re.compile(r"\s*(```|~~~)")
 _WORD = re.compile(r"\w+")
+# The key of a ticket, such as SHOP-12.
+KEY = re.compile(r"\b[A-Z][A-Z0-9_]{1,20}-\d{1,9}\b")
 _PART = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
 
 # Words that say nothing about what a question is after.
@@ -93,8 +95,13 @@ def spoken(question: str) -> dict[str, tuple[str, ...]]:
 
 
 def terms(question: str) -> list[str]:
-    """The same words for a PostgreSQL text search."""
-    return [f"'{word}':*" if len(word) > 2 else f"'{word}'" for word in keywords(question)]
+    """The same words for a PostgreSQL text search. A key is only found as a whole."""
+    keys = [
+        " <-> ".join(f"'{word}'" for word in words(key))
+        for key in dict.fromkeys(KEY.findall(question))
+    ]
+    found = keywords(KEY.sub(" ", question))
+    return [*keys, *(f"'{word}':*" if len(word) > 2 else f"'{word}'" for word in found)][:16]
 
 
 def is_prose(path: str) -> bool:

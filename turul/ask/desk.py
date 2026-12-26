@@ -21,7 +21,7 @@ from ..access import Session, named
 from ..contracts import Cell, Fact, Found, Item, Lookup, Source, SourceReport, SourceTable, Tool
 from ..errors import Invalid, NotFound, TurulError
 from ..knowledge.library import Document, Extract, Library, exact
-from ..knowledge.passages import is_prose, keywords, plain, split, spoken
+from ..knowledge.passages import KEY, is_prose, keywords, plain, split, spoken
 from ..knowledge.relations import End, Link, Relations
 from ..providers.sdk import (
     FactProvider,
@@ -58,6 +58,8 @@ COMMITS = 20
 SEARCHED_COMMITS = 300
 STATES = 25
 ROWS = 200
+# How many of the things that a text names are opened.
+NAMED = 4
 
 THREADS = 8
 # How things are now is asked from these. Tickets and documents are searched instead.
@@ -68,7 +70,6 @@ EVERYWHERE = ("search", "files", "related")
 LOGGED = ("build", "deployment")
 PROBLEMS = ("build_failed", "release_failed", "workload_degraded")
 
-_KEY = re.compile(r"\b[A-Z][A-Z0-9_]{1,20}-\d{1,9}\b")
 _NUMBER = re.compile(r"\b(work items?|bugs?|tickets?|issues?|items?)\s+#?(\d{1,9})\b", re.I)
 _CHANGE = re.compile(
     r"\b(changes?|pull requests?|merge requests?|prs?|mrs?)\s+[#!]?(\d{1,9})\b", re.I
@@ -205,17 +206,21 @@ class Desk:
         """Carry out several lookups at once."""
         if not lookups:
             return []
+        opened = {lookup.reference for lookup in lookups if lookup.tool == "open"}
         with ThreadPoolExecutor(min(THREADS, len(lookups)), thread_name_prefix="turul-ask") as pool:
-            return [*pool.map(self.look, lookups)]
+            return [*pool.map(lambda lookup: self.look(lookup, opened), lookups)]
 
-    def look(self, lookup: Lookup) -> Found:
-        """What was found. Something that cannot be read is a gap, never an error."""
+    def look(self, lookup: Lookup, opened: Collection[str] = ()) -> Found:
+        """What was found. Something that cannot be read is a gap, never an error.
+
+        A search leaves out what is ``opened`` next to it, so that nothing is read or counted twice.
+        """
         self._alive()
         try:
             asked = lookup.model_dump()
             if storable(asked) != asked:
                 raise Invalid("a lookup cannot have a null character")
-            return self._lookup(lookup)
+            return self._lookup(lookup, opened)
         except TurulError as error:
             self._alive()
             return Found(gaps=[error.message], mistaken=isinstance(error, Invalid | NotFound))
@@ -232,10 +237,10 @@ class Desk:
         sources, gaps = self.sources()
         return SourceReport(sources=sources, gaps=[*dict.fromkeys([*self.gaps, *gaps])])
 
-    def _lookup(self, lookup: Lookup) -> Found:
+    def _lookup(self, lookup: Lookup, opened: Collection[str]) -> Found:
         match lookup.tool:
             case "search":
-                return self._search(lookup)
+                return self._search(lookup, opened)
             case "files":
                 return self._list(lookup)
             case "open":
@@ -282,7 +287,7 @@ class Desk:
 
     # --- search -------------------------------------------------------------------------
 
-    def _search(self, lookup: Lookup) -> Found:
+    def _search(self, lookup: Lookup, opened: Collection[str]) -> Found:
         words = keywords(lookup.about)
         if not words:
             raise Invalid("say what to search for")
@@ -292,8 +297,13 @@ class Desk:
         query = Search(tuple(words[:8]), since, until, MATCHES + 1, spoken(lookup.about))
         live = self._able(lookup, Searchable)
         answers = self._each(live, lambda name: self._matches(name, query))
-        items = [self._extract(found) for found in passages[:PASSAGES]]
-        gaps = []
+        # Few systems find a thing by its own key, so that is read as well. It comes first.
+        keys = [] if since or until else references(lookup.about)[:NAMED]
+        read = [self._find(key, lookup) for key in keys if key not in opened]
+        facts = {(fact.provider, fact.reference): fact for found, _ in read for fact in found}
+        gaps = [gap for _, missing in read for gap in missing]
+        items = [self._fact(fact, passage(fact.text or "", words)) for fact in facts.values()]
+        items += [self._extract(found) for found in passages[:PASSAGES]]
         cut = len(passages) > PASSAGES
         for answer in answers:
             if isinstance(answer, TurulError):
@@ -301,9 +311,11 @@ class Desk:
                 continue
             cut = cut or len(answer) > MATCHES
             items += [
-                self._fact(fact, passage(fact.text or "", words)) for fact in answer[:MATCHES]
+                self._fact(fact, passage(fact.text or "", words))
+                for fact in answer[:MATCHES]
+                if (fact.provider, fact.reference) not in facts
             ]
-        return Found(items=items, gaps=gaps, cut=cut)
+        return Found(items=items, gaps=[*dict.fromkeys(gaps)], cut=cut)
 
     def _matches(self, name: str, query: Search) -> list[Fact]:
         """What a system finds. The best match comes with its remarks and links."""
@@ -453,6 +465,20 @@ class Desk:
 
     def _thing(self, reference: str, lookup: Lookup) -> Found:
         """A ticket, change, build or similar thing, by the reference that people use."""
+        facts, gaps = self._find(reference, lookup)
+        if not facts:
+            missing = "there is no such thing here, or it is not visible to you"
+            return Found(gaps=gaps or [missing], mistaken=not gaps)
+        most = PAGE // len(facts)
+        items = []
+        for fact in facts:
+            end = fact.kind in LOGGED
+            page = paged(fact.text or "", lookup.first, lookup.last, lookup.about, end, most)
+            items.append(self._fact(fact, page))
+        return Found(items=items, gaps=gaps)
+
+    def _find(self, reference: str, lookup: Lookup) -> tuple[list[Fact], list[str]]:
+        """The things with a reference. If there are none, also who could not say so."""
         kind = reference.partition(" ")[0]
         unknown: list[str] = []
         if kind in ("commit", "change"):
@@ -468,17 +494,7 @@ class Desk:
                 name for name in names if self._context.providers[name].adapter.family in RUNNING
             ]
         facts, gaps = self._facts(names, lambda provider: [provider.item(reference)])
-        if not facts:
-            gaps = [*dict.fromkeys([*gaps, *unknown])]
-            missing = "there is no such thing here, or it is not visible to you"
-            return Found(gaps=gaps or [missing], mistaken=not gaps)
-        most = PAGE // len(facts)
-        items = []
-        for fact in facts:
-            end = fact.kind in LOGGED
-            page = paged(fact.text or "", lookup.first, lookup.last, lookup.about, end, most)
-            items.append(self._fact(fact, page))
-        return Found(items=items, gaps=gaps)
+        return facts, gaps if facts else [*dict.fromkeys([*gaps, *unknown])]
 
     def _claiming(self, key: str, names: Iterable[str]) -> tuple[list[str], list[str]]:
         """The systems that are the authority for a ticket key, and why others cannot say."""
@@ -686,18 +702,24 @@ class Desk:
 # --- what to look at first --------------------------------------------------------------
 
 
+def references(text: str) -> list[str]:
+    """The tickets, changes and commits that a text names."""
+    found = KEY.findall(text)
+    found += [match[2] for match in _NUMBER.finditer(text)]
+    found += [f"change {match[2]}" for match in _CHANGE.finditer(text)]
+    found += [f"commit {match.group()}" for match in _COMMIT.finditer(text)]
+    return [*dict.fromkeys(found)]
+
+
 def opening(question: str) -> list[Lookup]:
     """What is always looked up for a question, before anybody thinks about it."""
+    known = references(question)
     found = [Lookup(tool="search", about=question[:2000])]
-    references = [match.group() for match in _KEY.finditer(question)]
-    references += [match[2] for match in _NUMBER.finditer(question)]
-    references += [f"change {match[2]}" for match in _CHANGE.finditer(question)]
-    references += [f"commit {match.group()}" for match in _COMMIT.finditer(question)]
-    found += [Lookup(tool="open", reference=item) for item in [*dict.fromkeys(references)][:4]]
+    found += [Lookup(tool="open", reference=item) for item in known[:NAMED]]
     if _NOW.search(question):
         found.append(Lookup(tool="state"))
     names = [*exact(question), *(match.group() for match in _NAME.finditer(question))]
-    names = [name for name in dict.fromkeys(names) if name not in references and " " not in name]
+    names = [name for name in dict.fromkeys(names) if name not in known and " " not in name]
     return found + [Lookup(tool="related", about=name) for name in names[:3]]
 
 

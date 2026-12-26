@@ -107,6 +107,44 @@ def test_the_best_ticket_is_found_with_its_remarks(world, desk):
     assert "everywhere" in item.text and "both names" not in item.text
 
 
+def test_a_search_for_a_key_finds_the_thing_itself_first(world, desk):
+    noted = b"# Notes\nThe shop has 15 parcels.\n"
+    world.commit("orders", {"docs/later.md": b"# Later\nSHOP-15 waits.\n", "docs/n.md": noted})
+    found = desk()
+    answer = look(found, "search", about="SHOP-15")
+    assert places(answer)[0] == ("tickets", "SHOP-15") and answer.gaps == []
+    assert "Legal has to" in answer.items[0].text
+    assert places(answer).count(("tickets", "SHOP-15")) == 1
+    # Files that only have the word "shop" are not about it.
+    files = [item.place for item in answer.items if item.kind == "file"]
+    assert files == ["docs/later.md"]
+    change = look(found, "search", about="What did change 102 do?", sources=["orders"])
+    assert change.items[0].kind == "change"
+
+
+def test_what_is_opened_next_to_a_search_is_not_read_twice(world, desk):
+    found = desk()
+    search, ticket = (
+        Lookup(tool="search", about="SHOP-15"),
+        Lookup(tool="open", reference="SHOP-15"),
+    )
+    together = found.run([search, ticket])
+    assert [("tickets", "SHOP-15") in places(answer) for answer in together] == [False, True]
+    assert ("tickets", "SHOP-15") in places(found.run([search])[0])
+
+
+def test_a_key_that_nobody_knows_is_not_a_gap_and_one_that_cannot_be_read_is(world, desk):
+    found = desk()
+    assert look(found, "search", about="SHOP-9999").gaps == []
+    assert places(look(found, "search", about="SHOP-15", sources=["shipping"])) == []
+    assert ("tickets", "SHOP-7") not in places(
+        look(found, "search", about="SHOP-7", since=iso(world.sim.at(30)))
+    )
+    world.sim.failures.append({"path": "/jira", "status": 503})
+    answer = look(found, "search", about="SHOP-15")
+    assert len(answer.gaps) == 1 and answer.gaps[0].startswith("tickets: ")
+
+
 def test_accents_make_no_difference(world, desk):
     text = "A törlést csak munkatárs végezheti.\n"
     world.sim.company["tickets"]["SHOP-19"]["text"] = text

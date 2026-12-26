@@ -175,7 +175,9 @@ listing contained for 30 days is removed. Files whose purpose is to hold secrets
 read. Generated and binary files are not searched. What cannot be read is reported as a gap.
 
 Search ranks passages of up to 60 lines by their rarest matching words. Quoted text and
-names such as `order.placed` are also looked up exactly as they are written.
+names such as `order.placed` are also looked up exactly as they are written. A key
+such as `SHOP-12` is one word, and what a search names by its key, number or commit is read
+from its system and comes first, because few systems find a thing by its own key.
 
 Normalize source into versioned **entities**, not one graph node per lexical
 token. Preserve logical identity separately from a revision-specific occurrence.

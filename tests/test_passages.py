@@ -29,6 +29,9 @@ def test_a_question_becomes_the_words_that_matter():
     assert terms("OrderPlaced") == ["'orderplac':*", "'order':*", "'plac':*"]
     assert terms("is it the") == [] == terms("")
     assert terms("id 42") == ["'id'", "'42'"]
+    # A key is one word, although it is written with two.
+    assert terms("Why is SHOP-12 open?") == ["'shop' <-> '12'", "'open':*"]
+    assert terms("SHOP-12 of the shop") == ["'shop' <-> '12'", "'shop':*"]
     assert len(terms(" ".join(f"word{n}x" for n in range(99)))) == 16
 
 
