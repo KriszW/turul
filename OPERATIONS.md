@@ -201,20 +201,28 @@ docker compose up -d
 
 | Where | What | How long |
 | --- | --- | --- |
-| PostgreSQL | Requests, findings, graph locations, and **uncommitted files that people sent with a review** | `TURUL_RETENTION_DAYS`, 14 by default |
+| PostgreSQL | Questions as people wrote them, answers, review requests, findings, and **uncommitted files that people sent with a review** | `TURUL_RETENTION_DAYS`, 14 by default |
+| PostgreSQL | **The full text of repository files and documents**, for searching | Until no listing contained it for 30 days |
 | PostgreSQL | Linked accounts, encrypted with `vault.key` | Until unlinked or forgotten. Expired ones that cannot renew themselves go after a day. |
 | PostgreSQL | Usage of models, without names | Until you delete it |
 | MongoDB | Graphs and lists of changed files, without their text | `TURUL_RETENTION_DAYS` |
+| MongoDB | Everything a model was told for an answer, after the tokenizer. This has excerpts of tickets, mail, logs and telemetry. | `TURUL_RETENTION_DAYS` |
 
-Committed source, tickets, logs and telemetry are not stored. They are read again, with
-the reader's own accounts, whenever somebody opens them. Encrypt the disk and the backups
+The index has source code and documents exactly as they are, including names in them, so
+protect both databases like the repositories themselves. Encrypt the disk and the backups
 if your rules for source code require it.
+
+Tickets, mail, logs and telemetry are otherwise not stored. They are read again, with the
+reader's own accounts, whenever somebody opens them. What the tokens of an answer stand for
+is not stored either, only fingerprints that need `vault.key` (D74). The tokenizer can miss
+a name, so what a model was told can have personal data in it.
 
 ## Limits
 
 | Limit | Value |
 | --- | --- |
-| Unfinished reviews per person | 20 |
+| Unfinished questions and reviews per person | 20 |
+| Earlier answers that a question is told of | 3 |
 | Size of an analysed file | 1 MB |
 | Time to parse one file | 60 seconds |
 | Uncommitted files per review | 300 files, 5 million characters |
