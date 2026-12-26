@@ -1,4 +1,9 @@
 description: The order service, everything that uses it, and how it runs
+examples:
+  - Why are orders timing out since yesterday?
+  - What breaks when change 101 is deployed?
+  - Which services receive the OrderPlaced event?
+  - Why did the last build of the orders service fail?
 providers:
   - orders
   - shipping

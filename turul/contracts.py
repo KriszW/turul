@@ -113,6 +113,8 @@ class ModelSummary(Contract):
 class ProfileSummary(Contract):
     name: Slug
     description: str
+    # Questions to begin with.
+    examples: list[str] = Field(default_factory=list)
     # Everything it reads, with repositories that are only read for their documents.
     providers: list[Slug]
     # Answers questions. Without one the profile only finds things.

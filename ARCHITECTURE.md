@@ -119,7 +119,8 @@ under `providers`, `profiles` and `models` compose a workspace; e.g.
 `providers/app.yaml` defines `app`, referenced by `profiles/default.yaml`.
 A profile lists the providers it uses, and names one model or none (D86). Without a
 model it still offers lookups, context packs and `impact`. Role-specific profiles can
-share definitions.
+share definitions. `examples` lists questions that a client may suggest to people who have
+not asked anything yet.
 Keep configuration portable: locations, resource selectors, approved queries
 and model identifiers, never credentials. Bind jobs to the configuration
 revision. Reject duplicate or unknown references and ambiguous settings.

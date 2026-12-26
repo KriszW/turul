@@ -1,3 +1,5 @@
 description: The web shop and the order service behind it
+examples:
+  - How does the storefront place an order?
 providers: [storefront, orders, tickets, pipelines]
 model: primary

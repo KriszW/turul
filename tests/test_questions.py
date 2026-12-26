@@ -2,8 +2,10 @@
 
 import json
 import os
+from pathlib import Path
 
 import pytest
+import yaml
 
 from lab import tasks
 from lab.labels import TASKS
@@ -27,6 +29,14 @@ def item(text, place="docs/a.md", source="orders"):
     return Item(
         kind="file", source=source, title="A", place=place, text=text, open=Lookup(tool="open")
     )
+
+
+def test_the_lab_only_suggests_questions_that_it_can_answer():
+    known = {question.ask for question in load_questions() if question.needs}
+    folder = Path(__file__).parent.parent / "lab" / "context" / "profiles"
+    for path in folder.glob("*.yaml"):
+        profile = yaml.safe_load(path.read_text("utf-8"))
+        assert set(profile.get("examples", [])) <= known, path.name
 
 
 @pytest.mark.integration

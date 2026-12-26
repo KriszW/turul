@@ -1,4 +1,9 @@
 description: Everything about the shop, for questions of any kind
+examples:
+  - Why may only staff cancel an order?
+  - What is the refund deadline?
+  - Is anything broken in production right now?
+  - What breaks when change 101 is deployed?
 providers:
   - orders
   - shipping

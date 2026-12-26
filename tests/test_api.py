@@ -184,6 +184,8 @@ def test_profiles_name_the_accounts_that_are_still_missing(api):
     assert found["operations"]["missing_accounts"] == ["personal"]
     assert found["operations"]["model"]["name"] == "personal"
     assert found["rules-only"]["model"] is None
+    assert "Why may only staff cancel an order?" in found["company"]["examples"]
+    assert found["rules-only"]["examples"] == []
     bob = {item["name"]: item for item in api.get("/v1/profiles", "bob").json()}
     assert bob["rules-only"]["missing_accounts"] == ["orders", "shipping", "storefront"]
 

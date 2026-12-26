@@ -1,4 +1,8 @@
 description: Code, tickets, documents and mail around the shop, for questions of any kind
+# Suggested to people who have not asked anything yet.
+examples:
+  - Why may only staff cancel an order?
+  - Which services receive the OrderPlaced event?
 providers:
   - orders
   - shipping

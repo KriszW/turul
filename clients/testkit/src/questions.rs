@@ -12,6 +12,12 @@ pub const FOLLOWED: &str = "ad504196-ae7d-4e82-b193-4fc3ad306e54";
 pub const UNANSWERED: &str = "be6152a7-bf8e-4f93-82a4-50d4be417f65";
 pub const HIDDEN: &str = "cf7263b8-c09f-40a4-93b5-61e5cf528076";
 
+/// What the pretend Turul suggests to ask. The second one is hostile.
+pub const EXAMPLES: [&str; 2] = [
+    "Why may only staff cancel an order?",
+    "What does \u{202e}evil\u{202c} mean?",
+];
+
 const NOTHING: &str = "there is no such thing here, or it is not visible to you";
 
 pub(crate) fn api(world: &mut World, request: &Request, parts: &[&str]) -> Answer {

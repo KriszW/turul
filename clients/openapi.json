@@ -1136,6 +1136,13 @@
             "title": "Description",
             "type": "string"
           },
+          "examples": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Examples",
+            "type": "array"
+          },
           "missing_accounts": {
             "items": {
               "pattern": "^[a-z][a-z0-9-]{0,47}$",

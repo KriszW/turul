@@ -1,4 +1,8 @@
 description: Orders and shipping in production, with clouds, cluster, logs and metrics
+examples:
+  - Is anything broken in production right now?
+  - Which version of the order service runs in production?
+  - How many requests to the order service failed in the last day?
 providers:
   - orders
   - shipping

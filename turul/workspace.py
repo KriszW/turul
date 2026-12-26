@@ -6,10 +6,10 @@ import hashlib
 import json
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import yaml
-from pydantic import Field, TypeAdapter, ValidationError, model_validator
+from pydantic import Field, StringConstraints, TypeAdapter, ValidationError, model_validator
 
 from .contracts import Contract, Slug
 from .errors import Invalid
@@ -17,6 +17,12 @@ from .providers import provider_kinds
 from .providers.sdk import Options, Provider, SourceProvider
 
 MAX_FILE = 256_000
+
+# A question on one line, short enough for a button.
+Example = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=200, pattern=r"^[^\r\n]*$"),
+]
 
 
 class Workspace(Contract):
@@ -76,6 +82,8 @@ class ModelFile(Contract):
 
 class ProfileFile(Contract):
     description: str = Field(default="", max_length=300)
+    # Questions that it answers well. Whoever may use the profile gets them as suggestions.
+    examples: list[Example] = Field(default_factory=list, max_length=6)
     # What it reads. People need their own access to everything here.
     providers: list[Slug] = Field(min_length=1, max_length=50)
     # Answers questions. Without one the profile only finds things.

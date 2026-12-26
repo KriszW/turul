@@ -151,6 +151,9 @@ answers! {
     ProfileSummary {
         name: Text,
         description: Text,
+        /// Questions to begin with. An older server does not send any.
+        #[serde(default)]
+        examples: Vec<Text>,
         providers: Vec<Text>,
         /// Answers questions. Without one, things can only be looked up.
         model: Option<ModelSummary>,

@@ -382,7 +382,12 @@ fn world() -> World {
     };
     let model = |name: &str| json!({"name": name, "sdk": "anthropic", "model": "model-1"});
     let profile = |name: &str, description: &str, model: Value| {
-        json!({"name": name, "description": description, "model": model,
+        let examples = if model.is_null() {
+            json!([])
+        } else {
+            json!(questions::EXAMPLES)
+        };
+        json!({"name": name, "description": description, "examples": examples, "model": model,
             "providers": ["orders", "storefront", "tickets", "builds"], "missing_accounts": []})
     };
     World {
