@@ -151,11 +151,7 @@ answers! {
     ProfileSummary {
         name: Text,
         description: Text,
-        source: Text,
-        related: Vec<Text>,
-        context: Vec<Text>,
-        reviewers: Vec<ModelSummary>,
-        verifier: Option<ModelSummary>,
+        providers: Vec<Text>,
         /// Answers questions. Without one, things can only be looked up.
         model: Option<ModelSummary>,
         missing_accounts: Vec<Text>,

@@ -30,7 +30,6 @@ def test_the_lab_context_composes_and_has_a_stable_revision(folder):
     names = {"backend", "company", "frontend", "operations", "rules-only"}
     assert set(context.profiles) == names
     assert "orders" in context.profile_providers("backend")
-    assert context.profile_models("operations") == ["primary", "personal", "second"]
     models = {name: profile.model for name, profile in context.profiles.items()}
     assert models["operations"] == "personal" and models["rules-only"] is None
     assert load_context(folder, allow, production=True).revision == context.revision
@@ -40,11 +39,9 @@ def test_the_lab_context_composes_and_has_a_stable_revision(folder):
 
 
 def test_a_document_provider_adds_its_source_to_the_required_grants(folder):
-    (folder / "profiles" / "docs-only.yaml").write_text(
-        "source: storefront\ncontext: [docs]\n", "utf-8"
-    )
+    (folder / "profiles" / "docs-only.yaml").write_text("providers: [docs, storefront]\n", "utf-8")
     context = load_context(folder, allow, production=True)
-    assert context.profile_providers("docs-only") == ["storefront", "docs", "orders"]
+    assert context.profile_providers("docs-only") == ["docs", "storefront", "orders"]
 
 
 PAGE = f"page_url: {BASE}/page, token_url: {BASE}/token, client_id: x"
@@ -63,13 +60,13 @@ GITHUB = f"kind: github\noptions: {{endpoint: {BASE}, repository: shop/orders}}\
         ("providers/orders.yaml", "kind: git\noptions: {path: /srv}\n", "development only"),
         ("providers/orders.yaml", "a: &x {b: 1}\nc: {<<: *x}\n", "merge keys"),
         ("providers/orders.yaml", "kind: !!python/object:os.system x\n", "not valid YAML"),
-        ("profiles/backend.yaml", "source: missing\n", "unknown provider"),
-        ("profiles/backend.yaml", "source: tickets\n", "does not supply snapshot"),
-        ("profiles/backend.yaml", "source: orders\ncontext: [shipping]\n", "does not supply"),
-        ("profiles/backend.yaml", "source: orders\nrelated: [orders]\n", "twice"),
-        ("profiles/backend.yaml", "source: orders\nreviewers: [nobody]\n", "unknown model"),
-        ("profiles/backend.yaml", "source: orders\nmodel: nobody\n", "unknown model"),
-        ("profiles/backend.yaml", "source: orders\nallow: everything\n", "allow"),
+        ("profiles/backend.yaml", "providers: [missing]\n", "unknown provider"),
+        ("profiles/backend.yaml", "providers: []\n", "at least 1"),
+        ("profiles/backend.yaml", "model: primary\n", "providers"),
+        ("profiles/backend.yaml", "providers: [orders, orders]\n", "twice"),
+        ("profiles/backend.yaml", "providers: [primary]\n", "unknown provider"),
+        ("profiles/backend.yaml", "providers: [orders]\nmodel: nobody\n", "unknown model"),
+        ("profiles/backend.yaml", "providers: [orders]\nallow: everything\n", "allow"),
         ("providers/orders.yaml", GITHUB + "{token_url: x, client_id: x}\n", "either"),
         ("providers/orders.yaml", GITHUB + f"{{{PAGE}, device_url: x}}\n", "either"),
         ("providers/orders.yaml", GITHUB + f"{{{PAGE}, client_secret: abc}}\n", "client_secret"),

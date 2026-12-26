@@ -1,7 +1,14 @@
-description: Order service changes with cloud, cluster and telemetry context
-source: orders
-related: [shipping]
-context: [handbook, cluster, charts, releases, aws, azure, gcp, logs, metrics]
-reviewers: [primary, personal]
-verifier: second
+description: Orders and shipping in production, with clouds, cluster, logs and metrics
+providers:
+  - orders
+  - shipping
+  - handbook
+  - cluster
+  - charts
+  - releases
+  - aws
+  - azure
+  - gcp
+  - logs
+  - metrics
 model: personal

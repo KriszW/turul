@@ -123,19 +123,11 @@ fn names(names: &[Text]) -> String {
 impl ProfileSummary {
     /// What it reads and who answers questions.
     pub fn about(&self) -> String {
-        let sources = std::iter::once(&self.source);
-        let sources = sources.chain(&self.related).chain(&self.context);
-        let mut seen = Vec::new();
-        for source in sources.map(Text::line).filter(|name| !name.is_empty()) {
-            if !seen.contains(&source) {
-                seen.push(source);
-            }
-        }
         let answers = match &self.model {
             Some(model) => format!("{} answers", model.name.line()),
             None => "no model answers questions".to_owned(),
         };
-        format!("Reads {}; {answers}.", seen.join(", "))
+        format!("Reads {}; {answers}.", names(&self.providers))
     }
 
     /// Says so when it cannot read everything yet.

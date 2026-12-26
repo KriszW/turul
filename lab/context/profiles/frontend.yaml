@@ -1,7 +1,3 @@
-description: Storefront changes against the order API
-source: storefront
-related: [orders]
-context: [tickets, pipelines]
-reviewers: [primary]
-verifier: second
+description: The web shop and the order service behind it
+providers: [storefront, orders, tickets, pipelines]
 model: primary

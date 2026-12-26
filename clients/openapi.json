@@ -1072,14 +1072,6 @@
       "ProfileSummary": {
         "additionalProperties": false,
         "properties": {
-          "context": {
-            "items": {
-              "pattern": "^[a-z][a-z0-9-]{0,47}$",
-              "type": "string"
-            },
-            "title": "Context",
-            "type": "array"
-          },
           "description": {
             "title": "Description",
             "type": "string"
@@ -1107,45 +1099,19 @@
             "title": "Name",
             "type": "string"
           },
-          "related": {
+          "providers": {
             "items": {
               "pattern": "^[a-z][a-z0-9-]{0,47}$",
               "type": "string"
             },
-            "title": "Related",
+            "title": "Providers",
             "type": "array"
-          },
-          "reviewers": {
-            "items": {
-              "$ref": "#/components/schemas/ModelSummary"
-            },
-            "title": "Reviewers",
-            "type": "array"
-          },
-          "source": {
-            "pattern": "^[a-z][a-z0-9-]{0,47}$",
-            "title": "Source",
-            "type": "string"
-          },
-          "verifier": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ModelSummary"
-              },
-              {
-                "type": "null"
-              }
-            ]
           }
         },
         "required": [
           "name",
           "description",
-          "source",
-          "related",
-          "context",
-          "reviewers",
-          "verifier",
+          "providers",
           "model",
           "missing_accounts"
         ],

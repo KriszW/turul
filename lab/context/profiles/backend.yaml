@@ -1,7 +1,16 @@
-description: Order service changes, with every consumer and the production picture
-source: orders
-related: [shipping, storefront, ledger, notifications, search]
-context: [tickets, boards, docs, builds, releases, cluster, metrics]
-reviewers: [primary]
-verifier: second
+description: The order service, everything that uses it, and how it runs
+providers:
+  - orders
+  - shipping
+  - storefront
+  - ledger
+  - notifications
+  - search
+  - tickets
+  - boards
+  - docs
+  - builds
+  - releases
+  - cluster
+  - metrics
 model: primary

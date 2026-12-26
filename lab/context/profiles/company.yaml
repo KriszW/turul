@@ -1,7 +1,11 @@
 description: Everything about the shop, for questions of any kind
-source: orders
-related: [shipping, storefront, ledger, notifications, search]
-context:
+providers:
+  - orders
+  - shipping
+  - storefront
+  - ledger
+  - notifications
+  - search
   - tickets
   - boards
   - handbook
@@ -19,5 +23,4 @@ context:
   - support
   - campaigns
   - suppliers
-reviewers: [primary]
 model: primary

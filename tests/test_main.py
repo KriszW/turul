@@ -42,8 +42,7 @@ def server(tmp_path, monkeypatch, capsys):
     )
     secrets = tmp_path / "secrets"
     secrets.mkdir()
-    for name in ("primary", "second"):
-        (secrets / name).write_text("model-key-value\n", "utf-8")
+    (secrets / "primary").write_text("model-key-value\n", "utf-8")
     sign_ins = tmp_path / "sign-ins"
     sign_ins.mkdir()
     for name in ("campaigns", "gcp"):
@@ -101,9 +100,9 @@ def test_every_part_of_the_configuration_is_checked(server):
     unknown = {"version": 1, "grants": [{"subject": "alice", "profiles": ["nothing"]}]}
     (folder / "other.yaml").write_text(yaml.safe_dump(unknown), "utf-8")
     fails("'alice' names unknown nothing", GRANTS=folder / "other.yaml")
-    (folder / "secrets" / "second").unlink()
-    fails("no readable file 'second'", GRANTS=folder / "grants.yaml")
-    (folder / "secrets" / "second").write_text("model-key-value", "utf-8")
+    (folder / "secrets" / "primary").unlink()
+    fails("no readable file 'primary'", GRANTS=folder / "grants.yaml")
+    (folder / "secrets" / "primary").write_text("model-key-value", "utf-8")
     (folder / "sign-ins" / "gcp").write_text(f"{SECRET} {SECRET}", "utf-8")
     fails("the client secret for the sign-in of 'gcp' is empty or malformed")
     (folder / "sign-ins" / "gcp").unlink()

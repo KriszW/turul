@@ -1,4 +1,4 @@
-# Paid by the operator: its key is the file "reviewer" in the folder of model keys.
+# Paid by the operator: its key is the file "claude" in the folder of model keys.
 # Prices in USD per million tokens only annotate the usage report. They decide nothing.
 sdk: anthropic
 model: claude-sonnet-5

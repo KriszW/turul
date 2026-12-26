@@ -381,11 +381,9 @@ fn world() -> World {
             "linked": false, "expires_at": null, "renewable": false, "sign_in": sign_in})
     };
     let model = |name: &str| json!({"name": name, "sdk": "anthropic", "model": "model-1"});
-    let profile = |name: &str, description: &str, reviewers: Value, verifier: Value| {
-        json!({"name": name, "description": description, "source": "orders",
-            "related": ["storefront"], "context": ["tickets", "builds"],
-            "model": if verifier.is_null() { Value::Null } else { model("primary") },
-            "reviewers": reviewers, "verifier": verifier, "missing_accounts": []})
+    let profile = |name: &str, description: &str, model: Value| {
+        json!({"name": name, "description": description, "model": model,
+            "providers": ["orders", "storefront", "tickets", "builds"], "missing_accounts": []})
     };
     World {
         consent: Consent::Agree,
@@ -402,15 +400,9 @@ fn world() -> World {
             profile(
                 "backend",
                 "Order service and everything that calls it",
-                json!([model("reviewer")]),
-                model("verifier"),
+                model("primary"),
             ),
-            profile(
-                "rules-only",
-                "Rules without a model",
-                json!([]),
-                Value::Null,
-            ),
+            profile("rules-only", "Rules without a model", Value::Null),
         ],
         questions: questions::history(),
         agents: BTreeSet::new(),

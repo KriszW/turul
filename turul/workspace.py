@@ -76,11 +76,8 @@ class ModelFile(Contract):
 
 class ProfileFile(Contract):
     description: str = Field(default="", max_length=300)
-    source: Slug
-    related: list[Slug] = Field(default_factory=list, max_length=20)
-    context: list[Slug] = Field(default_factory=list, max_length=20)
-    reviewers: list[Slug] = Field(default_factory=list, max_length=5)
-    verifier: Slug | None = None
+    # What it reads. People need their own access to everything here.
+    providers: list[Slug] = Field(min_length=1, max_length=50)
     # Answers questions. Without one the profile only finds things.
     model: Slug | None = None
     exclude: list[str] = Field(default_factory=list, max_length=100)
@@ -116,18 +113,9 @@ class Context(Contract):
 
     def profile_providers(self, name: str) -> list[str]:
         """Every provider a profile reads, including sources behind document providers."""
-        profile = self.profiles[name]
-        names = [profile.source, *profile.related, *profile.context]
-        for item in profile.context:
-            backing = getattr(self.providers[item].options, "source", None)
-            if backing:
-                names.append(backing)
-        return list(dict.fromkeys(names))
-
-    def profile_models(self, name: str) -> list[str]:
-        profile = self.profiles[name]
-        names = [*profile.reviewers, *([profile.verifier] if profile.verifier else [])]
-        return list(dict.fromkeys(names))
+        names = self.profiles[name].providers
+        backing = [getattr(self.providers[item].options, "source", None) for item in names]
+        return list(dict.fromkeys([*names, *filter(None, backing)]))
 
     @property
     def names(self) -> list[str]:
@@ -263,26 +251,15 @@ def _check_profile(
     providers: dict[str, ProviderDefinition],
     models: dict[str, ModelFile],
 ) -> None:
-    names = [profile.source, *profile.related, *profile.context]
-    if len(names) != len(set(names)):
+    if len(profile.providers) != len(set(profile.providers)):
         raise Invalid(f"{where}: a provider is referenced twice")
-    if len(profile.reviewers) != len(set(profile.reviewers)):
-        raise Invalid(f"{where}: a reviewer is referenced twice")
-    for name, wanted in [
-        (profile.source, "snapshot"),
-        *((item, "snapshot") for item in profile.related),
-        *((item, "facts") for item in profile.context),
-    ]:
+    for name in profile.providers:
         if name not in providers:
             raise Invalid(f"{where}: unknown provider '{name}'")
-        if providers[name].adapter.capability != wanted:
-            raise Invalid(f"{where}: '{name}' cannot be used here, it does not supply {wanted}")
-    for name in profile.context:
         backing = getattr(providers[name].options, "source", None)
         if backing and (
             backing not in providers or not issubclass(providers[backing].adapter, SourceProvider)
         ):
             raise Invalid(f"{where}: '{name}' refers to an unknown source")
-    for name in filter(None, [*profile.reviewers, profile.verifier, profile.model]):
-        if name not in models:
-            raise Invalid(f"{where}: unknown model '{name}'")
+    if profile.model and profile.model not in models:
+        raise Invalid(f"{where}: unknown model '{profile.model}'")

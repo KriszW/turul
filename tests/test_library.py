@@ -175,18 +175,26 @@ def test_one_very_long_line_can_be_stored_and_found(world, library):
 
 def test_a_profile_decides_what_is_looked_at(world, library):
     world.commit("orders", {"legacy/old.cs": b"// zebra\n", "docs/z.md": b"zebra\n"})
-    world.edit("profiles/backend.yaml", "source: orders", "source: orders\nexclude: [legacy/**]")
+    world.edit("profiles/backend.yaml", "providers:", "exclude: [legacy/**]\nproviders:")
     found = library()
     assert places(found.search("zebra")) == [("orders", "docs/z.md")]
     assert found.find("legacy", ["orders"]) == []
 
 
-def test_a_source_behind_documents_is_limited_to_them(world, library):
-    world.edit("profiles/frontend.yaml", "related: [orders]\ncontext: [", "context: [docs, ")
+@pytest.mark.parametrize("listed_as", ["storefront, docs", "docs, storefront"])
+def test_a_source_behind_documents_is_limited_to_them(world, library, listed_as):
+    world.edit("profiles/frontend.yaml", "storefront, orders", listed_as)
     found = library(profile="frontend")
     listed = {path for source, path in found.documents if source == "orders"}
     assert listed == {"docs/ordering.md"}
     assert {"orders", "storefront"} == set(found.contributors)
+
+
+@pytest.mark.parametrize("listed_as", ["orders, docs", "docs, orders"])
+def test_a_listed_source_is_read_completely(world, library, listed_as):
+    world.edit("profiles/frontend.yaml", "storefront, orders", listed_as)
+    listed = {path for source, path in library(profile="frontend").documents if source == "orders"}
+    assert {"docs/ordering.md", "src/OrderStore.cs"} <= listed
 
 
 def test_documents_outside_repositories_are_found_the_same_way(world, library):

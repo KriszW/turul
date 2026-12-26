@@ -176,6 +176,17 @@ def test_systems_that_are_not_for_models_are_not_for_agents(api):
     assert api.look("open", reference="SHOP-12").json()["items"]
 
 
+def test_an_agent_can_prepare_without_a_repository(api):
+    listed = "[storefront, orders, tickets, pipelines]"
+    api.world.edit("profiles/frontend.yaml", listed, "[handbook, tickets, support]")
+    api.serve()
+    agent = Agent(api, profile="frontend")
+    given = agent.context(CANCEL)
+    assert "SHOP-12" in places(given) and given["gaps"] == []
+    given = agent.look("impact", reference="change 102")
+    assert given["evidence"] == [] and given["gaps"] == ["there is no repository here"]
+
+
 def test_an_agent_learns_what_it_can_ask(agent):
     report = agent("sources").json()
     found = {item["name"]: item for item in report["sources"]}

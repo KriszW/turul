@@ -521,26 +521,10 @@ pub fn profiles(client: &Client, json: bool) -> Result<()> {
             output::BOLD,
             profile.description.line()
         );
-        text += &format!("  Reviews    {}\n", profile.source.line());
-        if !profile.related.is_empty() {
-            text += &format!("  Related    {}\n", join(&profile.related));
-        }
-        if !profile.context.is_empty() {
-            text += &format!("  Context    {}\n", join(&profile.context));
-        }
-        let models = profile.reviewers.iter().chain(&profile.verifier);
-        let models: Vec<_> = models.map(|model| model.model.line()).collect();
-        text += &format!(
-            "  Models     {}\n",
-            if models.is_empty() {
-                "none, only the built-in rules".to_owned()
-            } else {
-                models.join(", ")
-            }
-        );
+        text += &format!("  Reads      {}\n", join(&profile.providers));
         let model = profile.model.as_ref().map(|model| model.model.line());
-        let nobody = || "no model, things can only be looked up".to_owned();
-        text += &format!("  Questions  {}\n", model.unwrap_or_else(nobody));
+        let nobody = || "none, things can only be looked up".to_owned();
+        text += &format!("  Model      {}\n", model.unwrap_or_else(nobody));
         if !profile.missing_accounts.is_empty() {
             text += &format!("  Not linked {}\n", join(&profile.missing_accounts));
         }

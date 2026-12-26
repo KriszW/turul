@@ -215,6 +215,16 @@ class Desk:
             and (not families or adapter.family in families)
         ]
 
+    def _repositories(self, lookup: Lookup) -> list[str]:
+        """The repositories a lookup is about. A profile does not need to have any."""
+        if names := self._able(lookup, SourceProvider):
+            return names
+        raise Invalid(
+            "none of these sources is a repository"
+            if lookup.sources
+            else "there is no repository here"
+        )
+
     # --- looking up ---------------------------------------------------------------------
 
     def run(self, lookups: Sequence[Lookup]) -> list[Found]:
@@ -545,7 +555,7 @@ class Desk:
             return self._relations
 
     def _related(self, lookup: Lookup) -> Found:
-        names = self._able(lookup, SourceProvider)
+        names = self._repositories(lookup)
         relations = self._connected()
         if lookup.about.strip():
             links = relations.about(lookup.about)
@@ -609,7 +619,7 @@ class Desk:
         gaps: list[str] = []
         for index, named_change in enumerate(wanted):
             place = [named_change.source] if named_change.source else lookup.sources
-            names = self._able(Lookup(tool="impact", sources=place), SourceProvider)
+            names = self._repositories(Lookup(tool="impact", sources=place))
             revision = "" if index else lookup.revision.strip()
             work = pending if index == 0 else {}
             found, missing = self._change(names, named_change, revision, bool(work))
@@ -681,7 +691,7 @@ class Desk:
     # --- history and state --------------------------------------------------------------
 
     def _history(self, lookup: Lookup) -> Found:
-        names = self._able(lookup, SourceProvider)
+        names = self._repositories(lookup)
         path = lookup.reference.strip()
         if path:
             documents = self._documents(path, names)

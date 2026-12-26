@@ -269,11 +269,7 @@ def profiles(server: Server, person: Person) -> list[ProfileSummary]:
             ProfileSummary(
                 name=name,
                 description=profile.description,
-                source=profile.source,
-                related=profile.related,
-                context=profile.context,
-                reviewers=[model(item) for item in profile.reviewers],
-                verifier=model(profile.verifier) if profile.verifier else None,
+                providers=context.profile_providers(name),
                 model=model(profile.model) if profile.model else None,
                 missing_accounts=[item for item in server.uses(name) if item in missing],
             )

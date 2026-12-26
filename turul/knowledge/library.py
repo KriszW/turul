@@ -354,17 +354,14 @@ class Library:
 
 def _scopes(context: Context, profile: str) -> dict[str, list[str] | None]:
     """What to list. A source used only for its documents is limited to those."""
-    chosen = context.profiles[profile]
+    chosen = [context.providers[name] for name in context.profiles[profile].providers]
     found: dict[str, list[str] | None] = {
-        name: None for name in dict.fromkeys([chosen.source, *chosen.related])
+        item.name: None for item in chosen if issubclass(item.adapter, Shelf)
     }
-    for name in chosen.context:
-        options = context.providers[name].options
-        if issubclass(context.providers[name].adapter, Shelf):
-            found[name] = None
-        backing = getattr(options, "source", None)
+    for item in chosen:
+        backing = getattr(item.options, "source", None)
         if backing and found.get(backing, ()) is not None:
-            found[backing] = [*(found.get(backing) or ()), *getattr(options, "paths", ())]
+            found[backing] = [*(found.get(backing) or ()), *getattr(item.options, "paths", ())]
     return found
 
 

@@ -1,4 +1,13 @@
-description: Tickets, documents and mail around the shop
-source: orders
-related: [shipping, storefront]
-context: [tickets, handbook, decisions, mail, newsletter, support, suppliers]
+description: Code, tickets, documents and mail around the shop, for questions of any kind
+providers:
+  - orders
+  - shipping
+  - storefront
+  - tickets
+  - handbook
+  - decisions
+  - mail
+  - newsletter
+  - support
+  - suppliers
+model: claude

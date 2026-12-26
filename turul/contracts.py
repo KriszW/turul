@@ -113,11 +113,8 @@ class ModelSummary(Contract):
 class ProfileSummary(Contract):
     name: Slug
     description: str
-    source: Slug
-    related: list[Slug]
-    context: list[Slug]
-    reviewers: list[ModelSummary]
-    verifier: ModelSummary | None
+    # Everything it reads, with repositories that are only read for their documents.
+    providers: list[Slug]
     # Answers questions. Without one the profile only finds things.
     model: ModelSummary | None
     # Of everything above. A question can be asked when the account of its model is linked;

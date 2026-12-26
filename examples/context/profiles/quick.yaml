@@ -1,3 +1,4 @@
-description: Deterministic checks only. Nothing is sent to a model.
-source: orders
-related: [shipping, storefront]
+# Without a model nobody can ask questions, but searching, comparing changes with
+# "turul impact" and the context for coding agents all work.
+description: Repositories only, and nothing is sent to a model of this server
+providers: [orders, shipping, storefront]

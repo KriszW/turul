@@ -367,6 +367,28 @@ def test_problems_come_first_in_how_things_are(desk):
     assert nothing.items == [] and "no source" in nothing.gaps[0]
 
 
+def test_a_profile_does_not_need_a_repository(world, desk):
+    listed = "[storefront, orders, tickets, pipelines]"
+    world.edit("profiles/frontend.yaml", listed, "[handbook, tickets, suppliers]")
+    found = desk(profile="frontend")
+    sources, gaps = found.sources()
+    assert [source.name for source in sources] == ["handbook", "tickets", "suppliers"]
+    assert gaps == []
+    assert not {"related", "impact", "history"} & {tool for s in sources for tool in s.tools}
+    assert ("tickets", "SHOP-15") in places(look(found, "search", about="SHOP-15"))
+    for tool, values in (
+        ("related", {"about": "OrderPlaced"}),
+        ("history", {"about": "cancel"}),
+        ("impact", {"reference": "change 102"}),
+    ):
+        nothing = look(found, tool, **values)
+        assert nothing.items == [] and nothing.mistaken
+        assert nothing.gaps == ["there is no repository here"]
+        named = look(desk(), tool, sources=["tickets"], **values)
+        assert named.items == [] and named.gaps == ["none of these sources is a repository"]
+    assert found.gaps == []
+
+
 # --- rows -------------------------------------------------------------------------------
 
 

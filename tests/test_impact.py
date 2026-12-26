@@ -214,7 +214,7 @@ def test_uncommitted_files_can_go_on_top_of_a_change(world, desk):
 
 
 def test_uncommitted_files_that_a_profile_leaves_out_are_left_out(world, desk):
-    world.edit("profiles/rules-only.yaml", "source: orders", "source: orders\nexclude: [vendor/**]")
+    world.edit("profiles/rules-only.yaml", "providers:", "exclude: [vendor/**]\nproviders:")
     pending = {"vendor/Lib.cs": "class Lib {}", "src/New.cs": "class New {}"}
     found = compare(desk(profile="rules-only"), "main in orders", pending)
     assert set(diffs(found)) == {"src/New.cs"} and "New" in rows(found)
@@ -231,7 +231,7 @@ def test_files_that_cannot_be_read_are_named_and_break_nothing(world, desk):
         "vendor/Lib.cs": b"class Lib {}",
     }
     world.commit("orders", files, change=103)
-    world.edit("profiles/rules-only.yaml", "source: orders", "source: orders\nexclude: [vendor/**]")
+    world.edit("profiles/rules-only.yaml", "providers:", "exclude: [vendor/**]\nproviders:")
     found = compare(desk(profile="rules-only"), "change 103")
     said = "\n".join(found.gaps)
     assert "src/Generated.cs is too large or not text" in said
@@ -256,7 +256,8 @@ def test_what_does_not_exist_is_not_found(desk):
     ("reference", "said"),
     [
         ("change 101 in nowhere", "no such source"),
-        ("change 101 in tickets", "change 101 is not here"),
+        ("change 101 in tickets", "none of these sources is a repository"),
+        ("change 999 in orders", "change 999 is not here"),
         ("main", "several sources have branch main"),
         ("change 101, change 102", "only one change for each source"),
     ],

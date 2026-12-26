@@ -1,3 +1,2 @@
-description: Deterministic checks without any model
-source: orders
-related: [shipping, storefront]
+description: Three repositories without a model, to find things and to compare changes
+providers: [orders, shipping, storefront]

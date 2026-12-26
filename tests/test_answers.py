@@ -258,6 +258,16 @@ def test_a_profile_without_a_model_answers_nothing(lab):
     assert not lab.model_requests()
 
 
+def test_a_profile_without_a_repository_answers_from_mail_and_tickets(lab):
+    listed = "[storefront, orders, tickets, pipelines]"
+    lab.world.edit("profiles/frontend.yaml", listed, "[handbook, tickets, mail]")
+    lab.worker = lab.new_worker()
+    done = lab.ask(DEADLINE, "frontend")
+    assert (done.state, done.failure) == ("completed", None)
+    assert "30 days after the delivery" in said(done)[0] and done.answer.gaps == []
+    assert {item.source for item in done.answer.citations} == {"mail", "tickets"}
+
+
 def test_a_model_can_run_on_the_account_of_who_asks(lab):
     lab.sim.requests.clear()
     refused = lab.ask(WHY, "operations")

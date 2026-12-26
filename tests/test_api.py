@@ -178,14 +178,12 @@ def test_people_see_only_what_they_were_granted(api):
 def test_profiles_name_the_accounts_that_are_still_missing(api):
     found = {item["name"]: item for item in api.get("/v1/profiles").json()}
     assert found["backend"]["missing_accounts"] == []
-    assert found["backend"]["reviewers"] == [
-        {"name": "primary", "sdk": "anthropic", "model": "claude-sonnet-5"}
-    ]
-    assert found["backend"]["model"]["name"] == "primary"
+    primary = {"name": "primary", "sdk": "anthropic", "model": "claude-sonnet-5"}
+    assert found["backend"]["model"] == primary
+    assert found["frontend"]["providers"] == ["storefront", "orders", "tickets", "pipelines"]
     assert found["operations"]["missing_accounts"] == ["personal"]
     assert found["operations"]["model"]["name"] == "personal"
     assert found["rules-only"]["model"] is None
-    assert found["rules-only"]["verifier"] is None
     bob = {item["name"]: item for item in api.get("/v1/profiles", "bob").json()}
     assert bob["rules-only"]["missing_accounts"] == ["orders", "shipping", "storefront"]
 

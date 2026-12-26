@@ -1,6 +1,3 @@
-description: Order service changes with the production picture
-source: orders
-related: [shipping]
-context: [cluster, charts, aws, azure, gcp, logs, metrics]
-reviewers: [reviewer]
-verifier: verifier
+description: Orders and shipping in production, with clouds, cluster, logs and metrics
+providers: [orders, shipping, cluster, charts, aws, azure, gcp, logs, metrics]
+model: claude
