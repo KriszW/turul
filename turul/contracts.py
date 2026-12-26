@@ -459,6 +459,8 @@ class Item(Contract):
     code: bool = Field(default=False, exclude=True)
     # The sources it also says something about, such as the other end of a relationship.
     also: list[Slug] = Field(default_factory=list, exclude=True)
+    # Something is broken there right now.
+    problem: bool = Field(default=False, exclude=True)
 
 
 class Found(Contract):
@@ -522,8 +524,8 @@ class Detail(Contract):
     value: Cell
 
 
-class Shown(Citation):
-    """Everything a model was told about one item, after the tokenizer."""
+class Told(Citation):
+    """Everything a model or a coding agent was told about one item, after the tokenizer."""
 
     step: int
     # A list, because two names can have the same token.
@@ -535,6 +537,11 @@ class Shown(Citation):
     columns: list[str] = Field(default_factory=list)
     rows: list[list[Cell]] = Field(default_factory=list)
     cut: bool = False
+
+
+class Shown(Told):
+    """What is kept of it, for the person."""
+
     # Shows it again, as it is then. It can have tokens.
     open: Lookup
 
@@ -706,6 +713,47 @@ class UsageTotal(Contract):
 class UsageReport(Contract):
     calls: list[UsageRow]
     totals: list[UsageTotal]
+
+
+# --- coding agents --------------------------------------------------------
+
+Room = Annotated[int, Field(ge=1_000, le=400_000)]
+
+
+class AgentLookup(Contract):
+    """One lookup of a coding agent. It can use the tokens and ids of its session."""
+
+    profile: Slug
+    # Chosen by the client. What tokens and ids stand for is kept as long as it is used.
+    session: UUID
+    lookup: Lookup
+    # How many characters the evidence may have.
+    most: Room = 40_000
+
+
+class ContextRequest(Contract):
+    """A task to prepare for: the key of a ticket, or what has to be done."""
+
+    profile: Slug
+    session: UUID
+    task: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=8000)]
+    most: Room = 40_000
+
+
+class Handed(Contract):
+    """Evidence for a coding agent, after the tokenizer. The best comes first."""
+
+    evidence: list[Told]
+    # Found as well, but there was no room. Their ids can be opened.
+    left_out: list[Citation] = Field(default_factory=list)
+    # How many more there are, whose titles had no room either.
+    omitted: int = 0
+    # What could not be read, or what is wrong with the lookup.
+    gaps: list[str] = Field(default_factory=list)
+    # There are more matches than these.
+    more: bool = False
+    # The first answer of this session. Tokens and ids from before it mean something else.
+    fresh: bool = False
 
 
 # --- agent-safe output ----------------------------------------------------

@@ -16,7 +16,8 @@ import json
 import os
 import sys
 import tempfile
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -120,8 +121,9 @@ def totals(scores: list[Score]) -> dict[str, Any]:
     }
 
 
-def in_the_shop(postgres: str, questions: list[Question]) -> list[Score]:
-    """Measure in a new database that is dropped at the end."""
+@contextmanager
+def shop(postgres: str, people: Iterable[str]) -> Iterator[Callable[[str, str], Desk]]:
+    """The desks of these people, in a new database that is dropped at the end."""
     name = f"turul_questions_{uuid4().hex[:12]}"
     url = psycopg.conninfo.make_conninfo(postgres, dbname=name)
     with psycopg.connect(postgres, autocommit=True) as connection:
@@ -132,19 +134,23 @@ def in_the_shop(postgres: str, questions: list[Question]) -> list[Score]:
         try:
             with tempfile.TemporaryDirectory() as folder:
                 world = World(Simulator(BASE), Path(folder), database)
-                everyone = {question.who for question in questions}
-                world.grant(*everyone)
+                world.grant(*people)
 
                 def desk_for(person: str, profile: str) -> Desk:
                     session = world.gate.session(world.link(person).owner, world.context)
                     return Desk(session, world.context, profile, Files(database), for_models=True)
 
-                return measure(questions, desk_for)
+                yield desk_for
         finally:
             database.close()
     finally:
         with psycopg.connect(postgres, autocommit=True) as connection:
             connection.execute(f'drop database "{name}" with (force)')
+
+
+def in_the_shop(postgres: str, questions: list[Question]) -> list[Score]:
+    with shop(postgres, {question.who for question in questions}) as desk_for:
+        return measure(questions, desk_for)
 
 
 def main(arguments: list[str] | None = None) -> int:

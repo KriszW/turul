@@ -5,6 +5,8 @@ import os
 
 import pytest
 
+from lab import tasks
+from lab.labels import TASKS
 from lab.questions import (
     Need,
     Question,
@@ -58,7 +60,41 @@ def test_the_command_reports_and_fails_on_a_miss(tmp_path, capsys):
     assert json.loads(capsys.readouterr().out)["totals"]["missed"] == 1
 
 
-def test_the_command_needs_a_database(monkeypatch, capsys):
+@pytest.mark.integration
+@pytest.mark.skipif(*needs_databases[1].args, **needs_databases[1].kwargs)
+def test_the_context_of_a_task_has_what_it_needs():
+    labelled = load_questions(TASKS)
+    scores = tasks.in_the_shop(POSTGRES, labelled)
+    summary = tasks.totals(scores)
+    assert summary["tasks"] >= 12 and summary["needed"] >= 30
+    assert (summary["missed"], summary["leaked"]) == (0, 0), scores
+    # What is written around the evidence is not counted, so there is a little on top.
+    assert all(item.size < task.most * 1.5 for item, task in zip(scores, labelled, strict=True))
+    # There is nothing about it, and that is what the agent is told.
+    assert scores[-1].found == 0
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(*needs_databases[1].args, **needs_databases[1].kwargs)
+def test_the_command_for_tasks_reports_and_fails_on_a_miss(tmp_path, capsys):
+    labels = tmp_path / "tasks.yaml"
+    labels.write_text(
+        "- ask: SHOP-12\n"
+        "  needs:\n"
+        "    - {in: tickets SHOP-12, says: a rule that nobody wrote, so: Everybody.}\n"
+        "  never: [The link has to go]\n",
+        "utf-8",
+    )
+    common = ["--postgres", POSTGRES, "--tasks", str(labels)]
+    assert tasks.main(common) == 1
+    printed = capsys.readouterr().out
+    assert "missed: Everybody." in printed and "leaked: The link has to go" in printed
+    assert tasks.main([*common, "--json"]) == 1
+    assert json.loads(capsys.readouterr().out)["totals"]["missed"] == 1
+
+
+@pytest.mark.parametrize("main", [main, tasks.main])
+def test_the_commands_need_a_database(monkeypatch, capsys, main):
     monkeypatch.delenv("TURUL_TEST_POSTGRES", raising=False)
     with pytest.raises(SystemExit):
         main([])

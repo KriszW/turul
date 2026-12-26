@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import base64
 import zlib
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Hashable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -73,8 +73,6 @@ from .storage import Artifacts, Database
 from .workspace import Context, ProfileFile
 
 ALIVE = timedelta(seconds=60)
-# Lookups that everything indexed belongs to. A repository that could not be read is missing.
-EVERYWHERE = ("search", "files", "related")
 
 
 @dataclass(frozen=True)
@@ -134,17 +132,22 @@ class Services:
         found = self.question(person, question)
         return found, record.turn(self.database, self.store, person.owner, found)
 
-    def look[T](self, person: Principal, profile: str, work: Callable[[Desk], T]) -> T:
+    def look[T](
+        self, person: Principal, profile: str, key: Hashable, work: Callable[[Desk], T]
+    ) -> T:
         """Look things up now, as this person."""
         self.gate.authorize(person, self.context, profile)
-        return self.desks.run(person.owner, profile, work)
+        return self.desks.run(person.owner, profile, key, work)
 
     def names(self, person: Principal, question: Question, turn: Turn) -> NameReport:
         """What tokens stand for, found out again. It is not kept anywhere."""
         keys = self.accounts.derive(purpose(person.owner, question.conversation))
         shield = Shield(names=self.context.names)
         values, gaps = self.look(
-            person, question.profile, lambda desk: names(desk.run, turn, keys, shield)
+            person,
+            question.profile,
+            ("names", question.id),
+            lambda desk: names(desk.run, turn, keys, shield),
         )
         return NameReport(names=values, gaps=gaps)
 
@@ -380,25 +383,14 @@ def _page[T: QuestionSummary | ReviewSummary](
 @private.get("/profiles/{name}/sources", tags=["knowledge"])
 def list_sources(server: Server, person: Person, name: Slug) -> SourceReport:
     """Every system that a profile can look things up in, and how."""
-
-    def work(desk: Desk) -> SourceReport:
-        sources, gaps = desk.sources()
-        return SourceReport(sources=sources, gaps=[*dict.fromkeys([*desk.gaps, *gaps])])
-
-    return server.look(person, name, work)
+    return server.look(person, name, "sources", lambda desk: desk.report())
 
 
 @private.post("/lookups", tags=["knowledge"])
 def look_up(server: Server, person: Person, body: LookupRequest) -> Found:
     """Look one thing up as this person, without a model. What was found is not kept."""
-
-    def work(desk: Desk) -> Found:
-        found = desk.look(body.lookup)
-        if body.lookup.tool not in EVERYWHERE or found.mistaken:
-            return found
-        return found.model_copy(update={"gaps": [*dict.fromkeys([*found.gaps, *desk.gaps])]})
-
-    return server.look(person, body.profile, work)
+    key = "lookup", body.lookup.model_dump_json()
+    return server.look(person, body.profile, key, lambda desk: desk.alone(body.lookup))
 
 
 # --- questions ------------------------------------------------------------------------
@@ -471,7 +463,8 @@ def open_evidence(server: Server, person: Person, question: UUID, evidence: Evid
         lookup = reveal(shown.open, server.names(person, found, turn).names)
     if lookup is None:
         return Found(gaps=["it was found with a name that cannot be read again"])
-    return server.look(person, found.profile, lambda desk: desk.look(lookup))
+    key = "evidence", question, evidence
+    return server.look(person, found.profile, key, lambda desk: desk.look(lookup))
 
 
 @private.get("/questions/{question}/names", tags=["questions"])

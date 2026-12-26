@@ -15,10 +15,10 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, get_args
+from typing import Any, Protocol, get_args
 
 from ..access import Session, named
-from ..contracts import Cell, Fact, Found, Item, Lookup, Source, SourceTable, Tool
+from ..contracts import Cell, Fact, Found, Item, Lookup, Source, SourceReport, SourceTable, Tool
 from ..errors import Invalid, NotFound, TurulError
 from ..knowledge.library import Document, Extract, Library, exact
 from ..knowledge.passages import is_prose, keywords, plain, split, spoken
@@ -62,6 +62,8 @@ ROWS = 200
 THREADS = 8
 # How things are now is asked from these. Tickets and documents are searched instead.
 RUNNING = ("delivery", "cloud", "runtime", "operations")
+# Lookups that everything indexed belongs to. A repository that could not be read is missing.
+EVERYWHERE = ("search", "files", "related")
 # The end of these texts matters most.
 LOGGED = ("build", "deployment")
 PROBLEMS = ("build_failed", "release_failed", "workload_degraded")
@@ -91,6 +93,17 @@ class Page:
     last: int
     total: int
     cut: bool
+
+
+class Finder(Protocol):
+    """What the engine and the packs need from a desk."""
+
+    @property
+    def gaps(self) -> list[str]: ...
+
+    def sources(self) -> tuple[list[Source], list[str]]: ...
+
+    def run(self, lookups: Sequence[Lookup]) -> list[Found]: ...
 
 
 class Desk:
@@ -206,6 +219,18 @@ class Desk:
         except TurulError as error:
             self._alive()
             return Found(gaps=[error.message], mistaken=isinstance(error, Invalid | NotFound))
+
+    def alone(self, lookup: Lookup) -> Found:
+        """One lookup on its own, which also says what it could not look through."""
+        found = self.look(lookup)
+        if lookup.tool not in EVERYWHERE or found.mistaken:
+            return found
+        return found.model_copy(update={"gaps": [*dict.fromkeys([*found.gaps, *self.gaps])]})
+
+    def report(self) -> SourceReport:
+        """What there is, for whoever wants to look something up."""
+        sources, gaps = self.sources()
+        return SourceReport(sources=sources, gaps=[*dict.fromkeys([*self.gaps, *gaps])])
 
     def _lookup(self, lookup: Lookup) -> Found:
         match lookup.tool:
@@ -329,6 +354,7 @@ class Desk:
             url=fact.url,
             people=fact.people,
             open=Lookup(tool="open", reference=fact.reference, sources=[fact.provider]),
+            problem=fact.signal in PROBLEMS,
         )
 
     def _list(self, lookup: Lookup) -> Found:
@@ -807,4 +833,4 @@ def sentence(link: Link) -> str:
             return f"{origin} uses {target}"
 
 
-__all__ = ["Desk", "Page", "cell", "opening", "paged", "passage", "sentence"]
+__all__ = ["Desk", "Finder", "Page", "cell", "opening", "paged", "passage", "sentence"]

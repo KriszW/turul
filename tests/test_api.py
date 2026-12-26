@@ -43,6 +43,7 @@ class Api:
         gate = world.new_gate()
         if self.services:
             self.services.desks.close()
+        desks = Desks(gate, world.context, Files(self.lab.database), clock=lambda: world.time)
         self.services = Services(
             settings=self.settings,
             context=world.context,
@@ -51,7 +52,7 @@ class Api:
             grants=world.grants,
             accounts=world.accounts,
             gate=gate,
-            desks=Desks(gate, world.context, Files(self.lab.database), clock=lambda: world.time),
+            desks=desks,
             authenticate=Authenticator(self.settings, world.grants, oidc),
         )
         self.client = TestClient(create_app(self.services), raise_server_exceptions=False)

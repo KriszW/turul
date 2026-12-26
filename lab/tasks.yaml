@@ -1,0 +1,138 @@
+# Tasks at the synthetic shop, with what somebody has to know before they start.
+#
+# ask:      the task, as a ticket key or in the words of the person who gives it
+# most:     how many characters the context may have, 16,000 unless given
+#
+# The other fields are explained in questions.yaml. There are no ``lookups``, because a context
+# is prepared at once.
+
+- ask: SHOP-15
+  needs:
+    - in: tickets SHOP-15
+      says: The help pages do not say how long
+      so: The deadline is missing on the help pages.
+    - in: mail mail
+      says: 30 days after the delivery
+      so: The legal department decided on 30 days after the delivery.
+
+# Somebody who was not in that conversation.
+- ask: SHOP-15
+  who: bob
+  needs:
+    - in: tickets SHOP-15
+      says: Legal has to decide first
+      so: It is not decided as far as Bob can see.
+  never: [30 days after the delivery, Terms of sale]
+
+- ask: Work on SHOP-19
+  needs:
+    - in: tickets SHOP-19
+      says: The storefront should show its number
+      so: What the ticket asks for.
+    - in: storefront src/OrderPage.tsx
+      says: export function OrderPage
+      so: The page that has to change.
+    - in: [shipping src/worker.ts, shipping src/labels.ts]
+      says: label
+      so: Shipping publishes the label.
+
+- ask: Let customers cancel their order with the link in the confirmation mail
+  needs:
+    - in: tickets SHOP-12
+      says: Only staff may cancel
+      so: There is a ticket that says the opposite.
+    - in: orders docs/ordering.md
+      says: authenticated member of staff
+      so: The ordering rules forbid it.
+    - in: orders change 102
+      says: That is why only staff may cancel
+      so: Somebody proposed it before, and the reviewers said why it is a bad idea.
+    - in: orders src/OrdersController.cs
+      says: Cancel(string id)
+      so: The endpoint that cancels.
+
+- ask: Rename customerId to buyer in the OrderPlaced event
+  needs:
+    - in: orders src/Contracts/OrderPlaced.cs
+      says: CustomerId
+      so: The event itself.
+    - in: shipping src/worker.ts
+      says: event.customerId
+      so: Shipping reads the old name.
+    - in: notifications src/main/java/shop/notifications/OrderListener.java
+      says: event.customerId()
+      so: The notification service reads the old name.
+    - in: boards 77
+      says: both names
+      so: Consumers have to read both names until the end of the quarter.
+
+- ask: Add a second consumer to the ledger so that it can take the orders of Black Friday
+  needs:
+    - in: campaigns mail
+      says: about 40,000 orders
+      so: How many orders are expected.
+    - in: ledger ledger/consumer.py
+      says: on_order
+      so: The consumer that exists.
+    - in: ledger commit
+      says: the bank export needs them in order
+      so: The entries have to stay in order, so a second consumer cannot just be added.
+
+- ask: Rebuild the search index without downtime (work item 81)
+  needs:
+    - in: boards 81
+      says: about four minutes
+      so: What is wrong now.
+    - in: search index/index.go
+      says: func (i *Index) Add
+      so: The index that has to change.
+    - in: handbook On-call handbook.md
+      says: Wait four minutes
+      so: The on-call handbook has to change as well.
+
+- ask: Fix the timeouts when an order is placed
+  needs:
+    - in: releases Deployments-3
+      says: lock on order_totals
+      so: The failed deployment left a session that holds a lock.
+    - in: handbook On-call handbook.md
+      says: End that session first
+      so: What to do right now.
+    - in: orders src/OrderStore.cs
+      says: insert into order_totals
+      so: The code that waits for the lock.
+
+- ask: Write the order and its totals without a transaction, because it is slow
+  needs:
+    - in: orders src/OrderStore.cs
+      says: BeginTransactionAsync
+      so: The code that has to change.
+    - in: [tickets SHOP-7, orders commit]
+      says: 31 orders
+      so: Why the transaction is there.
+
+- ask: SHOP-12
+  needs:
+    - in: tickets SHOP-12
+      says: The link has to go
+      so: What was decided.
+    - in: orders src/OrdersController.cs
+      says: Cancel(string id)
+      so: The endpoint that cancels.
+    - in: orders docs/ordering.md
+      says: authenticated member of staff
+      so: The rule that is already written down.
+
+# With little room, only what matters most may be in there.
+- ask: Move the order totals to a table of their own (SHOP-7)
+  most: 6000
+  needs:
+    - in: tickets SHOP-7
+      says: 31 orders
+      so: What went wrong with the totals before.
+    - in: orders src/OrderStore.cs
+      says: insert into order_totals
+      so: The code that writes them.
+
+# About nothing that the shop has.
+- ask: Translate the menu of the canteen into Finnish

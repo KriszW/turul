@@ -402,5 +402,13 @@ def test_impatient_people_do_not_take_every_place(api):
     assert api.look("open", reference="SHOP-12").status_code == 200
     api.services.desks._patience = 0.05
     api.sim.failures.append({"path": "/jira", "delay": 3})
-    codes = [api.look("open", reference="SHOP-12").json()["error"]["code"] for _ in range(EACH + 1)]
-    assert codes == ["still_reading"] * EACH + ["too_many_lookups"]
+
+    def code(number):
+        return api.look("open", reference=f"SHOP-{number}").json()["error"]["code"]
+
+    assert [code(number) for number in range(1, EACH + 2)] == [
+        *["still_reading"] * EACH,
+        "too_many_lookups",
+    ]
+    # Asking for the same thing again only waits for it.
+    assert code(1) == "still_reading"

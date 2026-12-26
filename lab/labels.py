@@ -1,4 +1,4 @@
-"""The labelled questions about the synthetic shop: what a good answer has to rest on."""
+"""The labelled questions and tasks of the synthetic shop, with the evidence that they need."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import yaml
 from turul.contracts import Lookup
 
 QUESTIONS = Path(__file__).with_name("questions.yaml")
+TASKS = Path(__file__).with_name("tasks.yaml")
 
 
 @dataclass
@@ -34,6 +35,8 @@ class Question:
     needs: list[Need] = field(default_factory=list)
     lookups: list[Lookup] = field(default_factory=list)
     never: list[str] = field(default_factory=list)
+    # Only for tasks: how many characters their context may have.
+    most: int = 16_000
 
 
 def load_questions(path: Path = QUESTIONS) -> list[Question]:

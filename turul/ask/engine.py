@@ -5,17 +5,16 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, Protocol, get_args
+from typing import Any, get_args
 
 from pydantic import ValidationError
 
-from ..contracts import Answer, Condition, Found, Lookup, Shown, Source, Statement, Tool
+from ..contracts import Answer, Condition, Lookup, Shown, Source, Statement, Tool
 from ..errors import Invalid
 from ..inference import Gateway, Malformed
 from ..privacy import Payload, Shield
-from ..privacy.shield import TOKEN
 from ..providers.sdk import iso
-from .desk import opening
+from .desk import Finder, opening
 from .evidence import Clearing, Evidence, Seen, citation
 from .prompt import SYSTEM
 from .recall import Recall, Turn
@@ -32,17 +31,6 @@ GAP = 300
 # The words of the contract. Everything else has to be cleared.
 WORDS = frozenset([*get_args(Tool), *get_args(Condition.model_fields["op"].annotation)])
 INSTRUCTIONS = SYSTEM.format(most=LOOKUPS)
-
-
-class Finder(Protocol):
-    """What the engine needs from a desk."""
-
-    @property
-    def gaps(self) -> list[str]: ...
-
-    def sources(self) -> tuple[list[Source], list[str]]: ...
-
-    def run(self, lookups: Sequence[Lookup]) -> list[Found]: ...
 
 
 @dataclass
@@ -178,23 +166,12 @@ class Engine:
                 continue
             asked = Asked(step, lookup)
             try:
-                asked.order = self._evidence.locate(self._resolved(lookup))
+                asked.order = self._evidence.order(lookup)
             except Invalid as error:
                 asked.gaps = [error.message]
             asked.repeated = asked.order is not None and _key(asked.order) in self._done
             found.append(asked)
         return found
-
-    def _resolved(self, lookup: Lookup) -> Lookup:
-        resolve = self._shield.resolve
-        filters = [
-            item.model_copy(update={"value": resolve(item.value)}) for item in lookup.filters
-        ]
-        values = {name: resolve(getattr(lookup, name)) for name in ("about", "reference", "table")}
-        resolved = lookup.model_copy(update={**values, "filters": filters})
-        if unknown := TOKEN.search(resolved.model_dump_json()):
-            raise Invalid(f"nobody knows what {unknown[0]} stands for, so it cannot be looked up")
-        return resolved
 
     def _look(self, asked: Sequence[Asked], step: int) -> None:
         """Carry out what was not done before, and remember all of it."""
@@ -339,14 +316,12 @@ class Engine:
         return {name: value for name, value in view.items() if value or name == "found"}
 
     def _problems(self, gaps: Iterable[str]) -> list[dict[str, Any]]:
-        """What went wrong. The name of a source stands alone, so that it is not a label."""
         names = {source.name for source in self._sources}
         found = []
         for gap in [*gaps][:GAPS]:
-            name, _, rest = gap.partition(": ")
-            known = name in names and bool(rest)
-            view: dict[str, Any] = {"source": name} if known else {}
-            found.append(view | {"problem": self._clear.text(rest if known else gap).cut(GAP)})
+            name, problem = self._clear.problem(gap, names)
+            view: dict[str, Any] = {"source": name} if name else {}
+            found.append(view | {"problem": problem.cut(GAP)})
         return found
 
     def _newest(
