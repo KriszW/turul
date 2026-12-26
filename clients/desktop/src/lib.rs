@@ -8,8 +8,14 @@ mod ask;
 mod connect;
 mod dialogs;
 mod found;
+#[allow(dead_code)]
+mod icons;
+#[allow(dead_code)]
+mod kit;
 mod look;
 mod question;
+#[allow(dead_code)]
+mod theme;
 
 use std::time::Duration;
 
