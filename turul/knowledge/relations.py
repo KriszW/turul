@@ -113,7 +113,7 @@ class Relations:
         for number, data in self._files.graphs(unknown, scope).items():
             self._parsed[(scope, number)] = thawed(zlib.decompress(data))
         fresh = [item for number, item in code.items() if (scope, number) not in self._parsed]
-        for batch in batched(fresh, BATCH, strict=False):
+        for batch in batched(fresh, BATCH):
             self._alive()
             numbers = {item.entry.path: item.file for item in batch if item.file is not None}
             graphs = parsers(

@@ -75,8 +75,9 @@ only a target. Check the implementation and tests before making claims.
   Run `ruff check turul tests lab` and `ruff format --check turul tests lab`.
 - Slower checks are opt-in: `TURUL_TEST_LAB=1` runs whole processes,
   `TURUL_TEST_DEPLOY=1` the containers of `deploy`, `TURUL_TEST_P4D` a real Perforce
-  server. `tests/Dockerfile` runs the suite on Linux, which alone covers the
-  confinement of parsers. Run `python -m lab.replay` after changing rules or
+  server. `tests/Dockerfile` runs the suite on Linux with the Python of the images,
+  3.12. Only that covers the confinement of parsers, and finds calls that need a newer
+  Python than production has. Run `python -m lab.replay` after changing rules or
   languages, and `python -m lab.questions` and `python -m lab.tasks` after changing the
   index, the lookups or how packs are ranked.
   A skipped check is not a passed one.
