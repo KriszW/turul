@@ -311,8 +311,12 @@ class Tokenizer:
             self._pattern = _spellings(self._learned)
         # A name can be written without the accents it was learned with, and the other way.
         flat = _flat(text)
+        # A name in an address of somebody is a part of it, and the address has its own token.
+        whole = {at: match.span() for match in _addresses(flat) for at in range(*match.span())}
         parts, done = [], 0
         for match in self._pattern.finditer(flat):
+            if whole.get(match.start(), match.span()) != match.span():
+                continue
             parts += [text[done : match.start()], self._learned.get(match[0].lower(), "<person>")]
             done = match.end()
         self._count += len(parts) // 2
@@ -390,6 +394,10 @@ class Tokenizer:
 
 def _flat(text: str) -> str:
     return text if text.isascii() else text.translate(_FLAT)
+
+
+def _addresses(text: str) -> Iterator[re.Match[str]]:
+    return patterns.EMAIL.finditer(text) if "@" in text or "%40" in text else iter(())
 
 
 def _spellings(names: Iterable[str]) -> re.Pattern[str]:

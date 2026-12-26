@@ -93,8 +93,9 @@ CODE_SECRETS = (
     ),
     *FORMED_SECRETS,
 )
+EMAIL = re.compile(r"[\w.+-]+(?:@|%40)[\w-]+(?:\.[\w-]+)+")
 IDENTIFIERS = (
-    Detector("email", re.compile(r"[\w.+-]+(?:@|%40)[\w-]+(?:\.[\w-]+)+")),
+    Detector("email", EMAIL),
     Detector(
         "iban", re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?\b"), _iban
     ),

@@ -236,6 +236,23 @@ def test_a_rare_name_at_a_shared_address_is_hidden_as_a_whole():
     assert text == "Then <person:1> said yes. It was a bright day in the harbour."
 
 
+@pytest.mark.parametrize(
+    "address",
+    [
+        "ilona@mail.example",
+        "i.varga+x@other.example",
+        "info@varga.example",
+        "varga.i%40mail.example",
+    ],
+)
+def test_an_address_with_a_known_name_is_replaced_as_a_whole(address):
+    known = Tokenizer([Person("Ilona Varga", ("ilona.varga@shop.example",))])
+    assert known(f"from {address} today")[0] == found(f"from {address} today")
+    assert known(f"from {address}, Ilona")[0] == "from <email:1>, <person:1>"
+    # Her own address is one of her names.
+    assert known("from ilona.varga@shop.example")[0] == "from <person:1>"
+
+
 @pytest.mark.parametrize("login", ["zs.vass", "kissx", "x-ray7"])
 def test_the_first_part_of_an_address_is_an_account(login):
     known = Tokenizer([Person("Xolani Kiss", (f"{login}@shop.example",))])
