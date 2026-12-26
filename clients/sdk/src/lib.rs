@@ -15,6 +15,7 @@ pub mod server;
 pub mod sign_in;
 pub mod text;
 pub mod tokens;
+pub mod typed;
 
 pub use client::{Client, ReviewName};
 pub use error::{Error, Kind, Result};
