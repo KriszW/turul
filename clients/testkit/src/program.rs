@@ -271,7 +271,13 @@ macro_rules! trials {
     };
 }
 
+/// How many tests run at once. All of them change the keyring of the person who runs
+/// them, and Windows loses changes when there are many at a time.
+const AT_ONCE: usize = 4;
+
 /// Runs the tests of a file without the usual test harness.
 pub fn run(trials: Vec<Trial>) -> ! {
-    libtest_mimic::run(&libtest_mimic::Arguments::from_args(), trials).exit()
+    let mut arguments = libtest_mimic::Arguments::from_args();
+    arguments.test_threads.get_or_insert(AT_ONCE);
+    libtest_mimic::run(&arguments, trials).exit()
 }

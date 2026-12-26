@@ -149,17 +149,36 @@ impl KeyringStore {
     }
 
     fn write(&self, user: &str, content: &str) -> Result<()> {
-        self.entry(user)?
-            .set_secret(content.as_bytes())
-            .map_err(|error| explain(&error))
+        let entry = self.entry(user)?;
+        let kept = lasting(
+            || entry.set_secret(content.as_bytes()),
+            || matches!(entry.get_secret(), Ok(found) if found == content.as_bytes()),
+        );
+        match kept.map_err(|error| explain(&error))? {
+            true => Ok(()),
+            false => Err(lost(
+                "the system keyring did not keep the sign-in; try again",
+            )),
+        }
     }
 
     fn erase(&self, user: &str) -> Result<bool> {
         let entry = self.entry(user)?;
         match surely(|| entry.delete_credential()) {
-            Ok(()) => Ok(true),
-            Err(KeyringError::NoEntry) => Ok(false),
-            Err(error) => Err(explain(&error)),
+            Ok(()) => {}
+            Err(KeyringError::NoEntry) => return Ok(false),
+            Err(error) => return Err(explain(&error)),
+        }
+        let is_gone = || matches!(entry.get_secret(), Err(KeyringError::NoEntry));
+        let again = || match entry.delete_credential() {
+            Err(KeyringError::NoEntry) => Ok(()),
+            answer => answer,
+        };
+        match is_gone() || lasting(again, is_gone).map_err(|error| explain(&error))? {
+            true => Ok(true),
+            false => Err(lost(
+                "the system keyring still has the sign-in; sign out again",
+            )),
         }
     }
 
@@ -198,6 +217,23 @@ fn surely<T>(ask: impl Fn() -> keyring_core::Result<T>) -> keyring_core::Result<
         }
     }
     ask()
+}
+
+/// Makes a change until it can be seen, and tells whether it can. While other programs
+/// change theirs, Windows can confirm a change that it then does not have. A person would
+/// be told that they are signed out while their sign-in is still there.
+fn lasting(
+    change: impl Fn() -> keyring_core::Result<()>,
+    is_seen: impl Fn() -> bool,
+) -> keyring_core::Result<bool> {
+    for _ in 0..5 {
+        change()?;
+        if is_seen() {
+            return Ok(true);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(false)
 }
 
 /// `parts:set:text`, the content of a server's own entry.
@@ -306,6 +342,10 @@ fn damaged() -> Error {
     )
 }
 
+fn lost(message: &str) -> Error {
+    Error::new(Kind::Local, "keyring", message)
+}
+
 /// Describes a keyring failure without the stored bytes some of them carry.
 fn explain(error: &KeyringError) -> Error {
     let why = match error {
@@ -358,6 +398,10 @@ pub fn state_directory() -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use std::any::Any;
+
+    use keyring_core::Credential;
+    use keyring_core::api::{CredentialApi, CredentialStoreApi};
     use turul_testkit::Scratch;
 
     use super::*;
@@ -386,6 +430,94 @@ mod tests {
             service: "turul-test".into(),
             locks: scratch.path().to_owned(),
         }
+    }
+
+    /// A keyring in memory that confirms some changes without making them.
+    #[derive(Clone, Default)]
+    struct Careless {
+        kept: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+        /// How many of the next changes are lost.
+        losing: Arc<Mutex<usize>>,
+    }
+
+    impl Careless {
+        fn loses(&self) -> bool {
+            let mut left = self.losing.lock().unwrap();
+            let loses = *left > 0;
+            *left = left.saturating_sub(1);
+            loses
+        }
+    }
+
+    struct Slot(Careless, String);
+
+    impl CredentialApi for Slot {
+        fn set_secret(&self, secret: &[u8]) -> keyring_core::Result<()> {
+            if !self.0.loses() {
+                let mut kept = self.0.kept.lock().unwrap();
+                kept.insert(self.1.clone(), secret.to_vec());
+            }
+            Ok(())
+        }
+
+        fn get_secret(&self) -> keyring_core::Result<Vec<u8>> {
+            let kept = self.0.kept.lock().unwrap();
+            kept.get(&self.1).cloned().ok_or(KeyringError::NoEntry)
+        }
+
+        fn delete_credential(&self) -> keyring_core::Result<()> {
+            self.get_secret()?;
+            if !self.0.loses() {
+                self.0.kept.lock().unwrap().remove(&self.1);
+            }
+            Ok(())
+        }
+
+        fn get_credential(&self) -> keyring_core::Result<Option<Arc<Credential>>> {
+            self.get_secret().map(|_| None)
+        }
+
+        fn get_specifiers(&self) -> Option<(String, String)> {
+            None
+        }
+
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+    }
+
+    impl CredentialStoreApi for Careless {
+        fn vendor(&self) -> String {
+            "careless".into()
+        }
+
+        fn id(&self) -> String {
+            "careless".into()
+        }
+
+        fn build(
+            &self,
+            _: &str,
+            user: &str,
+            _: Option<&HashMap<&str, &str>>,
+        ) -> keyring_core::Result<Entry> {
+            let slot = Slot(self.clone(), user.to_owned());
+            Ok(Entry::new_with_credential(Arc::new(slot)))
+        }
+
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+    }
+
+    fn careless(scratch: &Scratch) -> (Careless, KeyringStore) {
+        let keyring = Careless::default();
+        let store = KeyringStore {
+            store: Arc::new(keyring.clone()),
+            service: "turul-test".into(),
+            locks: scratch.path().to_owned(),
+        };
+        (keyring, store)
     }
 
     /// Every operation, on whichever keyring is behind `store`.
@@ -452,6 +584,31 @@ mod tests {
         deny();
         assert!(store.erase(SERVER).unwrap());
         assert_eq!(store.load(SERVER).unwrap(), None);
+    }
+
+    #[test]
+    fn a_change_that_was_only_confirmed_is_made_again() {
+        let (keyring, store) = careless(&Scratch::new("keyring"));
+        for token in ["short", &"long".repeat(PART)] {
+            *keyring.losing.lock().unwrap() = 3;
+            store.save(SERVER, &session(token)).unwrap();
+            assert_eq!(store.load(SERVER).unwrap(), Some(session(token)));
+        }
+        *keyring.losing.lock().unwrap() = 3;
+        assert!(store.delete(SERVER).unwrap());
+        assert!(keyring.kept.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn nobody_is_told_that_a_lost_change_was_made() {
+        let (keyring, store) = careless(&Scratch::new("keyring"));
+        store.save(SERVER, &session("old")).unwrap();
+        *keyring.losing.lock().unwrap() = usize::MAX;
+        let error = store.delete(SERVER).unwrap_err();
+        assert_eq!((error.kind, &*error.code), (Kind::Local, "keyring"));
+        let error = store.save(SERVER, &session("new")).unwrap_err();
+        assert_eq!((error.kind, &*error.code), (Kind::Local, "keyring"));
+        assert_eq!(store.load(SERVER).unwrap(), Some(session("old")));
     }
 
     #[test]
