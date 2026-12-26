@@ -84,7 +84,9 @@ retrieval, embeddings, derived findings, exports and MCP results.
 2. Link provider identities separately. Examples include Entra ID, Windows
    integrated authentication where supported, GitHub, GitLab, AWS IAM Identity
    Center, GCP and per-user provider authorization. Signing in to one system
-   does not imply permission in another.
+   does not imply permission in another. People agree on the provider's own page, with a
+   code or, where the provider offers none, with an answer that comes back to the client
+   on their computer (D83). Only the server keeps and renews the tokens.
 3. Intersect the approved configuration, selected profile, account grants,
    current upstream permissions, task needs and mandatory privacy policy.
    A role selects context; it cannot grant access.

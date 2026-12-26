@@ -28,9 +28,12 @@ sh deploy/setup.sh       # creates deploy/secrets, deploy/config and deploy/.env
    remove what you do not use. The directory holds no secrets and belongs in Git.
 2. Say who may use what in `deploy/config/grants.yaml`, see `examples/grants.yaml`.
 3. Put each model key in a file of `deploy/secrets/models`, named like the model.
-4. Put the certificate and its key in `deploy/secrets/tls`. Everything in these two
-   folders needs mode 444. `deploy/secrets` itself is closed to other users.
-5. Fill in `deploy/.env`. Every setting is explained there.
+4. Put the certificate and its key in `deploy/secrets/tls`.
+5. If people link Google accounts, put the client secret of each such provider in a file
+   of `deploy/secrets/sign-ins`, named like the provider. See [Google](#google).
+6. Everything in these three folders needs mode 444. `deploy/secrets` itself is closed to
+   other users.
+7. Fill in `deploy/.env`. Every setting is explained there.
 
 Then, from the `deploy` folder:
 
@@ -55,8 +58,10 @@ Register two things with your issuer:
 ### Accounts for other systems
 
 Turul reads every system as the person who asks. There is no shared account, so each
-person links their own. Where a provider has a `sign_in` section, the client opens the
-system's own sign-in. Otherwise people paste a token that they created themselves.
+person links their own. Where a provider has a `sign_in` section, the client leads to the
+system's own sign-in. With a `device_url` it shows a code that works on any device. With a
+`page_url` the person has to open the page on the computer where the client runs.
+Otherwise people paste a token that they created themselves.
 
 | System | How people link it |
 | --- | --- |
@@ -64,16 +69,39 @@ system's own sign-in. Otherwise people paste a token that they created themselve
 | GitLab 17.1 or later | Sign-in through an application without a secret, scope `read_api`. |
 | Azure Repos, Boards, Pipelines, Azure, Data Explorer | Sign-in with Microsoft Entra through a public client. The examples contain the scopes. |
 | AWS | Temporary credentials from `aws configure export-credentials`. Permanent keys are refused. |
-| Google Cloud | Token from `gcloud auth print-access-token`, valid for an hour. |
+| Google Cloud | Sign-in on Google's page, see [Google](#google). A token from `gcloud auth print-access-token` works too, for an hour. |
 | Kubernetes, Helm | Token for the cluster's API. |
 | Perforce | User name and ticket from `p4 login -p`. |
 | Jira, Notion, TeamCity, Octopus, Prometheus | Personal token or key. |
 | Microsoft 365 mail | Sign-in with Microsoft Entra, with the delegated permission `Mail.Read` for people's own mail and `Mail.Read.Shared` for shared mailboxes. |
-| Gmail | Token with the scope `gmail.readonly`, which ends after an hour. Turul has no sign-in for it yet. |
+| Gmail | Sign-in on Google's page, see [Google](#google). |
 | Other mail servers | User name and password over IMAP, or an app password where the server offers them. |
 
 None of these sign-ins has been tested against the real services yet. Try each of them
 with an account that has little access before you invite people.
+
+### Google
+
+Google allows neither mail nor cloud access with a code, so people sign in on its page.
+`examples/context/providers` has a file for each, `newsletter.yaml` and `gcp.yaml`.
+
+1. Create an OAuth client of the type **Desktop app** in a Google Cloud project. Enable
+   the Gmail API or the Cloud Asset API there.
+2. Put its client ID into the provider's file, with `needs_secret: true`.
+3. Put its client secret into `deploy/secrets/sign-ins/NAME`, where `NAME` is the name of
+   the provider. Two providers with one client need two files.
+
+Google does not treat the secret of a desktop client as confidential. Turul hands it to
+everybody who is signed in and may use the provider, because their own computer needs it.
+Never use the secret of a web application here.
+
+- **Google Cloud:** the only scope for listing resources, `cloud-platform`, allows
+  everything that the person's roles allow. Turul only reads. `roles/cloudasset.viewer` and
+  `roles/serviceusage.serviceUsageConsumer` are enough for it.
+- **Sign-ins that end:** after 7 days while the consent screen is for external users and in
+  "Testing", after six months without use, after a new password if mail is included, and
+  after the session length that an administrator set for Google Cloud. `turul accounts link`
+  signs in again.
 
 ### Mail
 
@@ -192,7 +220,9 @@ docker compose up -d
 | "link an account for ... first" | That person has not linked the system. |
 | "sign in to ... again" | The system ended that person's sign-in. `turul accounts link` offers it again. |
 | "the linked account was not accepted" | The system refuses a token or password that cannot renew itself. The person replaces it with `turul accounts link NAME`. |
-| "did not renew the account" | The sign-in service failed or refused the client. Check `client_id` and `token_url` in the provider's file. The accounts are kept. |
+| "did not renew the account" | The sign-in service failed or refused the client. Check `client_id` and `token_url` in the provider's file, and its secret in `secrets/sign-ins` if it needs one. The accounts are kept. |
+| "the client secret for the sign-in of ... is needed" | Put it into `secrets/sign-ins`, in a file named like the provider, with mode 444. Then restart the API and the worker. |
+| The browser cannot open `127.0.0.1` | The page was opened on another computer than the one where the client runs. The [client guide](clients/README.md#start) says how to do this over SSH. |
 | "the source parser cannot be started" | The worker is out of memory or processes. |
 | "the source keeps stopping the parser" | More than five files crashed or stalled the parser. Exclude them in the profile. |
 | A review lists unparsed files | Turul makes no claims about those files. |

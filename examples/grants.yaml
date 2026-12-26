@@ -13,7 +13,8 @@ grants:
   - group: employees
     profiles: [company]
     providers:
-      [orders, shipping, storefront, tickets, handbook, decisions, mail, support, suppliers]
+      [orders, shipping, storefront, tickets, handbook, decisions, mail, newsletter, support,
+       suppliers]
   - group: operators
     profiles: [operations]
     providers: [orders, shipping, cluster, charts, aws, azure, gcp, logs, metrics]

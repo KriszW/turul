@@ -1,0 +1,10 @@
+# Mail at Google. Everybody searches the mailbox that they sign in to. The client secret
+# belongs in deploy/secrets/sign-ins/newsletter.
+kind: gmail
+description: Your mail at the team that writes the newsletter
+sign_in:
+  page_url: https://accounts.google.com/o/oauth2/v2/auth
+  token_url: https://oauth2.googleapis.com/token
+  client_id: 000000000000-example.apps.googleusercontent.com
+  needs_secret: true
+  scope: https://www.googleapis.com/auth/gmail.readonly

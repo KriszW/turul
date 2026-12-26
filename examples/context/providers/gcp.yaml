@@ -1,6 +1,13 @@
-# Google does not offer cloud access through device sign-in. People link the output of
-# "gcloud auth print-access-token", which lasts an hour.
+# Google offers no sign-in with a code for cloud access, so people open its page on their
+# own computer. The client is a "Desktop app" in a Google Cloud project, and its secret
+# belongs in deploy/secrets/sign-ins/gcp. The scope is the only one for listing resources.
 kind: gcp
 description: Production project
 options:
   project: shop-prod-example
+sign_in:
+  page_url: https://accounts.google.com/o/oauth2/v2/auth
+  token_url: https://oauth2.googleapis.com/token
+  client_id: 000000000000-example.apps.googleusercontent.com
+  needs_secret: true
+  scope: https://www.googleapis.com/auth/cloud-platform
