@@ -13,7 +13,7 @@ import pytest
 from lab.simulator.systems import CANARIES
 from tests.conftest import needs_databases
 from tests.models import KEY
-from tests.world import Lab
+from tests.world import LEASE, Lab
 from turul.contracts import BearerCredential, ReviewRequest
 from turul.errors import Conflict, Expired
 from turul.storage import Files
@@ -193,19 +193,14 @@ def test_a_stored_identity_must_match_the_owner(lab):
 # --- stopping, losing and recovering jobs -------------------------------------------
 
 
-def quick(lab):
-    """A worker that looks at its lease several times a second."""
-    return lab.new_worker(lease=timedelta(seconds=0.4))
-
-
 def test_cancelling_a_running_review_ends_it(lab):
-    lab.worker = quick(lab)
+    lab.worker = lab.quick_worker()
     review = lab.submit()
 
     def cancel():
         with suppress(Conflict):
             lab.database.cancel(lab.alice.owner, review)
-        time.sleep(0.4)
+        time.sleep(LEASE / 2)
 
     lab.hook = cancel
     lab.worker.run_once()
@@ -255,7 +250,7 @@ def test_a_worker_that_lost_its_job_cannot_publish_or_erase(lab, monkeypatch, po
 
 
 def test_an_outage_during_a_lease_stops_the_work(lab, monkeypatch):
-    lab.worker = quick(lab)
+    lab.worker = lab.quick_worker()
     review = lab.submit()
 
     def fail(*_):
@@ -263,7 +258,7 @@ def test_an_outage_during_a_lease_stops_the_work(lab, monkeypatch):
 
     def cut():
         monkeypatch.setattr(lab.database, "renew", fail)
-        time.sleep(0.5)
+        time.sleep(LEASE + 0.2)
 
     lab.hook = cut
     lab.worker.run_once()

@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 from lab.world import SERVICES, Shelf, World, copy_context
 from tests.models import KEY, claude
 from turul.contracts import QuestionRequest, ReviewRequest
 from turul.storage.artifacts import KINDS
 from turul.worker import Worker
 
-__all__ = ["SERVICES", "Lab", "Shelf", "World", "copy_context"]
+# Long enough for a busy machine. It is renewed three times as often.
+LEASE = 3.0
+
+__all__ = ["LEASE", "SERVICES", "Lab", "Shelf", "World", "copy_context"]
 
 
 class Lab:
@@ -33,6 +38,10 @@ class Lab:
             self._open,
             **options,
         )
+
+    def quick_worker(self):
+        """A worker whose lease a test can wait for."""
+        return self.new_worker(lease=timedelta(seconds=LEASE))
 
     def _open(self, name, model, credential):
         key = credential.token.get_secret_value() if credential else KEY
