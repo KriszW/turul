@@ -62,6 +62,8 @@ the simulated systems fail, and `python -m lab down` removes everything.
 
 | To | Run |
 | --- | --- |
+| Ask a question | `turul ask --profile company "Why may only staff cancel an order?"` |
+| Look something up without a model | `turul search refund deadline --profile company` |
 | Review a change | `turul review 102 --profile backend` |
 | Review what you have not committed | `turul review --uncommitted` |
 | Stop a pipeline on serious findings | `turul review 102 --fail-on high` |

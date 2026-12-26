@@ -1,7 +1,8 @@
 //! Printing for people and for programs.
 
 use std::fmt::Write as _;
-use std::io::{ErrorKind, Write as _};
+use std::io::{ErrorKind, IsTerminal, Write as _};
+use std::time::Instant;
 
 use anstyle::{AnsiColor, Style};
 use serde::Serialize;
@@ -38,12 +39,66 @@ pub fn note(text: &str) {
     let _ = writeln!(anstream::stderr(), "{text}");
 }
 
+/// What is being done, on one line that changes. Without a terminal, every change is a note.
+pub struct Progress {
+    json: bool,
+    live: bool,
+    start: Instant,
+    shown: Option<String>,
+}
+
+impl Progress {
+    const WIDTH: usize = 70;
+
+    pub fn new(json: bool) -> Self {
+        Self {
+            json,
+            live: !json && std::io::stderr().is_terminal(),
+            start: Instant::now(),
+            shown: None,
+        }
+    }
+
+    pub fn tell(&mut self, now: &str) {
+        if self.live {
+            let line = format!("{now} ({} s)", self.start.elapsed().as_secs());
+            self.write(&line);
+        } else if !self.json && self.shown.as_deref() != Some(now) {
+            note(now);
+        }
+        self.shown = Some(now.to_owned());
+    }
+
+    /// Something that takes a moment and that only somebody who is watching has to know.
+    pub fn hint(&mut self, now: &str) {
+        if self.live {
+            self.write(now);
+            self.shown = Some(now.to_owned());
+        }
+    }
+
+    fn write(&self, line: &str) {
+        let line: String = line.chars().take(Self::WIDTH).collect();
+        let _ = write!(std::io::stderr(), "\r{line:<width$}", width = Self::WIDTH);
+    }
+}
+
+impl Drop for Progress {
+    fn drop(&mut self) {
+        if self.live && self.shown.is_some() {
+            let _ = write!(std::io::stderr(), "\r{:width$}\r", "", width = Self::WIDTH);
+        }
+    }
+}
+
 pub fn failure(error: &Error, json: bool) {
     let hint = match error.remedy() {
         Some(Remedy::SignIn) => Some("run \"turul login\""),
         Some(Remedy::LinkAccounts) => Some("run \"turul accounts link\""),
         Some(Remedy::LinkAgain) => Some("run \"turul accounts link NAME\""),
-        None if error.code == "still_running" => Some("run \"turul show ID --wait\" to go on"),
+        None if error.code == "still_running" => {
+            Some("\"turul answer --wait\" or \"turul show --wait\" goes on waiting")
+        }
         None => None,
     };
     if json {
@@ -85,18 +140,25 @@ pub fn severity(severity: Severity) -> String {
     format!("{style}{}{style:#}", severity.as_str().to_uppercase())
 }
 
+/// Wider cells push the rest of their row aside, instead of moving every other row.
+const WIDEST: usize = 60;
+
 /// Columns as wide as their content. The last one is not padded.
 pub fn table(headers: &[&str], rows: &[Vec<String>]) -> String {
     let mut widths: Vec<_> = headers.iter().map(|header| header.width()).collect();
     for row in rows {
         for (width, cell) in widths.iter_mut().zip(row) {
-            *width = (*width).max(cell.width());
+            *width = (*width).max(cell.width().min(WIDEST));
         }
     }
     let line = |cells: &mut dyn Iterator<Item = &str>| {
         let mut line = String::new();
         for (cell, width) in cells.zip(&widths) {
-            let _ = write!(line, "{cell}{}  ", " ".repeat(width - cell.width()));
+            let _ = write!(
+                line,
+                "{cell}{}  ",
+                " ".repeat(width.saturating_sub(cell.width()))
+            );
         }
         line.trim_end().to_owned()
     };
@@ -141,5 +203,18 @@ mod tests {
         ];
         let table = anstream::adapter::strip_str(&table(&["N", "V"], &rows)).to_string();
         assert_eq!(table, "N     V\n日本  x\na     y\n");
+    }
+
+    #[test]
+    fn one_long_cell_does_not_move_all_the_others() {
+        let long = "x".repeat(300);
+        let rows = [
+            vec![long.clone(), "y".to_owned()],
+            vec!["a".to_owned(), "b".to_owned()],
+        ];
+        let table = anstream::adapter::strip_str(&table(&["N", "V"], &rows)).to_string();
+        let lines: Vec<_> = table.lines().collect();
+        assert_eq!(lines[1], format!("{long}  y"));
+        assert_eq!(lines[2], format!("a{}b", " ".repeat(WIDEST + 1)));
     }
 }

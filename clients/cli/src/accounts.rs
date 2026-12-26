@@ -485,6 +485,26 @@ pub fn status(client: &Client, json: bool) -> Result<()> {
     }
 }
 
+/// The profile of somebody who did not name one.
+pub fn only_profile(client: &Client) -> Result<String> {
+    let profiles = client.profiles()?;
+    match &profiles[..] {
+        [only] => Ok(only.name.raw().to_owned()),
+        [] => Err(Error::new(
+            Kind::Denied,
+            "denied",
+            "you may not use any profile",
+        )),
+        several => {
+            let names: Vec<_> = several.iter().map(|profile| profile.name.line()).collect();
+            Err(Error::invalid(format!(
+                "choose a profile with --profile: {}",
+                names.join(", ")
+            )))
+        }
+    }
+}
+
 pub fn profiles(client: &Client, json: bool) -> Result<()> {
     let profiles = client.profiles()?;
     if json {

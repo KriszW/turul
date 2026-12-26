@@ -8,6 +8,7 @@ use std::fmt::Write as _;
 use jiff::Timestamp;
 use serde::Serialize;
 
+use super::answers::{GAPS, numbers, part, what};
 use crate::models::{Citation, Handed, Source, SourceReport, Told};
 use crate::text::Text;
 
@@ -16,12 +17,7 @@ fn json(value: &impl Serialize) -> String {
 }
 
 fn heading(id: &Text, kind: &Text, place: &Text, source: &Text) -> String {
-    let [id, kind, place, source] = [id, kind, place, source].map(Text::line);
-    // The place of a commit or a change already says what it is.
-    if place.split(' ').next() == Some(&kind) {
-        return format!("{id}: {place} in {source}");
-    }
-    format!("{id}: {kind} {place} in {source}")
+    format!("{}: {}", id.line(), what(kind, place, source))
 }
 
 /// A titled list, or nothing when there is nothing to say.
@@ -37,8 +33,7 @@ fn list(text: &mut String, title: &str, lines: impl IntoIterator<Item = String>)
 }
 
 fn gaps(text: &mut String, gaps: &[Text]) {
-    let title = "Gaps: what could not be read or found";
-    list(text, title, gaps.iter().map(Text::line));
+    list(text, GAPS, gaps.iter().map(Text::line));
 }
 
 fn about(title: &Text, place: &Text, at: Option<Timestamp>) -> Vec<String> {
@@ -57,19 +52,12 @@ impl Told {
         for detail in &self.details {
             let _ = writeln!(text, "- {}: {}", detail.name.line(), json(&detail.value));
         }
-        let lines: Vec<_> = self.text.lines().collect();
-        let after = self.first + lines.len() as u64;
-        let numbered = self.first > 0 && self.last + 1 == after;
+        let numbers = numbers(&self.text, self.first, self.last);
         if self.cut {
-            let part = if numbered {
-                format!("lines {} to {} of {}", self.first, self.last, self.total)
-            } else {
-                "a part".into()
-            };
-            let _ = writeln!(text, "- shown: only {part}");
+            let _ = writeln!(text, "- shown: {}", part(numbers, self.total));
         }
-        for (number, line) in (self.first..).zip(lines) {
-            let _ = if numbered {
+        for (number, line) in (self.first..).zip(self.text.lines()) {
+            let _ = if numbers.is_some() {
                 writeln!(text, "{number}| {line}")
             } else {
                 writeln!(text, "| {line}")

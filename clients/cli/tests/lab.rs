@@ -19,6 +19,9 @@ const TOKENS: [&str; 4] = ["eyJ", "refresh.", "sim-", "simulated-"];
 fn main() {
     run(trials!(
         lab::is_on();
+        a_question_is_answered_from_the_systems_of_the_company,
+        people_find_only_what_they_may_see,
+        questions_end_in_different_ways,
         from_signing_in_to_reading_every_part_of_a_review,
         uncommitted_work_is_reviewed_before_anybody_else_sees_it,
         people_only_get_what_they_may_see,
@@ -52,6 +55,196 @@ fn latest(program: &Program) -> Value {
 
 fn id(review: &Value) -> String {
     review["id"].as_str().expect("reviews have IDs").to_owned()
+}
+
+const WHY: &str = "Why may only staff cancel an order?";
+const STAFF: &str = "Only an authenticated member of staff may cancel an order.";
+const DEADLINE: &str = "What is the refund deadline?";
+
+fn a_question_is_answered_from_the_systems_of_the_company() {
+    let lab = Lab::start();
+    let alice = lab.signed_in(TURUL, "alice");
+    // This profile has a model that everybody pays with their own account.
+    let refused = alice.run(&["ask", "-p", "operations", WHY]).ends(4);
+    has(&refused.err, &["turul accounts link"]);
+    lab.link(&alice, "alice", &[]);
+    has(
+        &alice.run(&["sources", "-p", "company"]).ends(0).out,
+        &["## tickets (jira)", "## mail", "table \"requests\""],
+    );
+
+    let ran = alice.run(&["ask", "-p", "company", WHY]).ends(0);
+    tells_no_token(&ran);
+    has(&ran.err, &["has been accepted"]);
+    has(&ran.out, &[WHY, STAFF, "Sources", "SHOP-12 in tickets"]);
+    // The answer leads to the ticket, which names the customer. The model saw a token.
+    let answer = alice.run(&["answer", "--json"]).ends(0).json();
+    let cited = answer["answer"]["citations"].as_array().expect("a list");
+    let ticket = cited.iter().find(|one| one["source"] == "tickets");
+    let ticket = ticket.expect("the ticket is cited")["id"].as_str();
+    let opened = alice.run(&["open", ticket.expect("it has an ID")]).ends(0);
+    has(&opened.out, &["SHOP-12 in tickets", "Ilona Varga"]);
+    let shown = alice.run(&["answer", "--shown", "--json"]).ends(0);
+    has(&shown.out, &["<person:"]);
+    let sent = alice.run(&["sent"]).ends(0);
+    has(&sent.out, &[WHY, "<person:"]);
+    for private in PEOPLE {
+        assert!(!shown.out.contains(private), "{private}");
+        assert!(!sent.out.contains(private), "{private}");
+    }
+    has(
+        &alice.run(&["usage", "latest"]).ends(0).out,
+        &["claude-", "not an invoice"],
+    );
+
+    // Names are put back for the person who asks.
+    let customer = "What did Ilona Varga write to our support?";
+    let ran = alice.run(&["ask", "-p", "company", customer]).ends(0);
+    has(&ran.out, &["Ilona Varga"]);
+    let hidden = alice.run(&["answer", "--no-names"]).ends(0).out;
+    let answer = hidden.split_once("answered").expect("it is answered").1;
+    assert!(answer.contains("<person:") && !answer.contains("Varga"));
+
+    // A question can go on from another one, without repeating the profile.
+    alice.run(&["ask", "-p", "company", DEADLINE]).ends(0);
+    let more = "Why do we give them more than the law asks for?";
+    let ran = alice.run_with(&["ask", "--follow", "latest"], more).ends(0);
+    has(&ran.out, &["parcels to the islands often come late"]);
+    let listed = alice.run(&["questions"]).ends(0).out;
+    has(&listed, &[WHY, DEADLINE, more]);
+}
+
+fn people_find_only_what_they_may_see() {
+    let lab = Lab::start();
+    let (alice, bob) = (lab.signed_in(TURUL, "alice"), lab.signed_in(TURUL, "bob"));
+    lab.link(&alice, "alice", &[]);
+    lab.link(&bob, "bob", &[]);
+    let look = |person: &Program, words: &[&str]| {
+        let ran = person.run(&[words, &["-p", "company"]].concat()).ends(0);
+        tells_no_token(&ran);
+        ran.out
+    };
+
+    // The ticket is open, and the decision is in a mail that only Alice got.
+    let decided = "30 days after the delivery";
+    let ask = ["ask", DEADLINE];
+    has(&look(&alice, &ask), &["30 days"]);
+    let mine = id(&alice.run(&["answer", "--json"]).ends(0).json());
+    let theirs = look(&bob, &ask);
+    has(&theirs, &["not decided yet"]);
+    assert!(!theirs.contains("30 days"), "{theirs}");
+    bob.run(&["answer", &mine]).ends(1);
+    bob.run(&["sent", &mine]).ends(1);
+    bob.run(&["cancel", &mine]).ends(1);
+    // The mail does not have the words of the question, but it names the ticket.
+    let search = ["search", "SHOP-15"];
+    has(&flat(&look(&alice, &search)), &[decided]);
+    let theirs = flat(&look(&bob, &search));
+    has(&theirs, &["SHOP-15 in tickets"]);
+    assert!(!theirs.contains(decided), "{theirs}");
+
+    // Everything can be looked up without a model, and people see the names.
+    let before = lab.requests("^/anthropic").len();
+    has(
+        &look(&alice, &["open", "SHOP-12"]),
+        &["work-item SHOP-12 in tickets", "Ilona Varga"],
+    );
+    let file = look(&alice, &["files", "OrdersController", "-s", "orders"]);
+    has(&file, &["src/OrdersController.cs"]);
+    let open = [
+        "open",
+        "src/OrdersController.cs",
+        "-s",
+        "orders",
+        "--lines",
+        "1-5",
+    ];
+    has(
+        &look(&alice, &open),
+        &[
+            "file src/OrdersController.cs in orders",
+            "only lines 1 to 5 of 40",
+            "5 | namespace Shop.Orders;",
+        ],
+    );
+    let history = [
+        "history",
+        "--file",
+        "src/OrdersController.cs",
+        "-s",
+        "orders",
+    ];
+    has(&look(&alice, &history), &["in orders"]);
+    has(&look(&alice, &["related", "OrderPlaced"]), &["in orders"]);
+    has(&look(&alice, &["state", "orders"]), &["1.2.0"]);
+    let customer = format!("Caller={}", PEOPLE[0]);
+    let rows = [
+        "rows", "requests", "-s", "logs", "--filter", &customer, "--since", "4w",
+    ];
+    let rows = look(&alice, &rows);
+    has(&rows, &["Caller", PEOPLE[0]]);
+    // Two spaces: the column of the caller, not the message about staff.
+    assert!(!rows.contains("  staff"), "{rows}");
+    let grouped = ["rows", "requests", "-s", "logs", "--group", "Status"];
+    has(&look(&alice, &grouped), &["Status", "200"]);
+    let denied = ["open", "src/api.ts", "-s", "storefront"];
+    has(
+        &look(&bob, &denied),
+        &["Nothing was found.", "Gaps", "storefront"],
+    );
+    assert_eq!(lab.requests("^/anthropic").len(), before);
+
+    // What is made for an agent hides them, whoever prints it.
+    let context = look(&alice, &["context", "SHOP-15"]);
+    has(
+        &flat(&context),
+        &["Legal has to decide first", decided, "<person:"],
+    );
+    for private in PEOPLE {
+        assert!(!context.contains(private), "{private}");
+    }
+
+    lab.grant("somebody-else");
+    alice.run(&["answer", &mine]).ends(4);
+    alice.run(&["open", "SHOP-12", "-p", "company"]).ends(4);
+    has(
+        &alice.run(&["questions"]).ends(0).out,
+        &["(title withheld)"],
+    );
+}
+
+fn questions_end_in_different_ways() {
+    let lab = Lab::start();
+    let alice = lab.signed_in(TURUL, "alice");
+    lab.link(&alice, "alice", &[]);
+    let ask = ["ask", "-p", "company", WHY];
+    // An outage is a gap, and something nobody wrote down is not found.
+    lab.control("fail", &json!({"path": "^/jira", "status": 500}));
+    has(&alice.run(&ask).ends(0).out, &[STAFF, "Gaps", "tickets"]);
+    lab.control("recover", &json!({}));
+    lab.control("model", &json!({"mode": "uncited"}));
+    let ran = alice.run(&ask).ends(0);
+    has(&ran.out, &["not found", "left out"]);
+    assert!(!ran.out.contains("Sources"));
+
+    lab.control("model", &json!({"mode": "refuse"}));
+    has(&alice.run(&ask).ends(6).out, &["failed", "declined"]);
+    lab.control("model", &json!({"mode": "careful"}));
+    lab.control("fail", &json!({"path": "^/anthropic", "delay": 4}));
+    let early = [&ask[..], &["--timeout", "2s"]].concat();
+    has(
+        &alice.run(&early).ends(5).err,
+        &["still running", "turul answer --wait"],
+    );
+    let mut waiting = alice.start(&["answer", "--wait"]);
+    waiting.says("running");
+    has(
+        &alice.run(&["cancel", "latest"]).ends(0).out,
+        &["has been cancelled"],
+    );
+    has(&waiting.finish().ends(6).out, &["cancelled"]);
+    let again = alice.run(&["cancel", "latest", "--json"]).ends(1);
+    assert_eq!(again.error()["code"], "conflict");
 }
 
 fn from_signing_in_to_reading_every_part_of_a_review() {
@@ -115,8 +308,6 @@ fn from_signing_in_to_reading_every_part_of_a_review() {
     let review = latest(&alice);
     assert_eq!(review["state"], "completed");
     has(&alice.run(&["reviews"]).ends(0).out, &[&id(&review)[..8]]);
-    let context = alice.run(&["context", &id(&review)]).ends(0);
-    has(&context.out, &["SHOP-12", "Build 17", "secrets removed"]);
     let diff = alice.run(&["diff"]).ends(0);
     has(&diff.out, &["src/OrdersController.cs", "[Authorize]"]);
     let graph = alice.run(&["graph"]).ends(0);
@@ -131,9 +322,7 @@ fn from_signing_in_to_reading_every_part_of_a_review() {
         &alice.run(&["usage", "latest"]).ends(0).out,
         &["claude-", "not an invoice"],
     );
-    for command in [
-        "context", "diff", "evidence", "usage", "reviews", "profiles",
-    ] {
+    for command in ["diff", "evidence", "usage", "reviews", "profiles"] {
         tells_no_token(&alice.run(&[command, "--json"]).ends(0));
     }
 

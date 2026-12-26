@@ -1,8 +1,7 @@
 //! Asking for reviews and showing them.
 
-use std::io::{IsTerminal, Write as _};
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::Serialize;
 use turul_sdk::describe::{short, when};
@@ -13,8 +12,9 @@ use turul_sdk::requests::{NewReview, NewSelection};
 use turul_sdk::{Client, Error, Kind, ReviewName, Stop};
 use uuid::Uuid;
 
+use crate::accounts::only_profile;
 use crate::args::{Judging, ReviewArguments};
-use crate::output::{note, print, print_json, table};
+use crate::output::{Progress, note, print, print_json, table};
 use crate::text;
 
 pub const FAILED: u8 = 6;
@@ -96,25 +96,6 @@ pub fn review(client: &Client, arguments: ReviewArguments, json: bool) -> Result
     judge(&done, arguments.judging.fail_on.map(Severity::from))
 }
 
-fn only_profile(client: &Client) -> Result<String> {
-    let profiles = client.profiles()?;
-    match &profiles[..] {
-        [only] => Ok(only.name.raw().to_owned()),
-        [] => Err(Error::new(
-            Kind::Denied,
-            "denied",
-            "you may not use any profile",
-        )),
-        several => {
-            let names: Vec<_> = several.iter().map(|profile| profile.name.line()).collect();
-            Err(Error::invalid(format!(
-                "choose a profile with --profile: {}",
-                names.join(", ")
-            )))
-        }
-    }
-}
-
 fn describe_work(work: &Uncommitted) {
     note(&format!("Sending {}:", work.summary()));
     for file in &work.files {
@@ -126,23 +107,12 @@ fn describe_work(work: &Uncommitted) {
 }
 
 fn wait(client: &Client, review: Uuid, limit: Option<Duration>, json: bool) -> Result<Review> {
-    let live = !json && std::io::stderr().is_terminal();
-    let start = Instant::now();
-    let mut shown = None;
-    let result = client.wait(review, limit, &Stop::default(), &mut |review| {
-        if live {
-            let line = format!("{} ({} s)", review.outcome(), start.elapsed().as_secs());
-            let line: String = line.chars().take(70).collect();
-            let _ = write!(std::io::stderr(), "\r{line:<70}");
-        } else if !json && !review.state.is_final() && shown != Some(review.state) {
-            note(&review.outcome());
+    let mut progress = Progress::new(json);
+    client.wait(review, limit, &Stop::default(), &mut |review| {
+        if !review.state.is_final() {
+            progress.tell(&review.outcome());
         }
-        shown = Some(review.state);
-    });
-    if live && shown.is_some() {
-        let _ = write!(std::io::stderr(), "\r{:70}\r", "");
-    }
-    result
+    })
 }
 
 /// How the command ends. A result that cannot be seen never counts as clean.
@@ -221,23 +191,6 @@ pub fn show(
     }
 }
 
-pub fn cancel(client: &Client, name: &ReviewName, json: bool) -> Result<()> {
-    let id = client.find(name)?;
-    client.cancel(id)?;
-    if json {
-        return print_json(&serde_json::json!({ "id": id, "cancelled": true }));
-    }
-    print(&format!("Review {} has been cancelled.\n", short(id)))
-}
-
-pub fn context(client: &Client, name: &ReviewName, json: bool) -> Result<()> {
-    let report = client.context(client.find(name)?)?;
-    if json {
-        return print_json(&report);
-    }
-    print(&text::context(&report))
-}
-
 pub fn diff(
     client: &Client,
     name: &ReviewName,
@@ -266,9 +219,9 @@ pub fn graph(
     print(&text::graph(&graph))
 }
 
-pub fn usage(client: &Client, name: Option<&ReviewName>, limit: u16, json: bool) -> Result<()> {
-    let review = name.map(|name| client.find(name)).transpose()?;
-    let report = client.usage(review, limit.into())?;
+/// What was used for one question or review, or for all of them.
+pub fn usage(client: &Client, job: Option<Uuid>, limit: u16, json: bool) -> Result<()> {
+    let report = client.usage(job, limit.into())?;
     if json {
         return print_json(&report);
     }

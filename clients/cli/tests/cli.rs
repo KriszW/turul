@@ -3,7 +3,8 @@
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use turul_testkit::program::{Program, Ran, run};
+use turul_testkit::program::{Program, Ran, assert_harmless, run};
+use turul_testkit::questions::{ANSWERED, FOLLOWED, HIDDEN, UNANSWERED};
 use turul_testkit::turul::{Consent, FAILED, FINISHED, Outcome, WITHHELD};
 use turul_testkit::{Answer, Repository, Turul, trials};
 
@@ -33,6 +34,18 @@ fn main() {
         linking_everything_signs_in_once_for_each_page,
         typed_credentials_come_from_standard_input_only,
         a_failing_account_does_not_stop_the_others,
+        a_question_is_waited_for_and_answered,
+        a_question_can_come_from_standard_input_and_go_on_from_another,
+        names_are_shown_only_when_wanted_and_readable,
+        questions_that_go_wrong_have_their_own_exit_code,
+        waiting_for_an_answer_can_be_left_out_and_can_end_early,
+        what_to_ask_must_be_clear,
+        what_a_model_was_sent_can_be_read,
+        everything_can_be_looked_up_without_a_model,
+        what_was_found_is_shown_with_a_way_to_open_it,
+        a_source_of_an_answer_is_opened_by_its_id,
+        the_context_of_a_task_is_printed_for_an_agent,
+        cancelling_finds_questions_and_reviews,
         a_review_is_waited_for_and_shown,
         reviews_that_go_wrong_have_their_own_exit_code,
         findings_decide_the_exit_code_only_when_asked,
@@ -80,7 +93,7 @@ fn assert_has(text: &str, parts: &[&str]) {
 
 fn without_a_terminal_it_prints_help_and_ends() {
     let ran = Program::new(TURUL, "").run(&[]).ends(0);
-    assert_has(&ran.out, &["Usage: turul", "review", "Exit codes:"]);
+    assert_has(&ran.out, &["Usage: turul", "ask", "review", "Exit codes:"]);
 }
 
 fn there_is_no_command_for_the_terminal_interface() {
@@ -185,11 +198,24 @@ fn every_command_asks_for_a_sign_in() {
         "accounts link",
         "accounts unlink code",
         "accounts check code",
+        "ask why --profile backend",
+        "questions",
+        "answer",
+        "sent",
+        "search refunds -p backend",
+        "files a.py -p backend",
+        "open SHOP-12 -p backend",
+        "open e1",
+        "related Order -p backend",
+        "history refunds -p backend",
+        "state -p backend",
+        "rows requests -p backend",
+        "sources -p backend",
+        "context SHOP-12 -p backend",
         "review 102 --profile backend",
         "reviews",
         "show",
         "cancel latest",
-        "context",
         "diff",
         "graph",
         "evidence",
@@ -362,6 +388,436 @@ fn a_failing_account_does_not_stop_the_others() {
     );
 }
 
+// --- questions -------------------------------------------------------------------------
+
+const ASK: [&str; 8] = [
+    "ask", "Who", "may", "cancel", "an", "order?", "-p", "backend",
+];
+
+fn a_question_is_waited_for_and_answered() {
+    let turul = Turul::start();
+    let program = signed_in(&turul);
+    let command = [
+        &ASK[..],
+        &["--with", "SHOP-12", "-w", "docs/cancel.md"],
+        &["--submission-key", "one-question"],
+    ]
+    .concat();
+    let ran = program.run(&command).ends(0);
+    assert_harmless(&ran.out);
+    assert_harmless(&ran.err);
+    assert_has(
+        &ran.err,
+        &["has been accepted", "running: search: order cancel"],
+    );
+    assert_has(
+        &ran.out,
+        &[
+            "Who may cancel an order?\n",
+            "answered, 1 gap in what was looked at \u{b7} backend",
+            "  Only staff may cancel an order. [e1, e2]\n",
+            "  Ilona Varga",
+            "reported that a stranger cancelled hers. [e1]",
+            "Not known\n  Nothing says since when.",
+            "  e1  work-item SHOP-12 in tickets: A stranger cancelled (2026-03-01",
+            "  e2  file docs/cancel.md:3-9 in orders\n",
+            "- builds: the build server did not answer",
+            "model-1 was asked 2 times and shown 3 things.",
+            "1 statement was left out",
+            "turul open e1 --of ",
+        ],
+    );
+    assert!(!ran.out.contains("<person:"));
+    let request = &turul.stub.asked("/v1/questions")[0];
+    assert_eq!(request.header("idempotency-key"), Some("one-question"));
+    assert_eq!(
+        request.json(),
+        json!({
+            "profile": "backend", "question": "Who may cancel an order?",
+            "lookups": [{"tool": "open", "reference": "SHOP-12"},
+                {"tool": "open", "reference": "docs/cancel.md"}],
+        })
+    );
+    let again = program.run(&["answer"]).ends(0).out;
+    assert_eq!(again, ran.out);
+    // Something that is not there is an answer as well.
+    turul.world().outcome = Outcome::Clean;
+    let ran = program.run(&ASK).ends(0);
+    assert_has(
+        &ran.out,
+        &["not found", "does not answer this", "No source says"],
+    );
+    assert!(!ran.out.contains("Sources") && !ran.out.contains("turul open"));
+}
+
+fn a_question_can_come_from_standard_input_and_go_on_from_another() {
+    let turul = Turul::start();
+    let program = signed_in(&turul);
+    // Nobody has to repeat the profile of a conversation.
+    let command = ["ask", "--follow", &ANSWERED[..6], "--json"];
+    let written = "And who\ndecided \"that\"?\r\n";
+    let answer = program.run_with(&command, written).ends(0).json();
+    assert_eq!(answer["conversation"], ANSWERED);
+    assert_eq!(
+        answer["names"]["names"]["<email:1>"],
+        "ilona@customer.example"
+    );
+    let sent = &calls(&turul, "POST", "/v1/questions")[0];
+    assert_eq!(
+        *sent,
+        json!({"profile": "backend", "follows": ANSWERED,
+            "question": "And who\ndecided \"that\"?"})
+    );
+    let ran = program.run(&["ask", "-f", "latest", "-p", "rules-only", "Why?"]);
+    ran.ends(0);
+    let sent = &calls(&turul, "POST", "/v1/questions")[1];
+    assert_eq!(sent["follows"], answer["id"]);
+    assert_eq!(sent["profile"], "rules-only");
+
+    turul.world().outcome = Outcome::Endless;
+    program.run(&[&ASK[..], &["--no-wait"]].concat()).ends(0);
+    let early = program.run(&["ask", "-f", "latest", "Why?"]).ends(1);
+    assert_has(&early.err, &["no answer yet"]);
+}
+
+fn names_are_shown_only_when_wanted_and_readable() {
+    let turul = Turul::start();
+    let program = signed_in(&turul);
+    let hidden = "<person:1> reported that a stranger cancelled hers.";
+    let names = format!("/v1/questions/{ANSWERED}/names");
+    let ran = program.run(&["answer", ANSWERED, "--no-names"]).ends(0);
+    assert_has(&ran.out, &[hidden]);
+    let answer = program.run(&["answer", ANSWERED, "--no-names", "--json"]);
+    let answer = answer.ends(0).json();
+    assert_eq!(answer.get("names"), None);
+    // An answer without tokens needs no names.
+    program.run(&["answer", FOLLOWED]).ends(0);
+    assert!(turul.stub.asked(&names).is_empty());
+
+    for failure in [
+        Answer::error(503, "unavailable", "the tickets are down \u{1b}[2J"),
+        Answer::error(403, "account_expired", "sign in to tickets again"),
+    ] {
+        let route = format!("GET {names}");
+        turul.world().answer(&route, failure);
+        let ran = program.run(&["answer", ANSWERED]).ends(0);
+        assert_has(&ran.out, &[hidden, "Only staff may cancel an order."]);
+        assert_has(&ran.err, &["Some names could not be read.", "tickets"]);
+        assert_harmless(&ran.err);
+        let answer = program.run(&["answer", ANSWERED, "--json"]).ends(0).json();
+        assert_eq!(answer["names"]["names"], json!({}));
+        assert!(
+            answer["names"]["gaps"][0]
+                .as_str()
+                .unwrap()
+                .contains("tickets")
+        );
+    }
+}
+
+fn questions_that_go_wrong_have_their_own_exit_code() {
+    let turul = Turul::start();
+    let program = signed_in(&turul);
+    turul.world().outcome = Outcome::Failure;
+    let ran = program.run(&ASK).ends(6);
+    assert_has(&ran.out, &["failed: the model service failed"]);
+    // Showing it works, and waiting for it does not give an answer.
+    program.run(&["answer", UNANSWERED]).ends(0);
+    let ran = program.run(&["answer", UNANSWERED, "--wait"]).ends(6);
+    assert_has(&ran.out, &["failed: the model declined to answer"]);
+    assert_harmless(&ran.out);
+    // Nobody may take an answer that is hidden from them for "not found".
+    let ran = program.run(&["answer", HIDDEN]).ends(4);
+    assert_has(&ran.out, &["(title withheld)", "details withheld"]);
+    assert!(!ran.out.contains("not found"));
+    program.run(&["answer", HIDDEN, "--wait"]).ends(4);
+    program.run(&["answer", UNANSWERED, "--shown"]).ends(0);
+    program.run(&["sent", UNANSWERED]).ends(1);
+    program.run(&["answer", "ffffffff"]).ends(1);
+
+    let refused = Answer::error(403, "account_not_linked", "link models first");
+    turul.world().answer("POST /v1/questions", refused);
+    let ran = program.run(&ASK).ends(4);
+    assert_has(&ran.err, &["link models first", "turul accounts link"]);
+}
+
+fn waiting_for_an_answer_can_be_left_out_and_can_end_early() {
+    let turul = Turul::start();
+    let program = signed_in(&turul);
+    turul.world().outcome = Outcome::Endless;
+    let id = program
+        .run(&[&ASK[..], &["--no-wait"]].concat())
+        .ends(0)
+        .out;
+    assert_eq!(id.trim().len(), 36);
+    let start = Instant::now();
+    let ran = program.run(&["answer", id.trim(), "--wait", "--timeout", "1s"]);
+    let ran = ran.ends(5);
+    assert!(start.elapsed() < Duration::from_secs(20));
+    assert_has(&ran.err, &["still running", "turul answer --wait"]);
+    assert_has(&program.run(&["answer"]).ends(0).out, &["running: search"]);
+
+    let mut waiting = program.start(&["answer", "--wait"]);
+    waiting.says("running");
+    let ran = program.run(&["cancel", &id[..8]]).ends(0);
+    assert_has(&ran.out, &["Question", "has been cancelled"]);
+    assert_has(&waiting.finish().ends(6).out, &["cancelled"]);
+    program.run(&["cancel", id.trim()]).ends(1);
+}
+
+fn what_to_ask_must_be_clear() {
+    let turul = Turul::start();
+    let program = signed_in(&turul);
+    for nothing in ["", " \n\t\n"] {
+        let ran = program.run_with(&["ask", "-p", "backend"], nothing).ends(2);
+        assert_has(&ran.err, &["the question is empty"]);
+    }
+    let long = "x".repeat(70_000);
+    let ran = program.run_with(&["ask", "-p", "backend"], &long).ends(2);
+    assert_has(&ran.err, &["at most 8000"]);
+    let ran = program.run(&["ask", "Why?"]).ends(2);
+    assert_has(&ran.err, &["backend, rules-only"]);
+    let many = ["-w", "A-1"].repeat(7);
+    program.run(&[&ASK[..], &many].concat()).ends(2);
+    program.run(&["ask", "-f", "ffffffff", "Why?"]).ends(1);
+    assert!(calls(&turul, "POST", "/v1/questions").is_empty());
+    turul.world().profiles.truncate(1);
+    program.run(&["ask", "Why?"]).ends(0);
+}
+
+fn what_a_model_was_sent_can_be_read() {
+    let turul = Turul::start();
+    let program = signed_in(&turul);
+    // The last request has everything, so it is the one to read.
+    let ran = program.run(&["sent", ANSWERED]).ends(0);
+    assert_has(&ran.out, &["Question\nWho may cancel an order?"]);
+    assert_has(&ran.err, &["request 2 of 2 for question 9c4f3085"]);
+    assert_harmless(&ran.out);
+    let first = program.run(&["sent", ANSWERED, "--step", "1", "--json"]);
+    assert_eq!(first.ends(0).json()["step"], 1);
+    program.run(&["sent", ANSWERED, "--step", "3"]).ends(1);
+
+    let ran = program.run(&["answer", ANSWERED, "--shown"]).ends(0);
+    assert_has(
+        &ran.out,
+        &[
+            "Shown to the model  3 things",
+            "e1  step 1: work-item SHOP-12 in tickets: A stranger cancelled",
+            "e3  step 2: rows requests in logs",
+        ],
+    );
+    let shown = program.run(&["answer", ANSWERED, "--shown", "--json"]);
+    let shown = shown.ends(0).json();
+    assert_eq!(
+        shown["shown"][0]["text"],
+        "<person:1> writes from <email:1>."
+    );
+}
+
+// --- looking things up -----------------------------------------------------------------
+
+fn everything_can_be_looked_up_without_a_model() {
+    let turul = Turul::start();
+    let program = signed_in(&turul);
+    let look = |words: &[&str], lookup: Value| {
+        let before = calls(&turul, "POST", "/v1/lookups").len();
+        program.run(&[words, &["-p", "backend"]].concat()).ends(0);
+        let sent = calls(&turul, "POST", "/v1/lookups");
+        assert_eq!(sent.len(), before + 1);
+        assert_eq!(
+            sent[before],
+            json!({"profile": "backend", "lookup": lookup})
+        );
+    };
+    look(
+        &[
+            "search", "order", "cancel", "-s", "orders", "--source", "tickets",
+        ],
+        json!({"tool": "search", "about": "order cancel", "sources": ["orders", "tickets"]}),
+    );
+    look(
+        &[
+            "search",
+            "refunds",
+            "--since",
+            "2026-01-31",
+            "--until",
+            "2026-02-01T00:00:00+01:00",
+        ],
+        json!({"tool": "search", "about": "refunds", "since": "2026-01-31",
+            "until": "2026-01-31T23:00:00Z"}),
+    );
+    look(
+        &["files", "*.sql"],
+        json!({"tool": "files", "about": "*.sql"}),
+    );
+    look(
+        &["open", "change", "102"],
+        json!({"tool": "open", "reference": "change 102"}),
+    );
+    look(
+        &[
+            "open",
+            "docs/a.md",
+            "--lines",
+            "3-9",
+            "--about",
+            "staff",
+            "--revision",
+            "v1",
+        ],
+        json!({"tool": "open", "reference": "docs/a.md", "first": 3, "last": 9,
+            "about": "staff", "revision": "v1"}),
+    );
+    look(
+        &["related", "OrderPlaced"],
+        json!({"tool": "related", "about": "OrderPlaced"}),
+    );
+    look(
+        &["history", "--file", "src/a.cs"],
+        json!({"tool": "history", "reference": "src/a.cs"}),
+    );
+    look(&["state"], json!({"tool": "state"}));
+    look(
+        &[
+            "rows",
+            "requests",
+            "--filter",
+            "Status=500",
+            "-f",
+            "DurationMs>1000",
+            "--group",
+            "Operation",
+            "--about",
+            "Timeout",
+        ],
+        json!({"tool": "rows", "table": "requests", "about": "Timeout", "group": ["Operation"],
+            "filters": [{"field": "Status", "op": "is", "value": "500"},
+                {"field": "DurationMs", "op": "over", "value": "1000"}]}),
+    );
+    let ran = program.run(&["sources", "-p", "backend"]).ends(0);
+    assert_has(
+        &ran.out,
+        &[
+            "## tickets (jira)",
+            "table \"requests\"",
+            "builds: the build server",
+        ],
+    );
+    assert_harmless(&ran.out);
+    let ran = program.run(&["search", "refunds"]).ends(2);
+    assert_has(&ran.err, &["backend, rules-only"]);
+}
+
+fn what_was_found_is_shown_with_a_way_to_open_it() {
+    let turul = Turul::start();
+    let program = signed_in(&turul);
+    let ran = program.run(&["search", "cancel", "-p", "backend"]).ends(0);
+    assert_harmless(&ran.out);
+    assert_has(
+        &ran.out,
+        &[
+            "work-item SHOP-12 in tickets\n  A stranger cancelled\n",
+            "  https://tickets.example/SHOP-12\n  points: 3\n  state: Done\n",
+            "  | Ilona Varga writes.",
+            "  turul open SHOP-12 --source tickets --profile backend\n",
+            "file docs/cancel.md:3-9 in orders\n",
+            "  turul open docs/cancel.md --source orders --lines 3-9 --profile backend\n",
+        ],
+    );
+    let ran = program.run(&["open", "SHOP-12", "-p", "backend"]).ends(0);
+    assert!(!ran.out.contains("turul open"));
+    let ran = program.run(&["rows", "requests", "-p", "backend"]).ends(0);
+    assert_has(
+        &ran.out,
+        &["  Caller       Status\n  Ilona Varga  500\n  none         500\n"],
+    );
+
+    let ran = program
+        .run(&["related", "Nothing", "-p", "backend"])
+        .ends(0);
+    assert_has(
+        &ran.out,
+        &["Nothing was found.", "Gaps", "not visible to you"],
+    );
+    let busy = Answer::error(503, "unavailable", "the server is stopping");
+    turul.world().answer("POST /v1/lookups", busy);
+    program.run(&["state", "-p", "backend"]).ends(5);
+}
+
+fn a_source_of_an_answer_is_opened_by_its_id() {
+    let turul = Turul::start();
+    let program = signed_in(&turul);
+    let ran = program.run(&["open", "e2", "--of", &ANSWERED[..8]]).ends(0);
+    assert_has(
+        &ran.out,
+        &["file docs/cancel.md:3-9 in orders", "Only staff"],
+    );
+    assert_has(&ran.err, &["This is e2 of question 9c4f3085"]);
+    program.run(&["open", "e9", "--of", ANSWERED]).ends(1);
+    let ran = program.run(&["open", "SHOP-12", "--of", ANSWERED]).ends(2);
+    assert_has(&ran.err, &["such as e1"]);
+    // Right after an answer, its ID is enough.
+    program.run(&ASK).ends(0);
+    let ran = program.run(&["open", "e1", "--json"]).ends(0);
+    assert_eq!(ran.json()["items"][0]["place"], "SHOP-12");
+    assert!(calls(&turul, "POST", "/v1/lookups").is_empty());
+}
+
+fn the_context_of_a_task_is_printed_for_an_agent() {
+    let turul = Turul::start();
+    let program = signed_in(&turul);
+    let ran = program
+        .run(&["context", "SHOP-12", "-p", "backend", "--most", "5000"])
+        .ends(0);
+    assert_harmless(&ran.out);
+    assert_has(
+        &ran.out,
+        &[
+            "## e1: work-item SHOP-12 in tickets",
+            "<person:1> writes",
+            "Found as well",
+        ],
+    );
+    assert!(!ran.out.contains("Varga"));
+    let ran = program.run_with(&["context", "-p", "backend", "--json"], "Fix it\n");
+    assert_eq!(ran.ends(0).json()["evidence"][0]["id"], "e1");
+    let sent = calls(&turul, "POST", "/v1/agents/context");
+    assert_eq!(sent[0]["task"], "SHOP-12");
+    assert_eq!(sent[0]["most"], 5000);
+    assert_eq!(sent[1]["task"], "Fix it");
+    assert_ne!(sent[0]["session"], sent[1]["session"]);
+    program.run(&["context", "-p", "backend"]).ends(2);
+    let ran = program.run(&["context", "SHOP-12", "-p", "backend", "--most", "10"]);
+    assert_has(&ran.ends(2).err, &["1000 to 400000"]);
+}
+
+fn cancelling_finds_questions_and_reviews() {
+    let turul = Turul::start();
+    let program = signed_in(&turul);
+    turul.world().outcome = Outcome::Endless;
+    let review = ["review", "102", "-p", "backend", "--no-wait"];
+    let review = program.run(&review).ends(0).out;
+    let question = program
+        .run(&[&ASK[..], &["--no-wait"]].concat())
+        .ends(0)
+        .out;
+    let ran = program.run(&["cancel", review.trim()]).ends(0);
+    assert_has(&ran.out, &["Review", "has been cancelled"]);
+    let ran = program.run(&["cancel", question.trim(), "--json"]).ends(0);
+    assert_eq!(ran.json()["id"], question.trim());
+    program.run(&["cancel", "ffffffff"]).ends(1);
+    program.run(&["usage", ANSWERED]).ends(0);
+    let asked = turul.stub.asked("/v1/usage");
+    assert_eq!(asked[0].field("review").as_deref(), Some(ANSWERED));
+    for gone in ["GET /v1/questions", "GET /v1/reviews"] {
+        turul
+            .world()
+            .answer(gone, Answer::error(503, "unavailable", "gone"));
+        program.run(&["cancel", "latest"]).ends(5);
+    }
+}
+
 // --- reviews ---------------------------------------------------------------------------
 
 fn a_review_is_waited_for_and_shown() {
@@ -517,10 +973,6 @@ fn everything_about_a_review_can_be_shown() {
             &["backend  Order service", "none, only the built-in rules"][..],
         ),
         (
-            "context 6f1c",
-            &["SHOP-7", "state: Doing", "1 secret removed", "Gaps"],
-        ),
-        (
             "diff 6f1c",
             &[
                 "> modified  src/OrdersController.cs",
@@ -540,6 +992,15 @@ fn everything_about_a_review_can_be_shown() {
                 "$0.01",
                 "1 call did not report",
                 "not an invoice",
+            ],
+        ),
+        (
+            "questions",
+            &[
+                "And who decided that?",
+                "not found",
+                "answered",
+                "(title withheld)",
             ],
         ),
         (
@@ -575,7 +1036,16 @@ fn everything_is_available_as_json() {
         "reviews",
         "show 6f1c",
         "show 7a2d",
-        "context 6f1c",
+        "questions",
+        "answer 9c4f",
+        "answer be61",
+        "sent 9c4f",
+        "search cancel -p backend",
+        "open SHOP-12 -p backend",
+        "open e1 --of 9c4f",
+        "sources -p backend",
+        "context SHOP-12 -p backend",
+        "ask why -p backend",
         "diff 6f1c",
         "graph 6f1c",
         "evidence 6f1c",

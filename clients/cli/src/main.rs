@@ -2,6 +2,8 @@
 
 mod accounts;
 mod args;
+mod ask;
+mod look;
 mod mcp;
 mod output;
 mod reviews;
@@ -31,7 +33,7 @@ fn main() -> ExitCode {
     }
 }
 
-/// The documented exit codes. The verdicts about reviews are in `reviews`.
+/// The documented exit codes. The verdicts are in `ask` and `reviews`.
 fn code(error: &Error) -> u8 {
     match error.kind {
         Kind::Invalid => 2,
@@ -82,6 +84,16 @@ fn run(arguments: Arguments) -> Result<u8> {
         Command::Accounts { action } => {
             accounts::accounts(client, action.unwrap_or(AccountAction::List), json)?;
         }
+        Command::Ask(arguments) => return ask::ask(client, arguments, json),
+        Command::Questions { limit, before } => {
+            ask::list(client, limit, before.as_deref(), json)?;
+        }
+        Command::Answer(arguments) => return ask::answer(client, &arguments, json),
+        Command::Sent { question, step } => ask::sent(client, &question, step, json)?,
+        Command::Look(look) => look::look(client, look, json)?,
+        Command::Open(arguments) => look::open(client, arguments, json)?,
+        Command::Sources { profile } => look::sources(client, profile, json)?,
+        Command::Context(arguments) => look::context(client, arguments, json)?,
         Command::Review(arguments) => return reviews::review(client, arguments, json),
         Command::Reviews { limit, before } => {
             reviews::list(client, limit, before.as_deref(), json)?;
@@ -92,8 +104,7 @@ fn run(arguments: Arguments) -> Result<u8> {
             wait,
             judging,
         } => return reviews::show(client, &review.review, (all, wait), &judging, json),
-        Command::Cancel { review } => reviews::cancel(client, &review, json)?,
-        Command::Context { review } => reviews::context(client, &review.review, json)?,
+        Command::Cancel { job } => ask::cancel(client, &job, json)?,
         Command::Diff {
             review,
             path,
@@ -113,8 +124,9 @@ fn run(arguments: Arguments) -> Result<u8> {
         Command::Evidence { review } => {
             output::print_json(&client.evidence(client.find(&review.review)?)?)?;
         }
-        Command::Usage { review, limit } => {
-            reviews::usage(client, review.as_ref(), limit, json)?;
+        Command::Usage { job, limit } => {
+            let job = job.map(|name| ask::Job::find(client, &name)).transpose()?;
+            reviews::usage(client, job.map(ask::Job::id), limit, json)?;
         }
         Command::Mcp { profile } => {
             if std::io::stdin().is_terminal() {

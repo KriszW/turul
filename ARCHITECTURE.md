@@ -233,8 +233,9 @@ removed, send models only facts from a closed vocabulary (D38).
 ## Questions and context packs
 
 The worker answers questions as described here, and the API offers questions, single lookups
-and context packs. Coding agents use the last two through `turul mcp`. The other clients do
-not offer them yet.
+and context packs. The command line offers all of them, and coding agents use the last two
+through `turul mcp`. The terminal interface and the desktop application do not offer them
+yet.
 
 1. Authorize the person and the profile. Refresh the index with their account.
 2. Give the model the question, the conversation and the first evidence found.

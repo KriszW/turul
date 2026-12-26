@@ -1,5 +1,6 @@
 //! Words that every client uses for the same thing. All text here is safe to print.
 
+mod answers;
 mod evidence;
 mod parts;
 
@@ -7,6 +8,7 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use uuid::Uuid;
 
+pub use self::answers::{GAPS, MORE, NOT_KNOWN, NOTHING, has_tokens};
 pub use self::parts::{
     AGENT_EVIDENCE, ESTIMATES, FILE_CUT, NO_ACCOUNTS, NO_CONTEXT, NO_GRAPH, NO_USAGE, NodeLink,
     Rank, tokens,
@@ -47,30 +49,46 @@ pub fn lasted(from: Timestamp, to: Timestamp) -> String {
     }
 }
 
-/// What became of a review, in a few words. Never calls unknown results clean.
+const WITHHELD: &str = "The details are withheld, because your access cannot be confirmed now.";
+
+/// What became of something that was asked for, in a few words. `done` is the result, called
+/// `what`. Never calls unknown results clean.
 fn outcome(
     state: ReviewState,
-    findings: Option<u64>,
+    done: Option<String>,
     failure: Option<&Text>,
     withheld: bool,
+    what: &str,
 ) -> String {
-    match (state, findings, failure) {
+    match (state, done, failure) {
         _ if withheld => {
             format!("{state}; details withheld, because your access cannot be confirmed now")
         }
         (ReviewState::Queued, ..) => "waiting to start".into(),
         (ReviewState::Running, ..) => "running".into(),
-        (ReviewState::Completed, Some(0), _) => "no findings".into(),
-        (ReviewState::Completed, Some(number), _) => count(number, "finding"),
-        (ReviewState::Completed, None, _) => "completed; the findings are not available".into(),
+        (ReviewState::Completed, Some(done), _) => done,
+        (ReviewState::Completed, None, _) => format!("completed; {what} not available"),
         (_, _, Some(reason)) if !reason.trim().is_empty() => format!("{state}: {}", reason.line()),
         _ => state.to_string(),
     }
 }
 
+fn reviewed(
+    state: ReviewState,
+    findings: Option<u64>,
+    failure: Option<&Text>,
+    withheld: bool,
+) -> String {
+    let done = findings.map(|findings| match findings {
+        0 => "no findings".into(),
+        number => count(number, "finding"),
+    });
+    outcome(state, done, failure, withheld, "the findings are")
+}
+
 impl ReviewSummary {
     pub fn outcome(&self) -> String {
-        outcome(
+        reviewed(
             self.state,
             self.findings,
             self.failure.as_ref(),
@@ -85,7 +103,7 @@ impl ReviewSummary {
 
 impl Review {
     pub fn outcome(&self) -> String {
-        let outcome = outcome(
+        let outcome = reviewed(
             self.state,
             self.findings,
             self.failure.as_ref(),
@@ -110,9 +128,7 @@ impl Review {
             return None;
         }
         Some(match self.state {
-            _ if self.withheld => {
-                "The details are withheld, because your access cannot be confirmed now.".into()
-            }
+            _ if self.withheld => WITHHELD.into(),
             ReviewState::Queued | ReviewState::Running => "The review has not finished yet.".into(),
             ReviewState::Completed => "The results are not available.".into(),
             _ => format!("There are no results. The review {}.", self.outcome()),
@@ -445,13 +461,13 @@ mod tests {
     fn an_unknown_result_is_never_called_clean() {
         use ReviewState::{Completed, Failed, Interrupted};
         let reason = Text::from("the model\u{1b}[2J did\nnot answer");
-        assert_eq!(outcome(Completed, Some(0), None, false), "no findings");
-        assert_eq!(outcome(Completed, Some(1), None, false), "1 finding");
-        assert!(outcome(Completed, None, None, true).contains("withheld"));
-        assert!(outcome(Completed, Some(0), None, true).contains("withheld"));
-        assert!(outcome(Completed, None, None, false).contains("not available"));
-        assert_eq!(outcome(Interrupted, None, None, false), "interrupted");
-        let failed = outcome(Failed, None, Some(&reason), false);
+        assert_eq!(reviewed(Completed, Some(0), None, false), "no findings");
+        assert_eq!(reviewed(Completed, Some(1), None, false), "1 finding");
+        assert!(reviewed(Completed, None, None, true).contains("withheld"));
+        assert!(reviewed(Completed, Some(0), None, true).contains("withheld"));
+        assert!(reviewed(Completed, None, None, false).contains("not available"));
+        assert_eq!(reviewed(Interrupted, None, None, false), "interrupted");
+        let failed = reviewed(Failed, None, Some(&reason), false);
         assert!(failed.starts_with("failed: the model"), "{failed}");
         assert!(!failed.contains(['\n', '\u{1b}']));
     }

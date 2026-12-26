@@ -41,7 +41,7 @@ kept in the keyring of the system and nowhere else.
 ```sh
 turul login                              # shows an address and a code; --open opens the page
 turul accounts link                      # links every account you have not linked yet
-turul review 102 --profile backend
+turul ask --profile company "Why may only staff cancel an order?"
 ```
 
 Accounts that share a sign-in page need only one sign-in. The other accounts need a
@@ -63,19 +63,67 @@ Without a terminal, name one such account and give one value per line.
 | `login`, `logout`, `whoami`, `status` | Sign in and out, show who you are, check the server |
 | `profiles` | Lists the profiles you may use |
 | `accounts`, `accounts link\|unlink\|check [NAMES]` | Lists, links, unlinks and tests accounts |
+| `ask QUESTION` | Asks a question and waits for the answer |
+| `questions` | Lists your questions |
+| `answer [QUESTION]` | Shows an answer again; `--shown` adds everything the model was shown |
+| `sent [QUESTION]` | Prints exactly what a model was sent |
+| `search WORDS`, `files PATTERN`, `related NAME`, `history WORDS`, `state [WORDS]`, `rows TABLE` | Look something up without a model |
+| `open REFERENCE` | Reads one file, ticket, change, commit, build or mail, or a source of an answer |
+| `sources` | Lists the systems and tables that can be read |
+| `context TASK` | Prints what a coding agent has to know for a task |
+| `cancel QUESTION\|REVIEW` | Stops a question or a review |
+| `usage [QUESTION\|REVIEW]` | Shows models and estimated costs, for information |
 | `review [CHANGE]` | Asks for a review and waits for it |
 | `reviews` | Lists your reviews |
 | `show [REVIEW]` | Shows findings and what was not covered |
-| `context [REVIEW]` | Shows tickets, builds, releases and telemetry |
 | `diff [REVIEW] [PATH]` | Shows the compared files |
 | `graph [REVIEW]` | Shows what the change is related to |
 | `evidence [REVIEW]` | Prints what coding agents may see |
-| `usage [REVIEW]` | Shows models and estimated costs, for information |
-| `cancel REVIEW` | Stops a review |
 | `mcp` | Serves evidence to a coding agent |
 
-`turul COMMAND --help` lists all options. A review is named by its ID, by the first
-characters of it, or by `latest`, which is the default.
+`turul COMMAND --help` lists all options. A question or a review is named by its ID, by the
+first characters of it, or by `latest`, which is the default except for `cancel`.
+
+### Ask a question
+
+```sh
+turul ask --profile company "Why are orders timing out since yesterday?"
+turul ask --follow latest "How do we stop that?"
+turul ask --with SHOP-12 "Who decided this, and why?"
+turul ask --profile company < question.txt
+```
+
+Turul reads as you, in every system of the profile, and each statement of the answer names
+its sources. `turul open e1` opens one of the latest answer, and `--of ID` one of another.
+
+- **Not found** is a normal answer. It means that no source says it.
+- A **gap** is something Turul should have read and could not, such as a system that was
+  down. The answer may be different without it.
+- An answer is **withheld** when you no longer have access to everything it was made from.
+
+A model never sees personal data, only tokens such as `<person:1>`. The answer is shown with
+the names, which are read again from their sources with your access. `--no-names` leaves the
+tokens in, and `--shown` and `sent` always do, because that is what the model saw.
+
+`--no-wait`, `--timeout`, Ctrl-C and `--submission-key` work as for a review. Use
+`answer --wait` to wait again.
+
+### Look something up
+
+```sh
+turul search refund deadline --since 2026-01-31
+turul open docs/ordering.md --source orders --lines 10-40
+turul history --file src/OrdersController.cs
+turul rows requests --filter Status=500 --since 2h --group Operation
+turul context SHOP-12 --most 20000
+```
+
+These need no model. `--source` limits them to one system, and can be repeated. Times are a
+day, a full time, or how long ago, such as `45m`, `2h`, `3d` or `4w`. Without times, `rows`
+reads the last 24 hours.
+
+What they print is for people and has real names and addresses. **Do not give it to a coding
+agent.** Use `turul context` or `turul mcp` for that, where personal data stays hidden.
 
 ### Ask for a review
 
@@ -122,15 +170,15 @@ errors go to standard error, where `--json` makes an error look like this:
 | Exit code | Meaning |
 | --- | --- |
 | 0 | It worked |
-| 1 | Something else went wrong, such as an unknown review |
+| 1 | Something else went wrong, such as an unknown question |
 | 2 | The command or its values are wrong |
 | 3 | You are not signed in |
-| 4 | You may not do this, an account is not linked, or `--fail-on` met a withheld result |
+| 4 | You may not do this, an account is not linked, an answer is withheld, or `--fail-on` met a withheld result |
 | 5 | The server cannot be reached, or waiting took too long |
-| 6 | The review failed, was interrupted or was cancelled |
+| 6 | The question or the review failed, was interrupted or was cancelled |
 | 7 | The review has findings of the severity of `--fail-on` or worse |
 
-These numbers do not change. Without `--fail-on`, findings do not change the exit code.
+These numbers do not change. "Not found" and an answer with gaps are 0. Without `--fail-on`, findings do not change the exit code.
 
 ## Terminal interface
 
@@ -230,7 +278,7 @@ test of the keyring itself always is. With an unlocked keyring, run it with
 `cargo test -p turul-sdk --locked --lib -- --ignored`.
 
 The journeys through the real server are ignored unless a [lab](../README.md#try-it) is
-running and named. They take about eight minutes:
+running and named. They take about ten minutes:
 
 ```sh
 TURUL_TEST_LAB_URL=https://127.0.0.1:9444 cargo test --workspace --locked
