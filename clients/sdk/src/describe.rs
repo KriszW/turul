@@ -2,13 +2,16 @@
 
 mod answers;
 mod evidence;
+mod steps;
 mod usage;
 
 use jiff::Timestamp;
+use jiff::ZonedDateTime;
 use jiff::tz::TimeZone;
 use uuid::Uuid;
 
 pub use self::answers::{GAPS, MORE, NOT_KNOWN, NOTHING, has_tokens};
+pub use self::steps::wanted;
 pub use self::usage::{ESTIMATES, NO_USAGE, tokens};
 use crate::accounts::LinkPlan;
 use crate::error::{Error, Kind};
@@ -43,6 +46,31 @@ pub fn lasted(from: Timestamp, to: Timestamp) -> String {
     match (seconds / 60, seconds % 60) {
         (0, seconds) => format!("{seconds} s"),
         (minutes, seconds) => format!("{minutes} min {seconds} s"),
+    }
+}
+
+/// Which part of a list belongs a moment to, seen from `now`.
+pub fn day(time: Timestamp, now: &ZonedDateTime) -> &'static str {
+    let that = time.to_zoned_datetime(now.time_zone().clone()).date();
+    let days = that.duration_until(now.date()).as_hours() / 24;
+    match days {
+        ..=0 => "Today",
+        1 => "Yesterday",
+        2..=7 => "Previous 7 days",
+        8..=30 => "Previous 30 days",
+        _ => "Older",
+    }
+}
+
+/// How long ago something was, in as few letters as possible.
+pub fn ago(time: Timestamp, now: Timestamp) -> String {
+    let minutes = now.duration_since(time).as_mins().max(0);
+    match minutes {
+        0 => "now".into(),
+        1..=59 => format!("{minutes} min"),
+        60..=1439 => format!("{} h", minutes / 60),
+        1440..=43_199 => format!("{} d", minutes / 1440),
+        _ => format!("{} mo", minutes / 43_200),
     }
 }
 
@@ -222,5 +250,29 @@ mod tests {
         let end: Timestamp = "2026-03-04T05:07:17Z".parse().unwrap();
         assert_eq!(lasted(start, end), "1 min 10 s");
         assert_eq!(lasted(end, start), "0 s");
+    }
+
+    #[test]
+    fn moments_are_sorted_by_the_day_of_this_place() {
+        // It is already the next day there, although it is not in UTC.
+        let now: ZonedDateTime = "2026-03-05T00:30:00+02:00[Europe/Helsinki]"
+            .parse()
+            .unwrap();
+        for (time, part, long) in [
+            ("2026-03-04T22:29:50Z", "Today", "now"),
+            ("2026-03-04T22:10:00Z", "Today", "20 min"),
+            ("2026-03-04T21:50:00Z", "Yesterday", "40 min"),
+            ("2026-03-03T22:10:00Z", "Yesterday", "1 d"),
+            ("2026-03-03T21:50:00Z", "Previous 7 days", "1 d"),
+            ("2026-02-25T12:00:00Z", "Previous 30 days", "7 d"),
+            ("2026-02-26T12:00:00Z", "Previous 7 days", "6 d"),
+            ("2025-12-01T12:00:00Z", "Older", "3 mo"),
+            // The clock of the server can be ahead.
+            ("2026-03-06T12:00:00Z", "Today", "now"),
+        ] {
+            let time: Timestamp = time.parse().unwrap();
+            assert_eq!(day(time, &now), part, "{time}");
+            assert_eq!(ago(time, now.timestamp()), long, "{time}");
+        }
     }
 }

@@ -5,6 +5,7 @@
 mod finder;
 mod form;
 mod load;
+mod open;
 mod questions;
 mod trail;
 
@@ -18,7 +19,8 @@ use uuid::Uuid;
 pub use self::finder::{Field, Finder, TOOLS, about};
 pub use self::form::Form;
 pub use self::load::Load;
-pub use self::questions::{Open, Section, unfinished};
+pub use self::open::{Open, Section};
+pub use self::questions::{Talk, talks, unfinished};
 pub use self::trail::Page;
 use crate::accounts::LinkPlan;
 use crate::describe::{Remedy, short};
@@ -138,6 +140,11 @@ pub struct App {
     /// What goes on from earlier questions and has not been sent.
     replies: BTreeMap<Uuid, Form>,
     pub open: Option<Open>,
+    /// The other questions of the same conversation, as far as they were needed.
+    others: BTreeMap<Uuid, Open>,
+    /// Pages are shown beside the open question instead of on top of it. Then they stay
+    /// when the conversation goes on, and things are looked up with its profile.
+    pub beside: bool,
     pub finder: Finder,
     /// What the chosen profile can look things up in.
     pub sources: Load<SourceReport>,
@@ -177,6 +184,8 @@ impl App {
             form: Form::default(),
             replies: BTreeMap::new(),
             open: None,
+            others: BTreeMap::new(),
+            beside: false,
             finder: Finder::default(),
             sources: Load::default(),
             sources_of: String::new(),
@@ -221,9 +230,9 @@ impl App {
     /// for again, or is gone, is dropped.
     fn load<T: Send + 'static>(
         &mut self,
-        place: fn(&mut App) -> Option<&mut Load<T>>,
+        place: impl Fn(&mut App) -> Option<&mut Load<T>> + Send + 'static,
         work: impl FnOnce(&Client) -> Result<T> + Send + 'static,
-        then: fn(&mut App),
+        then: impl FnOnce(&mut App) + Send + 'static,
     ) {
         let Some(load) = place(self) else { return };
         let ticket = load.begin();
@@ -253,13 +262,7 @@ impl App {
 
     /// Asks again about whatever is unfinished.
     fn watch(&mut self) {
-        if let Some(open) = &self.open
-            && !open.question.loading
-            && open.asked.elapsed() >= WATCH
-            && self.watches_question()
-        {
-            self.refresh_question();
-        }
+        self.watch_questions();
         if !self.history.loading && self.followed.elapsed() >= FOLLOW && self.watches_history() {
             self.refresh_history();
         }
@@ -268,7 +271,7 @@ impl App {
     /// True while something is unfinished, so that [`App::update`] has to be called now
     /// and then even when nobody touches the interface.
     pub fn is_watching(&self) -> bool {
-        self.watches_question() || self.watches_history()
+        self.watches_questions() || self.watches_history()
     }
 
     /// Lets a renewal of the sign-in finish before the program ends. Cut off at the
@@ -360,6 +363,7 @@ impl App {
         self.form = Form::default();
         self.replies.clear();
         self.open = None;
+        self.others.clear();
         self.finder = Finder::default();
         self.sources = Load::default();
         self.sources_of.clear();

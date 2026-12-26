@@ -234,7 +234,11 @@ impl Ui {
 
         let lines = match (look.section, question.no_answer(), &question.answer) {
             (Section::Usage, ..) => told(&open.usage, usage),
-            (_, Some(reason), _) => vec![Line::from(reason)],
+            (_, Some(reason), _) => {
+                let steps = question.looked_up.iter().filter(|_| open.is_running());
+                let steps = steps.map(|step| Line::from(step.about()).dim());
+                [Line::from(reason)].into_iter().chain(steps).collect()
+            }
             (Section::Answer, _, Some(answer)) => said(open, answer),
             (Section::Shown, ..) => told(&open.shown, shown),
             (Section::Sent, ..) => told(&open.sent, sent),

@@ -6,7 +6,7 @@ use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
 use turul_sdk::app::{Form, Gate, unfinished};
-use turul_sdk::describe::{NO_ACCOUNTS, short, when};
+use turul_sdk::describe::{NO_ACCOUNTS, short, wanted, when};
 use turul_sdk::models::{JobState, ProfileSummary};
 use turul_sdk::text::clean_line;
 use unicode_width::UnicodeWidthStr;
@@ -80,7 +80,11 @@ pub fn sending(form: &Form) -> Vec<Line<'static>> {
         return vec![Line::from("Sending\u{2026}").cyan()];
     }
     let error = form.error.as_ref();
-    error.map_or_else(Vec::new, |error| vec![Line::from(error.sentence()).red()])
+    let error = error.map(|error| Line::from(error.sentence()).red());
+    let brings: Vec<_> = form.lookups.iter().map(wanted).collect();
+    let brings = (!brings.is_empty())
+        .then(|| Line::from(format!("Looks at this first: {}", brings.join("; "))).dim());
+    error.into_iter().chain(brings).collect()
 }
 
 /// A line of text with its name. Secrets show only how long they are. With a cursor, the

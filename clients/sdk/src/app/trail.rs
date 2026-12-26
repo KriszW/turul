@@ -3,9 +3,10 @@
 use uuid::Uuid;
 
 use super::{App, Ends, Load, is_end};
+use crate::describe::wanted;
 use crate::models::{Found, Item, Tool};
 use crate::requests::NewLookup;
-use crate::text::{Text, clean_line};
+use crate::text::Text;
 
 /// How a page was reached, so that it can be read again.
 #[derive(Clone, Debug, PartialEq)]
@@ -22,16 +23,6 @@ pub struct Page {
     profile: String,
     what: What,
     ends: Ends,
-}
-
-/// `search refund deadline`
-fn title(lookup: &NewLookup) -> String {
-    let words = [&lookup.table, &lookup.reference, &lookup.about];
-    let words = words.into_iter().filter(|word| !word.is_empty());
-    let words: Vec<_> = words.map(|word| clean_line(word)).collect();
-    format!("{} {}", lookup.tool, words.join(" "))
-        .trim_end()
-        .to_owned()
 }
 
 impl Page {
@@ -52,6 +43,16 @@ impl Page {
             What::Evidence(..) => is_alone,
         };
         (!is_here).then_some(lookup)
+    }
+
+    /// What brings one of the things along with a question.
+    pub fn brings(&self, index: usize) -> Option<NewLookup> {
+        Some(NewLookup::from(&self.items().get(index)?.open))
+    }
+
+    /// The profile that it was found with.
+    pub fn profile(&self) -> &str {
+        &self.profile
     }
 
     /// The only file on the page, if some of its lines are missing.
@@ -110,15 +111,15 @@ impl App {
 
     /// Looks up what the finder says.
     pub fn look_up(&mut self) {
-        let profile = self.form.profile.clone();
-        if let Some(error) = self.no_profile() {
-            self.finder.error = Some(error);
+        let profile = self.profile_here().to_owned();
+        if profile.is_empty() {
+            self.finder.error = self.no_profile();
             return;
         }
         match self.finder.request() {
             Ok(lookup) => {
                 self.finder.error = None;
-                self.push(title(&lookup), profile, What::Lookup(lookup));
+                self.push(wanted(&lookup), profile, What::Lookup(lookup));
             }
             Err(error) => self.finder.error = Some(error),
         }
@@ -126,21 +127,35 @@ impl App {
 
     /// Opens something that the answer on the screen cites.
     pub fn open_citation(&mut self, index: usize) {
-        let Some(open) = &self.open else { return };
-        let Some(question) = &open.question.value else {
+        let open = self.open.as_ref();
+        let answer = open.and_then(|open| Some((open.id, open.answer()?)));
+        let Some((question, answer)) = answer else {
             return;
         };
-        let answer = question.answer.as_ref();
-        let Some(citation) = answer.and_then(|answer| answer.citations.get(index)) else {
+        if let Some(citation) = answer.citations.get(index) {
+            let id = citation.id.clone();
+            self.open_evidence(question, &id);
+        }
+    }
+
+    /// Opens something that was found for a question of the conversation, by its ID there.
+    pub fn open_evidence(&mut self, question: Uuid, id: &Text) {
+        let Some(open) = self.opened(question) else {
             return;
         };
-        let (id, title) = (citation.id.clone(), open.read(&citation.about()));
-        let (question, profile) = (question.id, question.profile.raw().to_owned());
-        self.push(
-            format!("{}: {title}", id.line()),
-            profile,
-            What::Evidence(question, id),
-        );
+        let (Some(answer), Some(of)) = (open.answer(), &open.question.value) else {
+            return;
+        };
+        let cited = answer.citations.iter().find(|one| one.id == *id);
+        let shown = open.shown.value.iter().flat_map(|report| &report.shown);
+        let about = cited.map(|citation| citation.about());
+        let about = about.or_else(|| Some(shown.into_iter().find(|one| one.id == *id)?.about()));
+        let title = match about {
+            Some(about) => format!("{}: {}", id.line(), open.read(&about)),
+            None => id.line(),
+        };
+        let profile = of.profile.raw().to_owned();
+        self.push(title, profile, What::Evidence(question, id.clone()));
     }
 
     /// Opens one of the things on the page.
@@ -160,6 +175,11 @@ impl App {
         };
         let title = page.items().first().map(Item::heading).unwrap_or_default();
         self.push(title, page.profile.clone(), What::Lookup(lookup));
+    }
+
+    /// Closes every page.
+    pub fn close_pages(&mut self) {
+        self.trail.clear();
     }
 
     /// Goes back to where the page was opened. Returns false when there is no page.
@@ -198,11 +218,12 @@ impl App {
     /// Fetches what the chosen profile can look things up in, unless that has been done.
     /// It is cheap to call whenever the list is drawn.
     pub fn need_sources(&mut self) {
-        if self.form.profile.is_empty() {
+        let profile = self.profile_here();
+        if profile.is_empty() {
             return;
         }
-        if self.sources_of != self.form.profile {
-            self.sources_of = self.form.profile.clone();
+        if self.sources_of != profile {
+            self.sources_of = profile.to_owned();
             self.sources = Load::default();
         }
         if self.sources.is_untouched() {
@@ -290,19 +311,5 @@ mod tests {
         assert!(end.further().is_none() && end.whole().is_some());
         let all = of(file(1, 40, 40));
         assert!(all.further().is_none() && all.whole().is_none());
-    }
-
-    #[test]
-    fn a_page_says_what_was_looked_up() {
-        assert_eq!(
-            title(&NewLookup::search("refund\nlaw")),
-            "search refund law"
-        );
-        assert_eq!(title(&NewLookup::open("SHOP-12")), "open SHOP-12");
-        assert_eq!(title(&NewLookup::new(Tool::State)), "state");
-        let mut rows = NewLookup::new(Tool::Rows);
-        rows.table = "requests".into();
-        rows.about = "timeout".into();
-        assert_eq!(title(&rows), "rows requests timeout");
     }
 }

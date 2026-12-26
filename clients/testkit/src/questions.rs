@@ -65,7 +65,13 @@ fn page<'a>(request: &Request, all: impl Iterator<Item = &'a Value>) -> Answer {
     let mut rest: Vec<_> = all.skip(start).cloned().collect();
     let more = rest.len() > limit;
     rest.truncate(limit);
-    let details = ["request", "workspace_revision", "progress", "answer"];
+    let details = [
+        "request",
+        "workspace_revision",
+        "progress",
+        "looked_up",
+        "answer",
+    ];
     for question in &mut rest {
         let fields = question.as_object_mut().expect("a question is an object");
         fields.retain(|field, _| !details.contains(&&**field));
@@ -138,6 +144,19 @@ fn hand(world: &mut World, request: &Request, evidence: &[Value], left_out: &[Va
     )
 }
 
+/// What was looked up. The last step is not done while the question is running.
+fn looked_up(done: bool) -> Value {
+    let found = if done { json!(["e3"]) } else { json!([]) };
+    json!([
+        {"step": 1, "tool": "search", "about": format!("order cancel {HOSTILE}"), "done": true,
+         "found": ["e1", "e2"], "more": true, "gaps": []},
+        {"step": 1, "tool": "state", "about": "", "done": true, "found": [], "more": false,
+         "gaps": ["builds: the build server did not answer"]},
+        {"step": 2, "tool": "rows", "about": "requests", "done": done, "found": found,
+         "more": false, "gaps": []},
+    ])
+}
+
 fn end(question: &mut Value, state: &str) {
     question["state"] = json!(state);
     question["progress"] = json!("");
@@ -150,6 +169,7 @@ fn advance(question: &mut Value, outcome: Outcome) {
         (Some("queued"), _) => {
             question["state"] = json!("running");
             question["progress"] = json!(format!("search: order cancel {HOSTILE}"));
+            question["looked_up"] = looked_up(false);
         }
         (Some("running"), Outcome::Failure) => {
             end(question, "failed");
@@ -163,6 +183,7 @@ fn advance(question: &mut Value, outcome: Outcome) {
         (Some("running"), Outcome::Answered) => {
             end(question, "completed");
             question["statements"] = json!(3);
+            question["looked_up"] = looked_up(true);
             question["answer"] = answer();
         }
         _ => {}
@@ -180,6 +201,7 @@ pub(crate) fn history() -> Vec<Value> {
     let mut answered = question(ANSWERED, ANSWERED, "Who may cancel an order?");
     end(&mut answered, "completed");
     answered["statements"] = json!(3);
+    answered["looked_up"] = looked_up(true);
     answered["answer"] = answer();
     let title = format!("Hostile {HOSTILE} question");
     let mut unanswered = question(UNANSWERED, UNANSWERED, &title);
@@ -191,13 +213,30 @@ pub(crate) fn history() -> Vec<Value> {
     vec![follow_up, answered, unanswered, hidden]
 }
 
+/// A conversation of so many answered questions, the newest first.
+pub fn long(count: usize) -> Vec<Value> {
+    let id = |number: usize| format!("{number:08x}-0000-4000-8000-000000000000");
+    let turn = |number: usize| {
+        let mut turn = question(&id(number), &id(1), &format!("Why {number}?"));
+        if number > 1 {
+            turn["request"]["follows"] = json!(id(number - 1));
+        }
+        end(&mut turn, "completed");
+        turn["statements"] = json!(3);
+        turn["looked_up"] = looked_up(true);
+        turn["answer"] = answer();
+        turn
+    };
+    (1..=count).rev().map(turn).collect()
+}
+
 fn question(id: &str, conversation: &str, text: &str) -> Value {
     json!({
         "id": id, "conversation": conversation, "profile": "backend", "title": text,
         "state": "queued", "created_at": "2026-03-04T05:06:07Z", "finished_at": null,
         "failure": null, "statements": null, "withheld": false,
         "request": {"profile": "backend", "question": text, "follows": null, "lookups": []},
-        "workspace_revision": "r1", "progress": "", "answer": null,
+        "workspace_revision": "r1", "progress": "", "looked_up": [], "answer": null,
     })
 }
 

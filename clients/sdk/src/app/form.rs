@@ -3,7 +3,7 @@
 use uuid::Uuid;
 
 use crate::error::{Error, Result};
-use crate::requests::NewQuestion;
+use crate::requests::{NewLookup, NewQuestion};
 
 #[derive(Default)]
 pub struct Form {
@@ -11,6 +11,8 @@ pub struct Form {
     pub text: String,
     /// The question that this one goes on from.
     pub follows: Option<Uuid>,
+    /// What is looked at before the question is answered.
+    pub lookups: Vec<NewLookup>,
     pub sending: bool,
     pub error: Option<Error>,
     /// The last request with its key, so that sending it again after a lost answer does
@@ -25,6 +27,7 @@ impl Form {
         }
         let mut question = NewQuestion::new(self.profile.clone(), self.text.trim());
         question.follows = self.follows;
+        question.lookups.clone_from(&self.lookups);
         question.check()?;
         Ok(question)
     }
@@ -44,6 +47,7 @@ impl Form {
     pub(super) fn arrived(&mut self) {
         self.sent = None;
         self.text.clear();
+        self.lookups.clear();
     }
 }
 
@@ -63,9 +67,11 @@ mod tests {
     fn a_question_is_sent_without_the_space_around_it() {
         let mut form = form();
         form.follows = Some(Uuid::nil());
+        form.lookups = vec![NewLookup::open("SHOP-12")];
         let question = form.request().unwrap();
         assert_eq!(question.question, "Who may cancel an order?");
         assert_eq!(question.follows, Some(Uuid::nil()));
+        assert_eq!(question.lookups, form.lookups);
     }
 
     #[test]
@@ -90,7 +96,7 @@ mod tests {
         assert_ne!(form.key(&other), key);
         let key = form.key(&other);
         form.arrived();
-        assert_eq!(form.text, "");
+        assert!(form.text.is_empty() && form.lookups.is_empty());
         assert_ne!(form.key(&other), key);
     }
 }

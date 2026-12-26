@@ -5,11 +5,12 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
-use turul_sdk::app::{App, Confirm, Field, Gate, Section, unfinished};
-use turul_sdk::models::{CredentialKind, JobState, Tool};
+use turul_sdk::app::{App, Confirm, Field, Gate, Open, Section, talks, unfinished};
+use turul_sdk::models::{CredentialKind, JobState, QuestionSummary, Tool};
+use turul_sdk::requests::{MAX_LOOKUPS, NewLookup};
 use turul_sdk::{Client, MemoryStore, Secret, Server, Text, TokenStore};
 use turul_testkit::browser::browse;
-use turul_testkit::questions::{ANSWERED, FOLLOWED, HIDDEN, UNANSWERED};
+use turul_testkit::questions::{ANSWERED, FOLLOWED, HIDDEN, UNANSWERED, long};
 use turul_testkit::turul::{Consent, Outcome, by_page};
 use turul_testkit::{Answer, Turul};
 
@@ -262,7 +263,7 @@ fn a_code_and_a_page_are_two_sign_ins() {
         prompt.code.is_none().then(|| prompt.page.raw().to_owned())
     };
     desk.until("the page", |app| page(app).is_some());
-    assert_eq!(desk.app.linked(), names(&["code"]));
+    desk.until("the first account", |app| app.linked() == names(&["code"]));
     browse(&page(&desk.app).unwrap());
     desk.until("both accounts", |app| app.linked().len() == 2);
     assert!(desk.app.agreement.is_none() && !complains(&desk.app));
@@ -556,6 +557,239 @@ fn a_started_reply_waits_until_the_person_is_back() {
     assert!(reply.error.is_some() && !reply.sending);
 }
 
+#[track_caller]
+fn turn<'a>(app: &'a App, id: &str) -> &'a Open {
+    app.opened(id.parse().unwrap()).expect("it was fetched")
+}
+
+fn is_fetched(app: &App, id: &str) -> bool {
+    let turn = app.opened(id.parse().unwrap());
+    turn.is_some_and(|turn| turn.question.value.is_some())
+}
+
+#[test]
+fn a_whole_conversation_is_read_at_once() {
+    let mut desk = signed_in();
+    desk.app.beside = true;
+    desk.shows(FOLLOWED);
+    assert!(!is_fetched(&desk.app, ANSWERED), "nobody has asked for it");
+    desk.app.need_thread(9);
+    desk.until("the earlier one", |app| is_fetched(app, ANSWERED));
+    let first = ANSWERED.parse().unwrap();
+    desk.app.need_of(first, Section::Answer);
+    desk.app.need_of(first, Section::Shown);
+    desk.until("its parts", |app| {
+        let turn = turn(app, ANSWERED);
+        turn.names.value.is_some() && turn.shown.value.is_some()
+    });
+    let read = |app: &App| turn(app, ANSWERED).read("<person:1>");
+    assert!(read(&desk.app).starts_with("Ilona Varga"));
+    desk.app.show_tokens(true);
+    assert_eq!(read(&desk.app), "<person:1>");
+    assert!(desk.app.open.as_ref().unwrap().tokens);
+
+    // Nothing is fetched twice, whichever of them is open and whatever is beside it.
+    desk.app.open_evidence(first, &"e2".into());
+    desk.until("the source", is_read);
+    let page = desk.app.page().unwrap();
+    assert!(page.title.starts_with("e2: file docs/cancel.md"));
+    assert_eq!(page.profile(), "backend");
+    desk.app.show(first);
+    assert!(desk.app.page().is_some(), "it stays beside it");
+    assert!(is_fetched(&desk.app, FOLLOWED));
+    let asked = desk.turul.stub.asked(&format!("/v1/questions/{FOLLOWED}"));
+    desk.app.need_thread(9);
+    desk.until("the question", |app| {
+        !app.open.as_ref().unwrap().question.loading
+    });
+    let again = desk.turul.stub.asked(&format!("/v1/questions/{FOLLOWED}"));
+    assert_eq!(again.len(), asked.len());
+
+    // Another conversation has nothing of this one.
+    desk.shows(UNANSWERED);
+    assert!(desk.app.page().is_none() && desk.app.opened(first).is_none());
+}
+
+#[test]
+fn a_long_conversation_is_read_from_its_end() {
+    let mut desk = signed_in();
+    let rows = long(9);
+    let id = |at: usize| rows[at]["id"].as_str().unwrap().to_owned();
+    desk.turul.world().questions.clone_from(&rows);
+    desk.shows(&id(0));
+    let start = Instant::now();
+    while !(1..6).all(|at| is_fetched(&desk.app, &id(at))) {
+        assert!(start.elapsed() < Duration::from_secs(20));
+        desk.app.need_thread(6);
+        desk.app.update();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!((6..9).all(|at| desk.app.opened(id(at).parse().unwrap()).is_none()));
+}
+
+#[test]
+fn a_turn_that_is_away_comes_back_and_one_that_is_gone_does_not() {
+    let mut desk = signed_in();
+    let call = format!("GET /v1/questions/{ANSWERED}");
+    desk.turul.world().answer(&call, outage());
+    desk.shows(FOLLOWED);
+    desk.app.need_thread(9);
+    desk.until("the failure", |app| {
+        turn(app, ANSWERED).question.error.is_some()
+    });
+    assert!(desk.app.is_watching());
+    desk.app.need_thread(9);
+    desk.turul.world().instead.clear();
+    desk.until("the end of it", |app| is_fetched(app, ANSWERED));
+    assert!(!desk.app.is_watching());
+
+    desk.turul.world().questions.remove(1);
+    desk.app.refresh_with(Section::Answer);
+    let gone = ANSWERED.parse().unwrap();
+    desk.until("the end of it", |app| app.opened(gone).is_none());
+    desk.app.need_thread(9);
+    desk.until("the rest", |app| {
+        !app.open.as_ref().unwrap().thread.loading && !app.history.loading
+    });
+    assert!(desk.app.opened(gone).is_none());
+    let rows = desk.app.history.value.as_ref().unwrap();
+    assert!(rows.iter().all(|row| row.id != gone));
+}
+
+#[test]
+fn a_turn_that_is_withheld_later_loses_its_parts() {
+    let mut desk = signed_in();
+    desk.shows(FOLLOWED);
+    desk.app.need_thread(9);
+    desk.until("the earlier one", |app| is_fetched(app, ANSWERED));
+    let first = ANSWERED.parse().unwrap();
+    desk.app.need_of(first, Section::Shown);
+    desk.until("what was shown", |app| {
+        turn(app, ANSWERED).shown.value.is_some()
+    });
+    {
+        let mut world = desk.turul.world();
+        let question = &mut world.questions[1];
+        assert_eq!(question["id"], ANSWERED);
+        question["withheld"] = json!(true);
+        question["title"] = json!("");
+        question["answer"] = json!(null);
+    }
+    desk.app.refresh_with(Section::Answer);
+    desk.until("the news", |app| {
+        let turn = app.opened(first);
+        turn.is_none_or(|turn| turn.question.value.as_ref().is_some_and(|q| q.withheld))
+    });
+    desk.until("the list", |app| !app.open.as_ref().unwrap().thread.loading);
+    desk.app.need_thread(9);
+    desk.until("the row", |app| is_fetched(app, ANSWERED));
+    assert!(turn(&desk.app, ANSWERED).shown.value.is_none());
+    assert!(!desk.app.change(first), "nobody may read it any more");
+}
+
+#[test]
+fn the_next_question_can_be_written_while_one_runs() {
+    let mut desk = signed_in();
+    desk.app.beside = true;
+    desk.turul.world().outcome = Outcome::Endless;
+    assert!(desk.app.draft().is_some());
+    desk.app.draft_mut().unwrap().text = "Who?".into();
+    *desk.app.finder.value_mut(Field::Text) = "cancel".into();
+    desk.app.submit();
+    desk.until("the question", |app| app.open.is_some());
+    assert!(desk.app.open.as_ref().unwrap().question.value.is_some());
+    desk.app.draft_mut().unwrap().text = "And why?".into();
+    assert!(desk.app.reply().is_none());
+    desk.app.submit_reply();
+    assert!(!desk.app.draft().unwrap().sending, "it has to wait");
+    desk.app.look_up();
+    desk.until("what was found", is_read);
+
+    desk.turul.world().outcome = Outcome::Answered;
+    desk.until("the answer", finished);
+    assert_eq!(desk.app.reply().unwrap().text, "And why?");
+    desk.app.submit_reply();
+    desk.until("the next one", |app| {
+        app.open.as_ref().unwrap().place() == Some((2, 2))
+    });
+    assert!(
+        desk.app.page().is_some(),
+        "it stays beside the conversation"
+    );
+    assert!(desk.app.draft().unwrap().text.is_empty());
+}
+
+#[test]
+fn things_are_brought_along_with_a_question() {
+    let mut desk = signed_in();
+    desk.app.form.text = "Who may do that?".into();
+    *desk.app.finder.value_mut(Field::Text) = "cancel".into();
+    desk.app.look_up();
+    desk.until("the matches", is_read);
+    let page = desk.app.page().unwrap();
+    assert_eq!(page.brings(2), None);
+    let ticket = page.brings(0).unwrap();
+    desk.app.attach(ticket.clone());
+    desk.app.attach(ticket.clone());
+    assert_eq!(desk.app.form.lookups, std::slice::from_ref(&ticket));
+    for number in 1..MAX_LOOKUPS {
+        desk.app.attach(NewLookup::open(format!("SHOP-{number}")));
+    }
+    assert!(desk.app.notice.is_none());
+    desk.app.attach(NewLookup::open("SHOP-99"));
+    assert_eq!(desk.app.form.lookups.len(), MAX_LOOKUPS);
+    assert!(desk.app.notice.is_some());
+
+    desk.app.form.lookups.truncate(1);
+    desk.app.close_pages();
+    desk.app.submit();
+    desk.until("the question", |app| app.open.is_some());
+    desk.until("the answer", finished);
+    let sent = |desk: &Desk| {
+        let asked = desk.turul.stub.asked("/v1/questions");
+        asked.iter().rfind(|r| r.method == "POST").unwrap().json()
+    };
+    assert_eq!(sent(&desk)["lookups"][0]["reference"], "SHOP-12");
+    assert!(desk.app.form.lookups.is_empty());
+
+    // They come along again when it is changed or asked again.
+    let id = desk.app.open.as_ref().unwrap().id;
+    let posts = desk.keys().len();
+    assert!(desk.app.change(id));
+    assert_eq!(desk.app.form.lookups, [ticket]);
+    assert_eq!(desk.app.form.text, "Who may do that?");
+    desk.app.form.text.clear();
+    desk.app.show(id);
+    desk.until("the question", finished);
+    desk.app.retry(id);
+    desk.until("the same again", |app| {
+        app.open.as_ref().is_some_and(|open| open.id != id)
+    });
+    assert_eq!(desk.keys().len(), posts + 1);
+    assert_eq!(sent(&desk)["lookups"][0]["reference"], "SHOP-12");
+}
+
+#[test]
+fn the_list_is_grouped_by_conversation() {
+    let mut desk = signed_in();
+    desk.until("the history", |app| app.history.value.is_some());
+    let rows = desk.app.history.value.as_ref().unwrap();
+    let talks = talks(rows);
+    let ids: Vec<_> = talks.iter().map(|talk| talk.id.to_string()).collect();
+    assert_eq!(ids, [ANSWERED, UNANSWERED, HIDDEN]);
+    assert_eq!(talks[0].newest().id.to_string(), FOLLOWED);
+    assert_eq!(talks[0].heading(), "Who may cancel an order?");
+    assert!(!talks[0].is_running());
+    for (words, is_about) in [
+        ("", true),
+        ("ORDER decided", true),
+        ("backend", true),
+        ("order refund", false),
+    ] {
+        assert_eq!(talks[0].is_about(words), is_about, "{words}");
+    }
+}
+
 // --- looking at questions --------------------------------------------------------------
 
 #[test]
@@ -725,7 +959,7 @@ fn older_questions_stay_when_the_newest_are_fetched_again() {
 
 #[test]
 fn the_list_says_what_is_unfinished() {
-    let rows = |states: &[&str]| -> Vec<turul_sdk::models::QuestionSummary> {
+    let rows = |states: &[&str]| -> Vec<QuestionSummary> {
         let row = |state: &&str| {
             let mut row = row(1, ANSWERED);
             row["state"] = json!(state);

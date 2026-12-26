@@ -313,6 +313,8 @@ fn a_running_question_is_stopped_after_asking_back() {
     desk.types("Is anybody there?");
     desk.press(KeyCode::Enter);
     desk.sees("x stop");
+    desk.sees("Checked the state of everything: nothing could be read");
+    desk.sees("Querying requests\u{2026}");
     desk.press(KeyCode::Char('x'));
     desk.sees("Are you sure?");
     desk.press(KeyCode::Char('y'));
