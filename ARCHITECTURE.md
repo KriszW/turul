@@ -230,8 +230,8 @@ removed, send models only facts from a closed vocabulary (D38).
 
 ## Questions and context packs
 
-The worker answers questions as described here. The API, the clients and context packs do
-not offer them yet.
+The worker answers questions as described here, and the API offers questions and single
+lookups. The clients and context packs do not offer them yet.
 
 1. Authorize the person and the profile. Refresh the index with their account.
 2. Give the model the question, the conversation and the first evidence found.
@@ -247,6 +247,11 @@ person who asks, and its tokens get the ones that the same values have now. An e
 that expired, or that rests on something the person can no longer read or the profile does
 not give to models, is left out and named as a gap. The new answer needs access to
 everything the earlier one was derived from.
+
+A **lookup** is one step without a model. People run the same searches and tables that a
+model can ask for, and see the original text, because nothing leaves for a model. An
+answer keeps tokens only, so its names and its evidence are read again as the person who
+opens them (D75).
 
 A **context pack** is the same retrieval without an answer: ranked, cited evidence for a
 ticket or a description within a size that the caller chooses, plus what was left out.

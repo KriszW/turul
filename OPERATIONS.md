@@ -223,6 +223,9 @@ a name, so what a model was told can have personal data in it.
 | --- | --- |
 | Unfinished questions and reviews per person | 20 |
 | Earlier answers that a question is told of | 3 |
+| Requests to a model per question, and lookups per request | 8 and 6 |
+| Lookups that one person can run at once, and everybody together | 6 and 24 |
+| Time the API waits for a lookup before the client has to ask again | 25 seconds, the lookup goes on |
 | Size of an analysed file | 1 MB |
 | Time to parse one file | 60 seconds |
 | Uncommitted files per review | 300 files, 5 million characters |
