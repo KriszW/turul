@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from ..contracts import BearerCredential, Credential
 from ..errors import Denied, Invalid
-from ..settings import Settings
+from ..settings import Settings, key_file
 from ..workspace import Context, ModelFile
 from .claude import ENDPOINT, ClaudeAdapter
 from .copilot import CopilotAdapter
@@ -13,15 +13,7 @@ from .types import ModelAdapter
 
 def operator_key(settings: Settings, name: str) -> str:
     """A model key supplied by the operator as a file, such as a mounted secret."""
-    if settings.secrets is None:
-        raise Invalid(f"model '{name}' needs a key, but TURUL_SECRETS is not set")
-    try:
-        value = (settings.secrets / name).read_text("utf-8").strip()
-    except (OSError, UnicodeDecodeError):
-        raise Invalid(f"model '{name}' has no readable key in TURUL_SECRETS") from None
-    if not value or any(char.isspace() for char in value):
-        raise Invalid(f"the key file of model '{name}' is empty or malformed")
-    return value
+    return key_file(settings.secrets, "TURUL_SECRETS", name, f"the key of model '{name}'")
 
 
 def open_model(

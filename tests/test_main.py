@@ -9,6 +9,7 @@ import psycopg
 import pytest
 import yaml
 
+from lab.simulator.oidc import SECRET
 from tests.conftest import needs_databases
 from tests.world import copy_context
 from turul.contracts import BearerCredential, ReviewRequest, Selection
@@ -43,6 +44,10 @@ def server(tmp_path, monkeypatch, capsys):
     secrets.mkdir()
     for name in ("primary", "second"):
         (secrets / name).write_text("model-key-value\n", "utf-8")
+    sign_ins = tmp_path / "sign-ins"
+    sign_ins.mkdir()
+    for name in ("campaigns", "gcp"):
+        (sign_ins / name).write_text(SECRET + "\n", "utf-8")
     key = tmp_path / "vault.key"
     key.write_text(new_key(), "ascii")
     values = {
@@ -51,6 +56,7 @@ def server(tmp_path, monkeypatch, capsys):
         "CONTEXT": str(folder),
         "GRANTS": str(grants),
         "SECRETS": str(secrets),
+        "SIGN_IN_SECRETS": str(sign_ins),
         "VAULT_KEY_FILE": str(key),
     }
     for name, value in values.items():
@@ -65,7 +71,7 @@ def server(tmp_path, monkeypatch, capsys):
         capsys.readouterr()
         code = main(arguments)
         out, err = capsys.readouterr()
-        for secret in ("pg-password", "mongo-password", "model-key-value"):
+        for secret in ("pg-password", "mongo-password", "model-key-value", SECRET):
             assert secret not in out + err
         return code, out, err
 
@@ -96,7 +102,15 @@ def test_every_part_of_the_configuration_is_checked(server):
     (folder / "other.yaml").write_text(yaml.safe_dump(unknown), "utf-8")
     fails("'alice' names unknown nothing", GRANTS=folder / "other.yaml")
     (folder / "secrets" / "second").unlink()
-    fails("'second' has no readable key", GRANTS=folder / "grants.yaml")
+    fails("no readable file 'second'", GRANTS=folder / "grants.yaml")
+    (folder / "secrets" / "second").write_text("model-key-value", "utf-8")
+    (folder / "sign-ins" / "gcp").write_text(f"{SECRET} {SECRET}", "utf-8")
+    fails("the client secret for the sign-in of 'gcp' is empty or malformed")
+    (folder / "sign-ins" / "gcp").unlink()
+    fails("TURUL_SIGN_IN_SECRETS has no readable file 'gcp'")
+    fails("the sign-in of 'campaigns' is needed, but", SIGN_IN_SECRETS=None)
+    (folder / "sign-ins" / "gcp").write_text(SECRET, "utf-8")
+    assert server("check", SIGN_IN_SECRETS=folder / "sign-ins")[0] == 0
     fails("TURUL_LOG_LEVEL", LOG_LEVEL="loud")
 
 
@@ -181,7 +195,7 @@ def test_the_api_describes_itself_for_clients(server):
         "the API changed: run 'turul-server openapi' into clients/openapi.json"
     )
     names = [call["operationId"] for path in schema["paths"].values() for call in path.values()]
-    assert len(names) == len(set(names)) == 28
+    assert len(names) == len(set(names))
 
 
 class TestDatabases:

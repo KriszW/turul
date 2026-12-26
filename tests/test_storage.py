@@ -8,6 +8,8 @@ from uuid import uuid4
 import psycopg
 import pytest
 
+from lab.simulator.oidc import SECRET
+from lab.world import sign_in_secrets
 from tests.conftest import BASE, needs_databases
 from turul.accounts import Accounts
 from turul.contracts import (
@@ -15,7 +17,6 @@ from turul.contracts import (
     BearerCredential,
     Citation,
     Coverage,
-    DeviceSignIn,
     Pin,
     QuestionRequest,
     ReviewRequest,
@@ -28,6 +29,7 @@ from turul.identity import Principal
 from turul.storage import Artifacts, Database, migrate
 from turul.storage.database import MAX_ACTIVE, MIGRATIONS
 from turul.vault import Vault, new_key
+from turul.workspace import SignInFile
 
 pytestmark = needs_databases
 LEASE = timedelta(seconds=60)
@@ -487,10 +489,16 @@ def test_an_interrupted_or_partly_expired_artifact_is_refused(artifacts, monkeyp
 
 # --- accounts -----------------------------------------------------------------
 
-SIGN_IN = DeviceSignIn(
+SIGN_IN = SignInFile(
     device_url=f"{BASE}/accounts/github/device",
     token_url=f"{BASE}/accounts/github/token",
     client_id="turul-lab",
+)
+ON_A_PAGE = SignInFile(
+    page_url=f"{BASE}/accounts/gmail/page",
+    token_url=f"{BASE}/accounts/gmail/token",
+    client_id="turul-lab",
+    needs_secret=True,
 )
 
 
@@ -509,8 +517,10 @@ def accounts(database, sim):
 
     vault = Vault([base64.b64decode(new_key())])
     assert vault.derive("names") == vault.derive("names") != vault.derive("other")
-    service = Accounts(database, vault, lambda url: url, client=sim.client())
-    service.context = load_context(LAB, lambda url: url, production=True)
+    context = load_context(LAB, lambda url: url, production=True)
+    secrets = sign_in_secrets(context)
+    service = Accounts(database, vault, lambda url: url, client=sim.client(), secrets=secrets)
+    service.context = context
     return service
 
 
@@ -625,6 +635,39 @@ def test_a_sign_in_service_that_fails_does_not_end_an_account(accounts, people, 
         accounts.open(alice.owner, "orders", SIGN_IN)
     sim.failures.clear()
     assert accounts.open(alice.owner, "orders", SIGN_IN).token.get_secret_value() in sim.sessions
+
+
+def test_clients_get_the_secret_of_a_sign_in_that_needs_one(accounts, people):
+    orders, campaigns = listed(accounts, people[0], "orders", "campaigns")
+    assert campaigns.sign_in.page_url.endswith("/accounts/gmail/page")
+    assert (campaigns.sign_in.device_url, campaigns.sign_in.client_secret) == (None, SECRET)
+    assert orders.sign_in.device_url and orders.sign_in.client_secret is None
+
+
+def test_an_account_from_a_page_is_renewed_with_the_secret_and_stays_renewable(
+    accounts, people, sim
+):
+    alice, _ = people
+    accounts.link(alice, accounts.context, "campaigns", signed_in(sim, service="gmail"))
+    sim.live["token_lifetime"] = 5
+    seen = {
+        accounts.open(alice.owner, "campaigns", ON_A_PAGE).token.get_secret_value()
+        for _ in range(2)
+    }
+    # The answer had no new refresh token, so the first one has to work again.
+    assert len(seen) == 2 and seen <= {*sim.sessions}
+
+
+@pytest.mark.parametrize("secrets", [{}, {"campaigns": "of-another-application"}])
+def test_a_wrong_client_secret_does_not_end_an_account(accounts, people, sim, secrets):
+    alice, _ = people
+    accounts.link(alice, accounts.context, "campaigns", signed_in(sim, service="gmail"))
+    accounts._secrets, right = secrets, accounts._secrets
+    with pytest.raises(Unavailable) as error:
+        accounts.open(alice.owner, "campaigns", ON_A_PAGE)
+    assert not any(secret in error.value.message for secret in secrets.values())
+    accounts._secrets = right
+    assert accounts.open(alice.owner, "campaigns", ON_A_PAGE).token.get_secret_value()
 
 
 def test_a_refused_credential_is_replaced_once(accounts, people, sim):

@@ -20,6 +20,7 @@ from turul.workspace import Context, load_context
 
 from .simulator import Simulator
 from .simulator.imap import dial
+from .simulator.oidc import SECRET
 from .simulator.repositories import Repository
 
 CONTEXT = Path(__file__).with_name("context")
@@ -59,6 +60,15 @@ def copy_context(target: Path) -> Path:
     return target
 
 
+def sign_in_secrets(context: Context) -> dict[str, str]:
+    """What an operator would have put into files for the providers of this context."""
+    return {
+        name: SECRET
+        for name, definition in context.providers.items()
+        if definition.sign_in and definition.sign_in.needs_secret
+    }
+
+
 class World:
     def __init__(self, sim: Simulator, folder: Path, database=None):
         self.sim = sim
@@ -68,7 +78,11 @@ class World:
         self.grant("alice")
         self.grants = Grants(self.grants_file)
         self.accounts = Accounts(
-            database or Shelf(), Vault([b"k" * 32]), lambda url: url, client=sim.client()
+            database or Shelf(),
+            Vault([b"k" * 32]),
+            lambda url: url,
+            client=sim.client(),
+            secrets=sign_in_secrets(self.context),
         )
         self.env = ProviderEnv(client=sim.client(), connect=dial(sim), sleep=lambda seconds: None)
         self.time = 0.0

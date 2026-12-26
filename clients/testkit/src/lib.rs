@@ -1,5 +1,6 @@
 //! What the client tests share: a scripted server, certificates and scratch space.
 
+pub mod browser;
 pub mod lab;
 pub mod program;
 pub mod questions;

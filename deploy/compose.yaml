@@ -32,6 +32,7 @@ x-server: &server
   tmpfs: ["/tmp:mode=1777,size=512m"]
   volumes:
     - ${TURUL_CONFIG:-./config}:/config:ro
+    - ${TURUL_SECRETS_FOLDER:-./secrets}/sign-ins:/sign-ins:ro
   environment: &settings
     TURUL_MODE: production
     TURUL_CONTEXT: /config/context
@@ -39,6 +40,7 @@ x-server: &server
     TURUL_POSTGRES_FILE: /run/secrets/runtime-postgres
     TURUL_MONGO_FILE: /run/secrets/runtime-mongo
     TURUL_VAULT_KEY_FILE: /run/secrets/vault.key
+    TURUL_SIGN_IN_SECRETS: /sign-ins
     TURUL_OIDC_ISSUER: ${TURUL_OIDC_ISSUER:?set it in deploy/.env}
     TURUL_OIDC_AUDIENCE: ${TURUL_OIDC_AUDIENCE:?set it in deploy/.env}
     TURUL_OIDC_CLIENT_ID: ${TURUL_OIDC_CLIENT_ID:-}
@@ -101,6 +103,7 @@ services:
       TURUL_SECRETS: /models
     volumes:
       - ${TURUL_CONFIG:-./config}:/config:ro
+      - ${TURUL_SECRETS_FOLDER:-./secrets}/sign-ins:/sign-ins:ro
       - ${TURUL_SECRETS_FOLDER:-./secrets}/models:/models:ro
     networks: [data, out]
     mem_limit: 3g
@@ -135,6 +138,7 @@ services:
       TURUL_SECRETS: /models
     volumes:
       - ${TURUL_CONFIG:-./config}:/config:ro
+      - ${TURUL_SECRETS_FOLDER:-./secrets}/sign-ins:/sign-ins:ro
       - ${TURUL_SECRETS_FOLDER:-./secrets}/models:/models:ro
     network_mode: none
 

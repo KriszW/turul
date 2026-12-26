@@ -47,6 +47,10 @@ def test_a_document_provider_adds_its_source_to_the_required_grants(folder):
     assert context.profile_providers("docs-only") == ["storefront", "docs", "orders"]
 
 
+PAGE = f"page_url: {BASE}/page, token_url: {BASE}/token, client_id: x"
+GITHUB = f"kind: github\noptions: {{endpoint: {BASE}, repository: shop/orders}}\nsign_in: "
+
+
 @pytest.mark.parametrize(
     ("path", "text", "message"),
     [
@@ -66,6 +70,9 @@ def test_a_document_provider_adds_its_source_to_the_required_grants(folder):
         ("profiles/backend.yaml", "source: orders\nreviewers: [nobody]\n", "unknown model"),
         ("profiles/backend.yaml", "source: orders\nmodel: nobody\n", "unknown model"),
         ("profiles/backend.yaml", "source: orders\nallow: everything\n", "allow"),
+        ("providers/orders.yaml", GITHUB + "{token_url: x, client_id: x}\n", "either"),
+        ("providers/orders.yaml", GITHUB + f"{{{PAGE}, device_url: x}}\n", "either"),
+        ("providers/orders.yaml", GITHUB + f"{{{PAGE}, client_secret: abc}}\n", "client_secret"),
         ("providers/docs.yaml", "kind: markdown\noptions: {source: tickets}\n", "unknown source"),
         ("models/orders.yaml", "sdk: anthropic\nmodel: x\n", "both a provider and a model"),
         ("models/primary.yaml", "sdk: shell\nmodel: x\n", "sdk"),
@@ -79,6 +86,22 @@ def test_invalid_definitions_are_rejected_with_their_location(folder, path, text
     with pytest.raises(Invalid) as error:
         load_context(folder, allow, production=True)
     assert message in error.value.message
+
+
+def test_the_page_of_a_sign_in_passes_the_origin_guard(folder):
+    """People are sent there, so a shared file must not lead them somewhere else."""
+    path = folder / "providers" / "campaigns.yaml"
+    text = path.read_text("utf-8").replace(f"{BASE}/accounts/gmail/page", "https://evil.example/")
+    path.write_text(text, "utf-8")
+
+    def refuse(url):
+        if origin(url) != BASE:
+            raise Invalid(f"{origin(url)} is refused")
+        return url
+
+    with pytest.raises(Invalid) as error:
+        load_context(folder, refuse, production=True)
+    assert "providers/campaigns: https://evil.example is refused" in error.value.message
 
 
 def test_every_endpoint_passes_the_origin_guard(folder):

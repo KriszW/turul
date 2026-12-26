@@ -12,7 +12,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::text::Text;
+use crate::text::{Secret, Text};
 
 /// A closed list of values, spelled as the contract spells them.
 macro_rules! values {
@@ -187,12 +187,18 @@ answers! {
 
     // --- accounts and profiles ---
 
-    /// Public details for linking an account with a device code.
-    #[derive(Eq, Hash)]
-    DeviceSignIn {
-        device_url: Text,
+    /// How to link an account: with a code, or on a page that answers this computer.
+    #[derive(Eq)]
+    AccountSignIn {
+        #[serde(default)]
+        device_url: Option<Text>,
+        #[serde(default)]
+        page_url: Option<Text>,
         token_url: Text,
         client_id: Text,
+        /// Never written, so that it is not printed together with the accounts.
+        #[serde(default, skip_serializing)]
+        client_secret: Option<Secret>,
         #[serde(default)]
         scope: Text,
     }
@@ -207,7 +213,7 @@ answers! {
         #[serde(default)]
         renewable: bool,
         #[serde(default)]
-        sign_in: Option<DeviceSignIn>,
+        sign_in: Option<AccountSignIn>,
     }
     ModelSummary { name: Text, sdk: ModelSdk, model: Text }
     ProfileSummary {

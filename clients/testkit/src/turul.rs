@@ -6,7 +6,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::questions;
 use crate::stub::{Answer, Request, Stub};
@@ -18,6 +21,9 @@ pub const HOSTILE: &str = "\u{1b}[2J\u{1b}]0;owned\u{7}\u{202e}evil\u{9b}31m";
 pub const FINISHED: &str = "6f1c0d52-6a39-4a4e-9d5f-0b8f6f9c2a10";
 pub const FAILED: &str = "7a2d1e63-7b4a-4b5f-8e60-1c907a0d3b21";
 pub const WITHHELD: &str = "8b3e2f74-8c5b-4c60-9f71-2da18b1e4c32";
+
+/// What the program of `by_page` has to know.
+pub const CLIENT_SECRET: &str = "client-secret-1";
 
 /// What the person does on the sign-in page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +69,8 @@ pub struct World {
     refresh: BTreeMap<String, String>,
     asked: u32,
     issued: u32,
+    /// The code that the page gave, with what has to prove the right to it.
+    given: Option<(String, Value)>,
 }
 
 impl World {
@@ -181,6 +189,7 @@ fn answer(world: &mut World, request: &Request) -> Answer {
                     "expires_in": 300, "interval": 0.1}),
             );
         }
+        "GET /provider/page" => return provider_page(world, request),
         "POST /login/token" | "POST /provider/token" => return token(world, request),
         "POST /login/revoke" => {
             world
@@ -239,7 +248,49 @@ fn beyond_the_contract(request: &Request) -> Option<Answer> {
     None
 }
 
+/// The page of a provider that offers no codes, where the person has already chosen.
+fn provider_page(world: &mut World, request: &Request) -> Answer {
+    let field = |name: &str| request.field(name).unwrap_or_default();
+    let redirect = field("redirect_uri");
+    let is_right = redirect.starts_with("http://127.0.0.1:")
+        && (field("response_type"), field("client_id")) == ("code".into(), "client".into())
+        && (field("code_challenge_method"), field("prompt")) == ("S256".into(), "consent".into());
+    if !is_right {
+        return Answer::text(400, "this is not how to ask");
+    }
+    let answer = match world.consent {
+        Consent::Wait => return Answer::text(200, "Do you agree?"),
+        Consent::Refuse => "error=access_denied".to_owned(),
+        Consent::Agree => {
+            world.issued += 1;
+            let code = format!("code-secret-{}", world.issued);
+            let proof = json!([redirect, field("code_challenge")]);
+            world.given = Some((code.clone(), proof));
+            format!("code={code}")
+        }
+    };
+    let back = format!("{redirect}/?state={}&{answer}", field("state"));
+    Answer::text(302, "").with("location", &back)
+}
+
+/// Trades the code of the page for tokens, once.
+fn trade(world: &mut World, request: &Request) -> Answer {
+    let field = |name: &str| request.field(name).unwrap_or_default();
+    if (field("client_id"), field("client_secret")) != ("client".into(), CLIENT_SECRET.into()) {
+        return Answer::json(401, &json!({"error": "invalid_client"}));
+    }
+    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(field("code_verifier")));
+    let proof = json!([field("redirect_uri"), challenge]);
+    match world.given.take() {
+        Some(given) if given == (field("code"), proof) => world.tokens(),
+        _ => Answer::json(400, &json!({"error": "invalid_grant"})),
+    }
+}
+
 fn token(world: &mut World, request: &Request) -> Answer {
+    if request.field("grant_type").as_deref() == Some("authorization_code") {
+        return trade(world, request);
+    }
     if request.field("grant_type").as_deref() == Some("refresh_token") {
         let known = world
             .refresh
@@ -288,7 +339,12 @@ fn api(world: &mut World, request: &Request, call: &str) -> Answer {
                 if account["sign_in"].is_object() {
                     let host = request.header("host").unwrap_or_default();
                     let page = format!("http://{host}/provider");
-                    account["sign_in"]["device_url"] = json!(format!("{page}/device"));
+                    if account["sign_in"]["page_url"].is_null() {
+                        account["sign_in"]["device_url"] = json!(format!("{page}/device"));
+                    } else {
+                        let page = format!("{page}/page?prompt=consent");
+                        account["sign_in"]["page_url"] = json!(page);
+                    }
                     account["sign_in"]["token_url"] = json!(format!("{page}/token"));
                 }
             }
@@ -413,6 +469,15 @@ fn advance(review: &mut Value, outcome: Outcome) {
 
 // --- what is in it ---------------------------------------------------------------------
 
+/// An account that is linked on a page, without a code. The pretend server has none until
+/// a test adds it.
+pub fn by_page() -> Value {
+    json!({"name": "mail", "kind": "gmail", "purpose": "provider", "accepts": ["bearer"],
+        "linked": false, "expires_at": null, "renewable": false,
+        "sign_in": {"device_url": null, "page_url": "", "token_url": "", "client_id": "client",
+            "client_secret": CLIENT_SECRET, "scope": "read"}})
+}
+
 fn world() -> World {
     let device = json!({"device_url": "", "token_url": "", "client_id": "client", "scope": "read"});
     let account = |name: &str, kind: &str, purpose: &str, accepts: &[&str], sign_in: &Value| {
@@ -459,6 +524,7 @@ fn world() -> World {
         refresh: BTreeMap::new(),
         asked: 0,
         issued: 0,
+        given: None,
     }
 }
 

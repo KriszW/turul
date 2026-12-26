@@ -77,12 +77,18 @@ Credential = Annotated[
 ]
 
 
-class DeviceSignIn(Contract):
-    """Public OAuth client details for linking a provider account by device code."""
+class AccountSignIn(Contract):
+    """How to link a provider account: with a code, or on a page that answers this computer.
 
-    device_url: str
+    Exactly one of ``device_url`` and ``page_url`` is set.
+    """
+
+    device_url: str | None = None
+    page_url: str | None = None
     token_url: str
     client_id: str
+    # Some providers demand one although every client has it, so it proves nothing.
+    client_secret: str | None = None
     scope: str = ""
 
 
@@ -94,7 +100,7 @@ class Account(Contract):
     linked: bool
     expires_at: datetime | None = None
     renewable: bool = False
-    sign_in: DeviceSignIn | None = None
+    sign_in: AccountSignIn | None = None
 
 
 # --- workspace ------------------------------------------------------------

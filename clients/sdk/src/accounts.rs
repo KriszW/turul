@@ -3,13 +3,13 @@
 use jiff::Timestamp;
 
 use crate::error::{Error, Kind, Result};
-use crate::models::{Account, DeviceSignIn};
+use crate::models::{Account, AccountSignIn};
 use crate::text::{Text, clean_line};
 
 /// Accounts that one sign-in links together.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LinkGroup {
-    pub sign_in: DeviceSignIn,
+    pub sign_in: AccountSignIn,
     pub accounts: Vec<Text>,
 }
 

@@ -44,8 +44,19 @@ turul accounts link                      # links every account you have not link
 turul ask --profile company "Why may only staff cancel an order?"
 ```
 
-Accounts that share a sign-in page need only one sign-in. The other accounts need a
-credential that you type. It is not shown, and it is never an argument:
+Accounts that share a sign-in page need only one sign-in. Most pages ask for the code that
+is shown and can be opened on any device.
+
+Google offers no codes. The address then starts with `http://127.0.0.1:` and has to be
+opened on the computer where the client runs, because the answer comes back to it. If that
+computer has no browser, forward the port that is shown, and open the same address on yours:
+
+```sh
+ssh -L 50123:127.0.0.1:50123 you@the-computer
+```
+
+The other accounts need a credential that you type. It is not shown, and it is never an
+argument:
 
 ```sh
 turul accounts link personal

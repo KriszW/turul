@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
+import secrets
 import ssl
 import time
 from typing import Any
@@ -51,6 +54,30 @@ class Person:
         form = {"grant_type": DEVICE, "device_code": code["device_code"], "client_id": client}
         return self.web.post(exchange, data=form).raise_for_status().json()
 
+    def _page(self, details: dict[str, Any]) -> dict[str, Any]:
+        """A sign-in on a page, whose answer this person reads instead of a listening client."""
+        verifier, state = secrets.token_urlsafe(48), secrets.token_urlsafe(16)
+        digest = hashlib.sha256(verifier.encode()).digest()
+        about = {"client_id": details["client_id"], "redirect_uri": "http://127.0.0.1:9"}
+        asked = about | {
+            "response_type": "code",
+            "scope": details["scope"],
+            "state": state,
+            "code_challenge": base64.urlsafe_b64encode(digest).rstrip(b"=").decode(),
+            "code_challenge_method": "S256",
+        }
+        page = self.web.get(details["page_url"], params=asked).raise_for_status()
+        agreed = self.web.post(page.url, data={"user": self.name})
+        answer = httpx.URL(agreed.headers["location"]).params
+        assert answer["state"] == state
+        form = about | {
+            "grant_type": "authorization_code",
+            "code": answer["code"],
+            "code_verifier": verifier,
+            "client_secret": details["client_secret"],
+        }
+        return self.web.post(details["token_url"], data=form).raise_for_status().json()
+
     def sign_in(self) -> Person:
         about = self.web.get(f"{self.api}/v1/auth").raise_for_status().json()
         well_known = f"{about['issuer']}/.well-known/openid-configuration"
@@ -82,7 +109,9 @@ class Person:
                 continue
             if details := account["sign_in"]:
                 key = json.dumps(details)
-                if key not in answers:
+                if key not in answers and details["page_url"]:
+                    answers[key] = self._page(details)
+                elif key not in answers:
                     answers[key] = self._device(
                         details["device_url"],
                         details["token_url"],

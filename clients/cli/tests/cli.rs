@@ -3,9 +3,10 @@
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use turul_testkit::browser::{browse, start};
 use turul_testkit::program::{Program, Ran, assert_harmless, run};
 use turul_testkit::questions::{ANSWERED, FOLLOWED, HIDDEN, UNANSWERED};
-use turul_testkit::turul::{Consent, FAILED, FINISHED, Outcome, WITHHELD};
+use turul_testkit::turul::{CLIENT_SECRET, Consent, FAILED, FINISHED, Outcome, WITHHELD, by_page};
 use turul_testkit::{Answer, Repository, Turul, trials};
 
 const TURUL: &str = env!("CARGO_BIN_EXE_turul");
@@ -32,6 +33,7 @@ fn main() {
         many_programs_renew_one_sign_in_without_spending_a_token_twice,
         every_failure_has_its_exit_code,
         linking_everything_signs_in_once_for_each_page,
+        an_account_without_codes_is_linked_on_a_page,
         typed_credentials_come_from_standard_input_only,
         a_failing_account_does_not_stop_the_others,
         a_question_is_waited_for_and_answered,
@@ -322,6 +324,30 @@ fn linking_everything_signs_in_once_for_each_page() {
     program.run(&["accounts", "check", "code"]).ends(4);
     program.run(&["accounts", "unlink", "nobody"]).ends(1);
     program.run(&["accounts", "link", "nobody"]).ends(1);
+}
+
+fn an_account_without_codes_is_linked_on_a_page() {
+    let turul = Turul::start();
+    turul.world().accounts.push(by_page());
+    let program = signed_in(&turul);
+    // The secret of the program is no use to a person, so it is not shown to one.
+    let ran = program.run(&["accounts", "--json"]).ends(0);
+    assert!(ran.out.contains("/provider/page") && !ran.out.contains(CLIENT_SECRET));
+
+    let mut link = program.start(&["accounts", "link", "mail"]);
+    let said = link.says("Waiting for you to agree. The page lasts 10 minutes.");
+    assert_has(&said, &["To link mail, open", "on this computer"]);
+    assert!(!said.contains("code"), "{said}");
+    assert!(browse(start(&said).expect("an address")).contains("go back to Turul"));
+    let ran = link.finish().ends(0);
+    assert_has(&ran.out, &["mail: linked"]);
+    assert_eq!(calls(&turul, "PUT", "/v1/accounts/mail").len(), 1);
+
+    turul.world().consent = Consent::Refuse;
+    let mut link = program.start(&["accounts", "link", "mail"]);
+    browse(start(&link.says("Waiting for you")).expect("an address"));
+    let ran = link.finish().ends(4);
+    assert_has(&ran.err, &["the sign-in was refused"]);
 }
 
 fn typed_credentials_come_from_standard_input_only() {

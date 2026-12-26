@@ -22,6 +22,7 @@ import httpx
 import yaml
 
 from .certificates import issue
+from .simulator.oidc import SECRET
 
 ROOT = Path(__file__).parent.parent
 STATE = ROOT / "lab" / ".state"
@@ -67,7 +68,7 @@ class Environment:
         """Write configuration and secrets. Any earlier state is replaced."""
         if self.state.exists():
             shutil.rmtree(self.state)
-        for name in ("secrets/models", "logs", "tls"):
+        for name in ("secrets/models", "secrets/sign-ins", "logs", "tls"):
             (self.state / name).mkdir(parents=True)
         issue(self.state / "tls")
         self.context = self.state / "context"
@@ -87,6 +88,9 @@ class Environment:
         for path in models.glob("*.yaml"):
             if yaml.safe_load(path.read_text("utf-8")).get("credential", "operator") == "operator":
                 self._secret(f"models/{path.stem}", "sim-operator-anthropic-token")
+        for path in (self.context / "providers").glob("*.yaml"):
+            if yaml.safe_load(path.read_text("utf-8")).get("sign_in", {}).get("needs_secret"):
+                self._secret(f"sign-ins/{path.stem}", SECRET)
         self.server("new-key", str(self.state / "secrets" / "vault.key"))
 
     def grant(self, *groups: str) -> None:
@@ -140,6 +144,7 @@ class Environment:
             "TURUL_OIDC_CLIENT_ID": "turul-lab",
             "TURUL_ALLOWED_ORIGINS": f"{self.simulator},https://127.0.0.1:{self.port + 4}",
             "TURUL_CA_FILE": str(self.state / "tls" / "ca.pem"),
+            "TURUL_SIGN_IN_SECRETS": str(folder / "sign-ins"),
         }
         if role in ("worker", "check"):
             found["TURUL_SECRETS"] = str(folder / "models")

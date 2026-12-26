@@ -148,6 +148,7 @@ class Simulator:
             self.requests: list[Request] = []
             self.devices: dict[str, dict[str, Any]] = {}
             self.renewals: dict[str, dict[str, str]] = {}
+            self.codes: dict[str, dict[str, str]] = {}
             self.model: dict[str, Any] = {"mode": "careful"}
             self.live: dict[str, Any] = {}
 

@@ -23,7 +23,7 @@ import psycopg
 import uvicorn
 
 from .access import Gate
-from .accounts import Accounts
+from .accounts import Accounts, client_secrets
 from .api import Services, create_app
 from .ask.agents import Agents
 from .ask.desks import Desks
@@ -64,7 +64,7 @@ class Parts:
         self.store.close()
 
 
-def _configured(settings: Settings) -> tuple[Context, Vault, Grants]:
+def _configured(settings: Settings) -> tuple[Context, Vault, Grants, dict[str, str]]:
     """Everything that can be checked without any other system."""
     context = load_context(settings.context, settings.check_origin, settings.production)
     if settings.vault_key is None:
@@ -73,11 +73,12 @@ def _configured(settings: Settings) -> tuple[Context, Vault, Grants]:
         settings.check_origin(settings.oidc_issuer)
     grants = Grants(settings.grants)
     grants.load()
-    return context, Vault.from_file(settings.vault_key), grants
+    vault = Vault.from_file(settings.vault_key)
+    return context, vault, grants, client_secrets(settings, context)
 
 
 def _open(settings: Settings) -> Parts:
-    context, vault, grants = _configured(settings)
+    context, vault, grants, secrets = _configured(settings)
     retention = timedelta(days=settings.retention_days)
     store = Artifacts(settings.mongo.get_secret_value(), retention=retention)
     # Every job looks up several things at once.
@@ -95,7 +96,7 @@ def _open(settings: Settings) -> Parts:
         raise
     verify = tls(settings.ca_file)
     signing_in = http_client(verify, 15, proxy=settings.proxy)
-    accounts = Accounts(database, vault, settings.check_origin, client=signing_in)
+    accounts = Accounts(database, vault, settings.check_origin, client=signing_in, secrets=secrets)
     env = ProviderEnv(
         verify=verify,
         check_origin=settings.check_origin,
@@ -231,7 +232,7 @@ def _work(parts: Parts) -> None:
 
 def _check(options: argparse.Namespace) -> None:
     settings = Settings.from_env()
-    context, _, grants = _configured(settings)
+    context, _, grants, _ = _configured(settings)
     check_models(settings, context)
     print(f"context {context.workspace.name} at {context.revision}")
     print(f"  providers: {', '.join(sorted(context.providers)) or 'none'}")

@@ -8,8 +8,9 @@ use eframe::egui::{Key, Modifiers};
 use serde_json::{Value, json};
 use turul_desktop::Settings;
 use turul_sdk::MemoryStore;
+use turul_testkit::browser::{browse, start};
 use turul_testkit::questions::ANSWERED;
-use turul_testkit::turul::{Consent, Outcome};
+use turul_testkit::turul::{Consent, Outcome, by_page};
 use turul_testkit::{Answer, Scratch, Turul};
 
 use desk::{Desk, settings};
@@ -263,6 +264,24 @@ fn accounts_are_linked_with_one_sign_in_and_typed_credentials() {
     desk.loses("Turul will use this");
     desk.loses("not linked");
     assert_eq!(turul.stub.asked("/provider/device").len(), 1);
+}
+
+#[test]
+fn an_account_without_codes_is_linked_on_a_page_of_this_computer() {
+    let (turul, mut desk) = desk();
+    turul.world().accounts.push(by_page());
+    desk.click("Sign in");
+    desk.sees(ASKED);
+    desk.click("Accounts");
+    desk.click("Link mail");
+    let texts = desk.sees("Open this page on this computer:");
+    assert!(texts.contains("The page lasts 10 minutes."), "{texts}");
+    for text in ["enter this code", "Copy the code"] {
+        assert!(!texts.contains(text), "{texts}");
+    }
+    assert_eq!(desk.focused(), "Open the page here");
+    browse(start(&texts).expect("an address"));
+    desk.sees("Check mail");
 }
 
 #[test]

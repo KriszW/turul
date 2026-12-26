@@ -10,6 +10,7 @@ pub mod error;
 pub mod git;
 mod http;
 pub mod models;
+mod page;
 pub mod requests;
 pub mod server;
 pub mod sign_in;

@@ -457,7 +457,7 @@ impl Client {
         show: &mut dyn FnMut(&Prompt),
         stop: &Stop,
     ) -> Result<Vec<Linked>> {
-        let tokens = sign_in::device_sign_in(&self.0.sign_in, &group.sign_in, show, stop)?;
+        let tokens = sign_in::account_sign_in(&self.0.sign_in, &group.sign_in, show, stop)?;
         let credential = Credential::Bearer {
             token: tokens.access_token,
             refresh_token: tokens.refresh_token,

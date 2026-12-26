@@ -9,9 +9,9 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import Field, TypeAdapter, ValidationError
+from pydantic import Field, TypeAdapter, ValidationError, model_validator
 
-from .contracts import Contract, DeviceSignIn, Slug
+from .contracts import Contract, Slug
 from .errors import Invalid
 from .providers import provider_kinds
 from .providers.sdk import Options, Provider, SourceProvider
@@ -24,11 +24,31 @@ class Workspace(Contract):
     name: Slug
 
 
+class SignInFile(Contract):
+    """An application registered with the provider, through which people link accounts."""
+
+    # Where to get a code, which is then typed on any device.
+    device_url: str | None = None
+    # The page itself, for providers that only answer the computer where it was opened.
+    page_url: str | None = None
+    token_url: str
+    client_id: str
+    # The operator keeps it apart from this file, see ``Settings.sign_in_secrets``.
+    needs_secret: bool = False
+    scope: str = ""
+
+    @model_validator(mode="after")
+    def _one_way(self) -> SignInFile:
+        if bool(self.device_url) == bool(self.page_url):
+            raise ValueError("set either device_url or page_url")
+        return self
+
+
 class ProviderFile(Contract):
     kind: str
     description: str = Field(default="", max_length=300)
     options: dict[str, Any] = Field(default_factory=dict)
-    sign_in: DeviceSignIn | None = None
+    sign_in: SignInFile | None = None
     # Whether models and coding agents may be shown anything from it, after the tokenizer.
     models: bool = True
 
@@ -71,7 +91,7 @@ class ProviderDefinition(Contract):
     kind: str
     description: str
     options: Options
-    sign_in: DeviceSignIn | None
+    sign_in: SignInFile | None
     models: bool = True
 
     @property
@@ -200,8 +220,9 @@ def load_context(root: Path, check_origin: Callable[[str], str], production: boo
         for url in adapter.endpoints(options):
             allow(where, url)
         if item.sign_in:
-            allow(where, item.sign_in.device_url)
-            allow(where, item.sign_in.token_url)
+            page = item.sign_in.device_url or item.sign_in.page_url
+            for url in (page, item.sign_in.token_url):
+                allow(where, url or "")
         providers[name] = ProviderDefinition(
             name=name,
             kind=item.kind,

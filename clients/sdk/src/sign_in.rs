@@ -1,5 +1,5 @@
-//! Signing in with a code on another page, at Turul's identity provider and at the
-//! providers that hold a person's accounts.
+//! Signing in at Turul's identity provider and at the providers that hold a person's
+//! accounts, usually with a code that is typed on another page.
 
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -10,7 +10,8 @@ use url::Url;
 
 use crate::error::{Error, Kind, Result};
 use crate::http::{Answer, Seconds, SignInHttp, sign_in_url};
-use crate::models::{DeviceSignIn, SignIn};
+use crate::models::{AccountSignIn, SignIn};
+use crate::page::page_sign_in;
 use crate::text::{Secret, Text};
 use crate::tokens::{Renewal, Session};
 
@@ -56,11 +57,18 @@ impl Stop {
 pub struct Prompt {
     /// The page to open.
     pub page: Text,
-    /// The code to type there.
-    pub code: Text,
+    /// The code to type there. Without one, the page only works on this computer.
+    pub code: Option<Text>,
     /// The page with the code already filled in, when the provider offers one.
     pub direct_page: Option<Text>,
     pub lasts: Duration,
+}
+
+impl Prompt {
+    /// The page that needs the least typing.
+    pub fn address(&self) -> &Text {
+        self.direct_page.as_ref().unwrap_or(&self.page)
+    }
 }
 
 /// Opens a sign-in page. The address comes from a server, so anything but a web page,
@@ -107,7 +115,7 @@ struct DeviceAnswer {
 }
 
 #[derive(Deserialize)]
-struct TokenAnswer {
+pub(crate) struct TokenAnswer {
     #[serde(default)]
     access_token: Option<Secret>,
     #[serde(default)]
@@ -115,17 +123,17 @@ struct TokenAnswer {
     #[serde(default)]
     expires_in: Option<Seconds>,
     #[serde(default)]
-    error: Option<Text>,
+    pub error: Option<Text>,
     #[serde(default)]
     error_description: Option<Text>,
 }
 
 impl TokenAnswer {
-    fn read(answer: &Answer) -> Result<Self> {
+    pub fn read(answer: &Answer) -> Result<Self> {
         parse(answer, "token")
     }
 
-    fn tokens(self) -> Result<Tokens> {
+    pub fn tokens(self) -> Result<Tokens> {
         let token = self.access_token.filter(is_token);
         Ok(Tokens {
             access_token: token
@@ -138,7 +146,7 @@ impl TokenAnswer {
     }
 
     /// The provider's reason, without control characters or excess.
-    fn reason(&self) -> String {
+    pub fn reason(&self) -> String {
         let text = self.error_description.as_ref().or(self.error.as_ref());
         let text = text.map(Text::line).unwrap_or_default();
         text.chars().take(300).collect()
@@ -162,34 +170,52 @@ fn parse<T: serde::de::DeserializeOwned>(answer: &Answer, what: &str) -> Result<
     }
     serde_json::from_slice(&answer.body).map_err(|_| failed(Kind::Protocol))
 }
+
 /// Whether a token can be sent in a header.
 pub(crate) fn is_token(token: &Secret) -> bool {
     let text = token.expose();
     !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
-/// Runs a device sign-in until the person has agreed, refused or stopped it.
-pub(crate) fn device_sign_in(
+pub(crate) fn refused(message: impl AsRef<str>) -> Error {
+    Error::new(Kind::Denied, "sign_in_refused", message)
+}
+
+/// Signs in where an account is, in the way that its provider offers.
+pub(crate) fn account_sign_in(
     http: &SignInHttp,
-    details: &DeviceSignIn,
+    details: &AccountSignIn,
     show: &mut dyn FnMut(&Prompt),
     stop: &Stop,
 ) -> Result<Tokens> {
-    let device_url = sign_in_url("device sign-in", &details.device_url)?;
+    match (&details.device_url, &details.page_url) {
+        (Some(address), None) => device_sign_in(http, details, address, show, stop),
+        (None, Some(page)) => page_sign_in(http, details, page, show, stop),
+        _ => Err(Error::protocol(
+            "the server does not say how to sign in to this account; ask its administrator",
+        )),
+    }
+}
+
+/// Runs a device sign-in until the person has agreed, refused or stopped it.
+fn device_sign_in(
+    http: &SignInHttp,
+    details: &AccountSignIn,
+    address: &Text,
+    show: &mut dyn FnMut(&Prompt),
+    stop: &Stop,
+) -> Result<Tokens> {
+    let device_url = sign_in_url("device sign-in", address)?;
     let token_url = sign_in_url("token", &details.token_url)?;
     let client_id = details.client_id.raw();
     let form = [("client_id", client_id), ("scope", details.scope.raw())];
     let answer = http.post(&device_url, &form)?;
     if answer.status != 200 {
-        let refused: TokenAnswer = parse(&answer, "device sign-in")?;
-        return Err(Error::new(
-            Kind::Denied,
-            "sign_in_refused",
-            format!(
-                "the identity provider refused to start: {}",
-                refused.reason()
-            ),
-        ));
+        let answer: TokenAnswer = parse(&answer, "device sign-in")?;
+        return Err(refused(format!(
+            "the identity provider refused to start: {}",
+            answer.reason()
+        )));
     }
     let device: DeviceAnswer = parse(&answer, "device sign-in")?;
     sign_in_url("sign-in page", &device.verification_uri)?;
@@ -200,15 +226,18 @@ pub(crate) fn device_sign_in(
         .filter(|page| sign_in_url("sign-in page", page).is_ok());
     show(&Prompt {
         page: device.verification_uri,
-        code: device.user_code,
+        code: Some(device.user_code),
         direct_page,
         lasts,
     });
-    let form = [
+    let mut form = vec![
         ("grant_type", DEVICE_CODE),
         ("device_code", device.device_code.expose()),
         ("client_id", client_id),
     ];
+    if let Some(secret) = &details.client_secret {
+        form.push(("client_secret", secret.expose()));
+    }
     let mut interval = seconds(&device.interval).unwrap_or(INTERVAL);
     let end = Instant::now() + lasts.min(Duration::from_secs(3600));
     let mut heard = Instant::now();
@@ -228,19 +257,11 @@ pub(crate) fn device_sign_in(
             Some("authorization_pending") => {}
             Some("slow_down") => interval += Duration::from_secs(5),
             Some("access_denied" | "authorization_declined") => {
-                return Err(Error::new(
-                    Kind::Denied,
-                    "sign_in_refused",
-                    "the sign-in was refused",
-                ));
+                return Err(refused("the sign-in was refused"));
             }
             Some("expired_token") => return Err(code_expired()),
             Some(_) => {
-                return Err(Error::new(
-                    Kind::Denied,
-                    "sign_in_refused",
-                    format!("the sign-in failed: {}", answer.reason()),
-                ));
+                return Err(refused(format!("the sign-in failed: {}", answer.reason())));
             }
         }
     }
@@ -278,13 +299,15 @@ pub(crate) fn sign_in(
     let device_url = found.device_authorization_endpoint.ok_or_else(|| {
         Error::protocol("the identity provider does not offer signing in with a device code")
     })?;
-    let details = DeviceSignIn {
-        device_url,
+    let details = AccountSignIn {
+        device_url: Some(device_url),
+        page_url: None,
         token_url: found.token_endpoint,
         client_id: client_id.clone(),
+        client_secret: None,
         scope: about.scope.clone().unwrap_or_default(),
     };
-    let tokens = device_sign_in(http, &details, show, stop)?;
+    let tokens = account_sign_in(http, &details, show, stop)?;
     let revocation_url = found
         .revocation_endpoint
         .filter(|url| sign_in_url("revocation", url).is_ok());

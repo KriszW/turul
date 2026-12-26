@@ -50,6 +50,19 @@ def need(env: Mapping[str, str], name: str) -> str:
     raise Invalid(f"{name} is not set")
 
 
+def key_file(folder: Path | None, variable: str, name: str, what: str) -> str:
+    """A secret that the operator supplies as a file with this name, such as a mounted one."""
+    if folder is None:
+        raise Invalid(f"{what} is needed, but {variable} is not set")
+    try:
+        value = (folder / name).read_text("utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        raise Invalid(f"{what} is needed, but {variable} has no readable file '{name}'") from None
+    if not value or any(char.isspace() for char in value):
+        raise Invalid(f"{what} is empty or malformed in {variable}")
+    return value
+
+
 class Settings(Contract):
     mode: Literal["development", "production"] = "development"
     postgres: SecretStr
@@ -57,6 +70,7 @@ class Settings(Contract):
     context: Path
     grants: Path
     secrets: Path | None = None
+    sign_in_secrets: Path | None = None
     vault_key: Path | None = None
     oidc_issuer: str | None = None
     oidc_audience: str | None = None
@@ -111,6 +125,7 @@ class Settings(Contract):
             "context": "TURUL_CONTEXT",
             "grants": "TURUL_GRANTS",
             "secrets": "TURUL_SECRETS",
+            "sign_in_secrets": "TURUL_SIGN_IN_SECRETS",
             "vault_key": "TURUL_VAULT_KEY_FILE",
             "oidc_issuer": "TURUL_OIDC_ISSUER",
             "oidc_audience": "TURUL_OIDC_AUDIENCE",

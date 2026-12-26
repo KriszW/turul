@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::json;
-use turul_sdk::accounts::LinkPlan;
+use turul_sdk::accounts::{LinkGroup, LinkPlan};
 use turul_sdk::models::{Operator, ReviewState, Tool};
 use turul_sdk::requests::{
     AgentSession, Credential, MAX_ROOM, MAX_TASK, MIN_ROOM, NewCondition, NewLookup,
@@ -18,8 +18,9 @@ use turul_sdk::tokens::Session;
 use turul_sdk::{
     Client, Error, Kind, MemoryStore, Prompt, ReviewName, Secret, Server, Stop, TokenStore,
 };
+use turul_testkit::browser::{browse, visit};
 use turul_testkit::questions::{ANSWERED, FOLLOWED, HIDDEN, UNANSWERED};
-use turul_testkit::turul::{Consent, FAILED, FINISHED, Outcome};
+use turul_testkit::turul::{CLIENT_SECRET, Consent, FAILED, FINISHED, Outcome, by_page};
 use turul_testkit::{Answer, Authority, Request, Scratch, Stub, Turul};
 
 const TOKEN: &str = "access-secret";
@@ -331,7 +332,7 @@ fn signing_in_shows_a_code_and_stores_what_the_server_accepts() {
     assert!(world.stub.asked("/v1/me").is_empty(), "nothing to ask with");
 
     let prompt = agreeing(&client).unwrap();
-    assert_eq!(prompt.code, "WDJB-MJHT");
+    assert_eq!(prompt.code.unwrap(), "WDJB-MJHT");
     assert!(prompt.page.ends_with("/login/approve"));
     assert_eq!(client.me().unwrap().subject, "alice");
     let session = store.load(world.url()).unwrap().unwrap();
@@ -413,7 +414,7 @@ fn the_sign_in_follows_what_the_identity_provider_says() {
     });
     let (client, _) = client(server.url(), None);
     let prompt = agreeing(&client).unwrap();
-    harmless(&prompt.code);
+    harmless(&prompt.code.unwrap());
     assert_eq!(server.asked("/token").len(), 3);
 }
 
@@ -648,6 +649,143 @@ fn one_sign_in_links_every_account_that_shares_it() {
     client.check("code").unwrap();
     client.unlink("code").unwrap();
     assert_eq!(client.check("code").unwrap_err().kind, Kind::Denied);
+}
+
+/// Somebody who can link an account on a page, after a change to how that is done.
+fn with_a_page(change: serde_json::Value) -> (Turul, Client) {
+    let world = Turul::start();
+    let mut account = by_page();
+    for (name, value) in change.as_object().unwrap() {
+        account["sign_in"][name] = value.clone();
+    }
+    world.world().accounts.push(account);
+    let (client, _) = client(world.url(), None);
+    agreeing(&client).unwrap();
+    (world, client)
+}
+
+/// Links that account, with somebody at the browser of this computer.
+fn link_by_page(client: &Client, browser: impl Fn(&str) + Sync) -> Result<Prompt, Error> {
+    let plan = LinkPlan::new(&client.accounts().unwrap(), &["mail".into()]).unwrap();
+    let mut prompt = None;
+    let linked = std::thread::scope(|scope| {
+        let mut show = |shown: &Prompt| {
+            prompt = Some(shown.clone());
+            let (page, browser) = (shown.page.raw().to_owned(), &browser);
+            scope.spawn(move || browser(&page));
+        };
+        client.link_group(&plan.sign_ins[0], &mut show, &Stop::default())
+    })?;
+    assert_eq!(linked.len(), 1);
+    linked.into_iter().try_for_each(|one| one.outcome)?;
+    Ok(prompt.expect("the person was shown a page"))
+}
+
+#[test]
+fn an_account_without_codes_is_linked_on_a_page_of_this_computer() {
+    let (world, client) = with_a_page(json!({}));
+    let prompt = link_by_page(&client, |page| {
+        assert!(browse(page).contains("go back to Turul"));
+    })
+    .unwrap();
+    assert_eq!((prompt.code, prompt.direct_page), (None, None));
+    assert!(prompt.page.starts_with("http://127.0.0.1:"));
+    let sent = world.stub.asked("/v1/accounts/mail")[0].json();
+    assert_eq!(sent["kind"], "bearer");
+    assert!(sent["refresh_token"].is_string() && sent["expires_at"].is_string());
+
+    let asked = &world.stub.asked("/provider/page")[0];
+    assert_eq!(asked.field("scope").unwrap(), "read");
+    // The secret and what proves the right to the code never pass through the browser.
+    let trade = world.stub.asked("/provider/token");
+    let trade = trade.last().unwrap();
+    for secret in [CLIENT_SECRET, &trade.field("code_verifier").unwrap()] {
+        assert!(!asked.query.contains(secret));
+    }
+    assert!(!format!("{:?}", client.accounts().unwrap()).contains(CLIENT_SECRET));
+}
+
+#[test]
+fn a_page_that_does_not_agree_links_nothing() {
+    let (world, client) = with_a_page(json!({}));
+    world.world().consent = Consent::Refuse;
+    let look = |page: &str| assert!(browse(page).contains("did not work out"));
+    let error = link_by_page(&client, look).unwrap_err();
+    assert_eq!(
+        (error.kind, &*error.code),
+        (Kind::Denied, "sign_in_refused")
+    );
+
+    world.world().consent = Consent::Wait;
+    let plan = LinkPlan::new(&client.accounts().unwrap(), &["mail".into()]).unwrap();
+    let stop = Stop::default();
+    let mut address = String::new();
+    let mut show = |shown: &Prompt| {
+        address = shown.page.raw().to_owned();
+        stop.stop();
+    };
+    let error = client
+        .link_group(&plan.sign_ins[0], &mut show, &stop)
+        .unwrap_err();
+    assert_eq!(error.kind, Kind::Stopped);
+    // Nobody waits there any more.
+    let host = address.trim_start_matches("http://").split('/').next();
+    assert!(std::net::TcpStream::connect(host.unwrap()).is_err());
+    assert!(world.stub.asked("/v1/accounts/mail").is_empty());
+}
+
+#[test]
+fn a_code_that_the_provider_does_not_take_links_nothing() {
+    let (world, client) = with_a_page(json!({"client_secret": "outdated"}));
+    let look = |page: &str| assert!(browse(page).contains("go back to Turul"));
+    let error = link_by_page(&client, look).unwrap_err();
+    assert_eq!(error.code, "sign_in_refused");
+    assert!(error.message.contains("invalid_client"), "{error}");
+    assert!(world.stub.asked("/v1/accounts/mail").is_empty());
+
+    // Somebody else's code does not fit to what this sign-in can prove.
+    let (world, client) = with_a_page(json!({}));
+    let error = link_by_page(&client, |page| {
+        let asked = visit(page).location.unwrap();
+        let (_, state) = asked.split_once("state=").unwrap();
+        let state = state.split('&').next().unwrap();
+        let (door, _) = page.rsplit_once('/').unwrap();
+        browse(&format!("{door}/?code=theirs&state={state}"));
+    })
+    .unwrap_err();
+    assert!(error.message.contains("invalid_grant"), "{error}");
+    assert!(world.stub.asked("/v1/accounts/mail").is_empty());
+}
+
+#[test]
+fn a_sign_in_that_makes_no_sense_is_refused_before_anybody_is_asked() {
+    let device = "http://127.0.0.1:1/device";
+    let cases = [
+        (json!({"page_url": null}), "how to sign in"),
+        (json!({"device_url": device}), "how to sign in"),
+        (json!({"token_url": "http://login.example/token"}), "https"),
+        (json!({"page_url": "http://login.example/page"}), "https"),
+    ];
+    let (world, client) = with_a_page(json!({}));
+    let accounts = client.accounts().unwrap();
+    let account = accounts.iter().find(|one| one.name == "mail").unwrap();
+    for (change, reason) in cases {
+        let mut sign_in = serde_json::to_value(account.sign_in.as_ref().unwrap()).unwrap();
+        for (name, value) in change.as_object().unwrap() {
+            sign_in[name] = value.clone();
+        }
+        let group = LinkGroup {
+            sign_in: serde_json::from_value(sign_in).unwrap(),
+            accounts: vec!["mail".into()],
+        };
+        let mut show = |_: &Prompt| panic!("nobody has to be asked");
+        let error = client
+            .link_group(&group, &mut show, &Stop::default())
+            .unwrap_err();
+        assert_eq!(error.kind, Kind::Protocol, "{error}");
+        assert!(error.message.contains(reason), "{error}");
+    }
+    assert!(world.stub.asked("/provider/page").is_empty());
 }
 
 #[test]

@@ -3,7 +3,6 @@
 use eframe::egui;
 use egui::{Id, Key, Modal, RichText, TextEdit, Ui};
 use turul_sdk::app::App;
-use turul_sdk::describe::count;
 use turul_sdk::text::clean_line;
 
 use crate::look::Tone;
@@ -169,13 +168,19 @@ fn agreement(app: &mut App, ui: &mut Ui, fresh: bool) -> Act {
     ui.heading(&agreement.purpose);
     let mut open = false;
     if let Some(prompt) = &agreement.prompt {
-        let (page, code) = (clean_line(&prompt.page), clean_line(&prompt.code));
-        ui.label("Open this page on any device:");
+        let page = clean_line(&prompt.page);
+        let code = prompt.code.as_ref().map(|code| clean_line(code));
+        ui.label(match code {
+            Some(_) => "Open this page on any device:",
+            None => "Open this page on this computer:",
+        });
         ui.label(RichText::new(&page).monospace());
         ui.add_space(4.0);
-        ui.label("and enter this code:");
-        ui.label(RichText::new(&code).monospace().size(24.0).strong());
-        ui.add_space(4.0);
+        if let Some(code) = &code {
+            ui.label("and enter this code:");
+            ui.label(RichText::new(code).monospace().size(24.0).strong());
+            ui.add_space(4.0);
+        }
         ui.horizontal_wrapped(|ui| {
             let button = ui.button("Open the page here");
             if fresh {
@@ -185,14 +190,15 @@ fn agreement(app: &mut App, ui: &mut Ui, fresh: bool) -> Act {
             if ui.button("Copy the address").clicked() {
                 ui.copy_text(page);
             }
-            if ui.button("Copy the code").clicked() {
+            if let Some(code) = code
+                && ui.button("Copy the code").clicked()
+            {
                 ui.copy_text(code);
             }
         });
-        let minutes = count(prompt.lasts.as_secs().div_ceil(60), "minute");
-        Tone::Weak.show(ui, format!("Waiting for you. The code lasts {minutes}."));
+        Tone::Weak.show(ui, format!("Waiting for you. {}", prompt.deadline()));
     } else {
-        ui.label("Asking for a code\u{2026}");
+        ui.label("Starting the sign-in\u{2026}");
     }
     ui.add_space(8.0);
     let stop = ui.button("Cancel").clicked();

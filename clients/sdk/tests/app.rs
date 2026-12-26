@@ -8,8 +8,9 @@ use serde_json::json;
 use turul_sdk::app::{App, Confirm, Field, Gate, Section, unfinished};
 use turul_sdk::models::{CredentialKind, ReviewState, Tool};
 use turul_sdk::{Client, MemoryStore, Secret, Server, Text, TokenStore};
+use turul_testkit::browser::browse;
 use turul_testkit::questions::{ANSWERED, FOLLOWED, HIDDEN, UNANSWERED};
-use turul_testkit::turul::{Consent, Outcome};
+use turul_testkit::turul::{Consent, Outcome, by_page};
 use turul_testkit::{Answer, Turul};
 
 struct Desk {
@@ -242,6 +243,29 @@ fn linking_everything_needs_one_sign_in_and_then_asks_for_the_rest() {
     });
     desk.app.typing = None;
     desk.until("three accounts", |app| app.linked().len() == 3);
+}
+
+#[test]
+fn a_code_and_a_page_are_two_sign_ins() {
+    let mut desk = signed_in();
+    desk.turul.world().accounts.push(by_page());
+    desk.app.refresh_accounts();
+    desk.until("the new account", |app| {
+        app.accounts
+            .value
+            .as_ref()
+            .is_some_and(|all| all.len() == 5)
+    });
+    desk.app.link(&names(&["code", "mail"]));
+    let page = |app: &App| {
+        let prompt = app.agreement.as_ref()?.prompt.as_ref()?;
+        prompt.code.is_none().then(|| prompt.page.raw().to_owned())
+    };
+    desk.until("the page", |app| page(app).is_some());
+    assert_eq!(desk.app.linked(), names(&["code"]));
+    browse(&page(&desk.app).unwrap());
+    desk.until("both accounts", |app| app.linked().len() == 2);
+    assert!(desk.app.agreement.is_none() && !complains(&desk.app));
 }
 
 #[test]

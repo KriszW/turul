@@ -20,6 +20,7 @@ use crate::models::{
     Account, CredentialKind, Evidence, Finding, PassStatus, Review, ReviewResult, ReviewState,
     ReviewSummary, Selection, UsageTotal,
 };
+use crate::sign_in::Prompt;
 use crate::text::Text;
 
 /// The start of an ID, enough for a person to name a review.
@@ -442,6 +443,15 @@ impl Error {
             _ if self.kind == Kind::NotSignedIn => Some(Remedy::SignIn),
             _ => None,
         }
+    }
+}
+
+impl Prompt {
+    /// How long somebody has to agree.
+    pub fn deadline(&self) -> String {
+        let what = if self.code.is_some() { "code" } else { "page" };
+        let minutes = count(self.lasts.as_secs().div_ceil(60), "minute");
+        format!("The {what} lasts {minutes}.")
     }
 }
 

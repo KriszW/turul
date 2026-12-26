@@ -21,6 +21,7 @@ import yaml
 from lab.certificates import issue
 from lab.environment import ROOT
 from lab.people import Person
+from lab.simulator.oidc import SECRET
 from lab.simulator.systems import CANARIES
 
 pytestmark = [
@@ -101,6 +102,9 @@ def deployment(tmp_path_factory, names):
     (config / "grants.yaml").write_text(yaml.safe_dump(grants), "utf-8")
     for path in (config / "context" / "models").glob("*.yaml"):
         (folder / "secrets" / "models" / path.stem).write_text("sim-operator-anthropic-token")
+    for path in (config / "context" / "providers").glob("*.yaml"):
+        if "needs_secret: true" in path.read_text("utf-8"):
+            (folder / "secrets" / "sign-ins" / path.stem).write_text(SECRET)
 
     values = {
         "TURUL_HOSTNAME": "turul.test",

@@ -57,7 +57,7 @@
           "sign_in": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/DeviceSignIn"
+                "$ref": "#/components/schemas/AccountSignIn"
               },
               {
                 "type": "null"
@@ -73,6 +73,64 @@
           "linked"
         ],
         "title": "Account",
+        "type": "object"
+      },
+      "AccountSignIn": {
+        "additionalProperties": false,
+        "description": "How to link a provider account: with a code, or on a page that answers this computer.\n\nExactly one of ``device_url`` and ``page_url`` is set.",
+        "properties": {
+          "client_id": {
+            "title": "Client Id",
+            "type": "string"
+          },
+          "client_secret": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Secret"
+          },
+          "device_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Url"
+          },
+          "page_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Url"
+          },
+          "scope": {
+            "default": "",
+            "title": "Scope",
+            "type": "string"
+          },
+          "token_url": {
+            "title": "Token Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token_url",
+          "client_id"
+        ],
+        "title": "AccountSignIn",
         "type": "object"
       },
       "AgentEvidence": {
@@ -791,36 +849,6 @@
           "value"
         ],
         "title": "Detail",
-        "type": "object"
-      },
-      "DeviceSignIn": {
-        "additionalProperties": false,
-        "description": "Public OAuth client details for linking a provider account by device code.",
-        "properties": {
-          "client_id": {
-            "title": "Client Id",
-            "type": "string"
-          },
-          "device_url": {
-            "title": "Device Url",
-            "type": "string"
-          },
-          "scope": {
-            "default": "",
-            "title": "Scope",
-            "type": "string"
-          },
-          "token_url": {
-            "title": "Token Url",
-            "type": "string"
-          }
-        },
-        "required": [
-          "device_url",
-          "token_url",
-          "client_id"
-        ],
-        "title": "DeviceSignIn",
         "type": "object"
       },
       "Diff": {

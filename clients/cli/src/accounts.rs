@@ -17,23 +17,18 @@ use crate::output::{self, note, print, print_json, table};
 /// Shows where to agree. Everything goes to standard error, so that standard output
 /// holds only results.
 fn show(purpose: &str, prompt: &Prompt, open: bool) {
-    note(&format!(
-        "{purpose}, open {} and enter the code {}",
-        prompt.page, prompt.code
-    ));
+    let how = match &prompt.code {
+        Some(code) => format!("and enter the code {code}"),
+        None => "on this computer".to_owned(),
+    };
+    note(&format!("{purpose}, open {} {how}", prompt.page));
     if let Some(page) = &prompt.direct_page {
         note(&format!("or open {page}"));
     }
-    if open {
-        let page = prompt.direct_page.as_ref().unwrap_or(&prompt.page);
-        if !turul_sdk::sign_in::open_in_browser(page) {
-            note("No browser could be opened.");
-        }
+    if open && !turul_sdk::sign_in::open_in_browser(prompt.address()) {
+        note("No browser could be opened.");
     }
-    note(&format!(
-        "Waiting for you to agree. The code lasts {}.",
-        count(prompt.lasts.as_secs().div_ceil(60), "minute")
-    ));
+    note(&format!("Waiting for you to agree. {}", prompt.deadline()));
 }
 
 pub fn login(client: &Client, open: bool, json: bool) -> Result<()> {

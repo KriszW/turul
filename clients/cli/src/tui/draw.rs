@@ -6,7 +6,7 @@ use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
 use turul_sdk::app::{Form, Gate, unfinished};
-use turul_sdk::describe::{NO_ACCOUNTS, count, short, when};
+use turul_sdk::describe::{NO_ACCOUNTS, short, when};
 use turul_sdk::models::{ProfileSummary, ReviewState};
 use turul_sdk::text::clean_line;
 use unicode_width::UnicodeWidthStr;
@@ -515,25 +515,30 @@ impl Ui {
             }
         } else if let Some(agreement) = &self.app.agreement {
             let lines = match &agreement.prompt {
-                None => vec![Line::from("Asking for a code\u{2026}")],
+                None => vec![Line::from("Starting the sign-in\u{2026}")],
                 Some(prompt) => {
+                    let place = match prompt.code {
+                        Some(_) => "Open this page on any device:",
+                        None => "Open this page on this computer:",
+                    };
                     let mut lines = vec![
-                        Line::from("Open this page on any device:"),
+                        Line::from(place),
                         Line::from(clean_line(&prompt.page)),
                         Line::default(),
-                        Line::from(vec![
-                            Span::from("and enter the code "),
-                            Span::from(clean_line(&prompt.code)).bold().reversed(),
-                        ]),
-                        Line::default(),
                     ];
+                    if let Some(code) = &prompt.code {
+                        lines.push(Line::from(vec![
+                            Span::from("and enter the code "),
+                            Span::from(clean_line(code)).bold().reversed(),
+                        ]));
+                        lines.push(Line::default());
+                    }
                     if let Some(page) = &prompt.direct_page {
                         lines.push(Line::from("or open:"));
                         lines.push(Line::from(clean_line(page)));
                         lines.push(Line::default());
                     }
-                    let minutes = count(prompt.lasts.as_secs().div_ceil(60), "minute");
-                    lines.push(Line::from(format!("Waiting. The code lasts {minutes}.")).dim());
+                    lines.push(Line::from(format!("Waiting. {}", prompt.deadline())).dim());
                     lines
                 }
             };

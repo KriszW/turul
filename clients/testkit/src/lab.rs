@@ -14,6 +14,7 @@ use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, StreamOwned};
 use serde_json::{Value, json};
 
+use crate::browser::{self, Visited, visit};
 use crate::program::Running;
 use crate::{Program, Repository, tls};
 
@@ -127,10 +128,20 @@ impl Lab {
         panic!("the grants cannot be replaced");
     }
 
-    /// Visits the page that a client shows and agrees to its code as `user`. An empty
-    /// name refuses.
+    /// Visits the page that a client shows and agrees as `user`, to its code if there is
+    /// one. An empty name refuses.
     #[track_caller]
     pub fn agree(&self, shown: &str, user: &str) {
+        if let Some(start) = browser::start(shown) {
+            let page = visit(start).location.expect("it leads to the provider");
+            assert!(page.starts_with(&self.simulator), "{page}");
+            let kind = "application/x-www-form-urlencoded";
+            let agreed = self.send("POST", &page, kind, &format!("user={user}"));
+            let back = agreed.location.expect("it leads back");
+            let done = visit(&back);
+            assert_eq!(done.status, 200, "{}", done.body);
+            return;
+        }
         let page = format!("{}/approve", self.simulator);
         assert!(shown.contains(&page), "no page in {shown:?}");
         let code = code(shown).unwrap_or_else(|| panic!("no code in {shown:?}"));
@@ -227,17 +238,27 @@ impl Lab {
             );
             std::thread::sleep(Duration::from_millis(250));
             shown = screen();
-            if let Some(code) = code(&shown).filter(|code| *code != agreed) {
+            let asked = browser::start(&shown).or_else(|| code(&shown));
+            if let Some(asked) = asked.filter(|asked| *asked != agreed) {
                 self.agree(&shown, user);
-                agreed = code.to_owned();
+                agreed = asked.to_owned();
             }
             quiet = if done(&shown) { quiet + 1 } else { 0 };
         }
     }
 
-    /// One request, and what came back. The lab is close and simple, so nothing more is needed.
+    /// What the lab has at an address.
     #[track_caller]
     fn fetch(&self, method: &str, address: &str, kind: &str, body: &str) -> String {
+        let answer = self.send(method, address, kind, body);
+        let is_good = (200..300).contains(&answer.status);
+        assert!(is_good, "{method} {address}: {}", answer.body);
+        answer.body
+    }
+
+    /// One request, and what came back. The lab is close and simple, so nothing more is needed.
+    #[track_caller]
+    fn send(&self, method: &str, address: &str, kind: &str, body: &str) -> Visited {
         let rest = address.strip_prefix("https://").expect("the lab has TLS");
         let (host, path) = rest.split_once('/').expect("an address has a path");
         let name = host.rsplit_once(':').map_or(host, |(name, _)| name);
@@ -256,13 +277,7 @@ impl Lab {
         let mut answer = Vec::new();
         // Python closes without the goodbye of TLS, which is an error only for `rustls`.
         let _ = stream.read_to_end(&mut answer);
-        let answer = String::from_utf8(answer).expect("the lab answers with text");
-        let (head, body) = answer.split_once("\r\n\r\n").expect("an HTTP answer");
-        assert!(
-            head.starts_with("HTTP/1.1 2"),
-            "{method} {address}: {answer}"
-        );
-        body.to_owned()
+        Visited::read(&String::from_utf8(answer).expect("the lab answers with text"))
     }
 
     /// A way to the server that can be cut.
@@ -415,5 +430,8 @@ mod tests {
         let shown = "open https://127.0.0.1:9443/approve and enter the code 1A2B-3C4D\nWaiting";
         assert_eq!(code(shown), Some("1A2B-3C4D"));
         assert_eq!(code("no-code here, 12-34"), None);
+        let start = "http://127.0.0.1:50123/0123456789abcdef0123456789ABCDEF";
+        assert_eq!(browser::start(&format!("open {start} on")), Some(start));
+        assert_eq!(browser::start("open http://127.0.0.1:50123/login on"), None);
     }
 }

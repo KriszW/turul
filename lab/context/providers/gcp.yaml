@@ -4,7 +4,8 @@ options:
   endpoint: https://localhost:9443/gcp
   project: shop-prod
 sign_in:
-  device_url: https://localhost:9443/accounts/gcp/device
+  page_url: https://localhost:9443/accounts/gcp/page
   token_url: https://localhost:9443/accounts/gcp/token
   client_id: turul-lab
+  needs_secret: true
   scope: read

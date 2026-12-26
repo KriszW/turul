@@ -21,9 +21,9 @@ elif [ $# -gt 0 ]; then
   exit 2
 fi
 
-mkdir -p secrets/models secrets/tls config/context
+mkdir -p secrets/models secrets/sign-ins secrets/tls config/context
 chmod 700 secrets
-chmod 755 secrets/models secrets/tls
+chmod 755 secrets/models secrets/sign-ins secrets/tls
 
 password() { od -An -N24 -tx1 /dev/urandom | tr -d ' \n'; }
 keep() {
@@ -55,7 +55,9 @@ cat <<'END'
 Next:
   1. Put your definitions in deploy/config/context and your grants in deploy/config/grants.yaml.
   2. Put one key per operator-paid model in deploy/secrets/models, named like the model.
-     Put the certificate and its key in deploy/secrets/tls. Make all of them mode 444.
+     Put the client secret of each sign-in that needs one in deploy/secrets/sign-ins,
+     named like the provider. Put the certificate and its key in deploy/secrets/tls.
+     Make all of them mode 444.
   3. Fill in deploy/.env.
   4. docker compose -f deploy/compose.yaml run --rm check
   5. docker compose -f deploy/compose.yaml up -d

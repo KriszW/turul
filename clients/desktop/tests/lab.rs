@@ -35,7 +35,7 @@ fn first_visit(lab: &Lab, address: &str, user: &str) -> Desk {
     // Forgets what this person has linked in other journeys.
     let server = Server::new(address, Some(Path::new(&ca_file))).expect("the lab has an address");
     let client = Client::new(server, Arc::new(MemoryStore::default()));
-    let mut show = |prompt: &Prompt| lab.agree(&format!("{} {}", prompt.page, prompt.code), user);
+    let mut show = |prompt: &Prompt| lab.agree(&format!("{prompt:?}"), user);
     let signed_in = client.sign_in(&mut show, &Stop::default());
     signed_in.expect("somebody agreed");
     for account in client.accounts().expect("somebody is signed in") {

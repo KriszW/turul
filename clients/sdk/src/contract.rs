@@ -314,8 +314,8 @@ macro_rules! answers {
 }
 
 answers! {
-    Account, AgentEvidence, AgentFinding, AgentSource, Answer, Assessment, ChangeStats, Citation,
-    Condition, ContextReport, Coverage, Detail, DeviceSignIn, Diff, DiffFile, DiffRow, ErrorBody,
+    Account, AccountSignIn, AgentEvidence, AgentFinding, AgentSource, Answer, Assessment, ChangeStats, Citation,
+    Condition, ContextReport, Coverage, Detail, Diff, DiffFile, DiffRow, ErrorBody,
     ErrorResponse, Evidence, Fact, Finding, Found, GraphEdge, GraphNode, GraphView, Handed, Health, Item,
     Lookup, Me, ModelSummary, NameReport, PassReport, PendingFile, Pin, ProfileSummary, Question,
     QuestionPage, QuestionRequest, QuestionSummary, Review, ReviewPage, ReviewRequest,
@@ -372,8 +372,22 @@ fn types_read_and_write_every_documented_answer() {
         for example in examples(schema) {
             let written = round_trip(example.clone())
                 .unwrap_or_else(|error| panic!("{name} cannot read {example}: {error}"));
-            assert_eq!(written, completed(schema, &example), "{name}");
+            let mut expected = completed(schema, &example);
+            withhold(&mut expected);
+            assert_eq!(written, expected, "{name}");
         }
+    }
+}
+
+/// Takes out the one thing that is read but never written.
+fn withhold(value: &mut Value) {
+    match value {
+        Value::Object(fields) => {
+            fields.remove("client_secret");
+            fields.values_mut().for_each(withhold);
+        }
+        Value::Array(items) => items.iter_mut().for_each(withhold),
+        _ => {}
     }
 }
 

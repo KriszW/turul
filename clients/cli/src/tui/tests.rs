@@ -6,8 +6,9 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use turul_sdk::text::is_hostile;
 use turul_sdk::{MemoryStore, Server};
+use turul_testkit::browser::{browse, start};
 use turul_testkit::questions::{ANSWERED, FOLLOWED};
-use turul_testkit::turul::{Consent, Outcome};
+use turul_testkit::turul::{Consent, Outcome, by_page};
 use turul_testkit::{Answer, Turul};
 
 use super::*;
@@ -188,6 +189,25 @@ fn accounts_are_linked_with_one_sign_in_and_typed_credentials() {
         ui.app.typing.is_none() && !screen.contains("not linked")
     });
     assert_eq!(desk.turul.stub.asked("/provider/device").len(), 1);
+}
+
+#[test]
+fn an_account_without_codes_is_linked_on_a_page_of_this_computer() {
+    let mut desk = desk();
+    desk.turul.world().accounts.insert(0, by_page());
+    desk.sees("Press Enter to sign in");
+    desk.press(KeyCode::Enter);
+    desk.sees(ASKED);
+    desk.key(KeyCode::Char('o'), CTRL);
+    desk.sees("mail");
+    desk.press(KeyCode::Enter);
+    let screen = desk.sees("Open this page on this computer:");
+    assert!(screen.contains("The page lasts 10 minutes."), "{screen}");
+    assert!(!screen.contains("enter the code"), "{screen}");
+    // The address is in one piece, so it can be copied.
+    browse(start(&screen).expect("an address"));
+    desk.loses("Open this page");
+    desk.until("the account", |ui, _| ui.app.linked().len() == 1);
 }
 
 #[test]

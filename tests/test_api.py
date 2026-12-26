@@ -221,6 +221,7 @@ def test_an_account_can_be_linked_checked_and_unlinked(api):
     orders = next(item for item in listed.json() if item["name"] == "orders")
     assert orders["linked"] and orders["accepts"] == ["bearer"]
     assert orders["sign_in"]["device_url"].endswith("/accounts/github/device")
+    assert orders["sign_in"]["client_secret"] is None
     assert token not in listed.text
     assert api.call("DELETE", path, "bob").status_code == 204
     refused(api.call("DELETE", path, "bob"), 404, "not_found")

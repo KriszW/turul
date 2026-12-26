@@ -4,20 +4,21 @@ from __future__ import annotations
 
 import json
 import ssl
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
 from pydantic import SecretStr
 
-from .contracts import Account, BearerCredential, Credential, DeviceSignIn
+from .contracts import Account, AccountSignIn, BearerCredential, Credential
 from .errors import Denied, Invalid, NotFound, Refused, Unavailable
 from .identity import Principal
+from .settings import Settings, key_file
 from .storage import Database
 from .vault import Vault
 from .web import http_client
-from .workspace import Context
+from .workspace import Context, SignInFile
 
 EARLY = timedelta(minutes=2)
 # What GitHub, GitLab and Entra answer when only the person can sign in again.
@@ -36,6 +37,20 @@ class _Ended(Exception):
     """The refresh token will never work again."""
 
 
+def client_secrets(settings: Settings, context: Context) -> dict[str, str]:
+    """The secrets of the applications that need one, by the name of the provider."""
+    return {
+        name: key_file(
+            settings.sign_in_secrets,
+            "TURUL_SIGN_IN_SECRETS",
+            name,
+            f"the client secret for the sign-in of '{name}'",
+        )
+        for name, definition in context.providers.items()
+        if definition.sign_in and definition.sign_in.needs_secret
+    }
+
+
 class Accounts:
     def __init__(
         self,
@@ -44,11 +59,13 @@ class Accounts:
         check_origin: Callable[[str], str],
         verify: ssl.SSLContext | bool = True,
         client: httpx.Client | None = None,
+        secrets: Mapping[str, str] | None = None,
     ):
         self._database = database
         self._vault = vault
         self._check_origin = check_origin
         self._client = client or http_client(verify, 15)
+        self._secrets = secrets or {}
 
     def derive(self, purpose: str) -> list[bytes]:
         """Keys for something else than accounts, the current one first."""
@@ -60,7 +77,8 @@ class Accounts:
         found = []
         for name in names:
             if definition := context.providers.get(name):
-                kind, purpose, sign_in = definition.kind, "provider", definition.sign_in
+                kind, purpose = definition.kind, "provider"
+                sign_in = self._offered(name, definition.sign_in)
                 accepts = list(definition.adapter.accepts)
             else:
                 model = context.models[name]
@@ -81,6 +99,13 @@ class Accounts:
                     )
                 )
         return found
+
+    def _offered(self, name: str, sign_in: SignInFile | None) -> AccountSignIn | None:
+        if sign_in is None:
+            return None
+        return AccountSignIn(
+            **sign_in.model_dump(exclude={"needs_secret"}), client_secret=self._secrets.get(name)
+        )
 
     def link(self, principal: Principal, context: Context, name: str, value: Credential) -> None:
         definition = context.providers.get(name)
@@ -103,7 +128,7 @@ class Accounts:
         if not self._database.drop_account(principal.owner, name):
             raise NotFound("this account is not linked")
 
-    def open(self, owner: str, name: str, sign_in: DeviceSignIn | None = None) -> Credential:
+    def open(self, owner: str, name: str, sign_in: SignInFile | None = None) -> Credential:
         """Decrypt a credential, renewing it first when it is about to expire."""
         row = self._database.account(owner, name)
         if row is None:
@@ -123,7 +148,7 @@ class Accounts:
         )
 
     def replace(
-        self, owner: str, name: str, sign_in: DeviceSignIn | None, refused: Credential
+        self, owner: str, name: str, sign_in: SignInFile | None, refused: Credential
     ) -> Credential:
         """Exchange a credential that the provider refused before it was due to expire."""
         row = self._database.account(owner, name)
@@ -135,7 +160,7 @@ class Accounts:
         self,
         owner: str,
         name: str,
-        sign_in: DeviceSignIn,
+        sign_in: SignInFile,
         is_due: Callable[[dict[str, Any], Credential], bool],
     ) -> Credential:
         with self._database.locked_accounts(owner) as locked:
@@ -175,20 +200,19 @@ class Accounts:
             return False
         return isinstance(held, BearerCredential) and held.refresh_token == used.refresh_token
 
-    def _renew(
-        self, name: str, current: BearerCredential, sign_in: DeviceSignIn
-    ) -> BearerCredential:
+    def _renew(self, name: str, current: BearerCredential, sign_in: SignInFile) -> BearerCredential:
         assert current.refresh_token
         self._check_origin(sign_in.token_url)
+        form = {
+            "grant_type": "refresh_token",
+            "refresh_token": current.refresh_token.get_secret_value(),
+            "client_id": sign_in.client_id,
+        }
+        if secret := self._secrets.get(name):
+            form["client_secret"] = secret
         try:
             answer = self._client.post(
-                sign_in.token_url,
-                data={
-                    "grant_type": "refresh_token",
-                    "refresh_token": current.refresh_token.get_secret_value(),
-                    "client_id": sign_in.client_id,
-                },
-                headers={"Accept": "application/json"},
+                sign_in.token_url, data=form, headers={"Accept": "application/json"}
             )
             if answer.status_code >= 500 or answer.status_code == 429:
                 raise Unavailable(f"the sign-in service for '{name}' is not available")

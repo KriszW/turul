@@ -458,7 +458,7 @@ impl App {
     pub fn open_page(&mut self) {
         let prompt = self.agreement.as_ref().and_then(|a| a.prompt.as_ref());
         let Some(prompt) = prompt else { return };
-        let page = prompt.direct_page.as_ref().unwrap_or(&prompt.page).clone();
+        let page = prompt.address().clone();
         self.run(
             move |_| open_in_browser(&page),
             |app, opened| {
