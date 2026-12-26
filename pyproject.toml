@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "turul"
 version = "0.2.0"
-description = "Self-hosted engineering context platform with evidence-based code review"
+description = "Self-hosted platform that gives people and language models the context of a company's software"
 requires-python = ">=3.12"
 license = { file = "LICENSE" }
 dependencies = [

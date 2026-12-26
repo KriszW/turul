@@ -83,18 +83,12 @@ Without a terminal, name one such account and give one value per line.
 | `impact [CHANGE]` | Compares a change and shows what it breaks in every repository |
 | `sources` | Lists the systems and tables that can be read |
 | `context TASK` | Prints what a coding agent has to know for a task |
-| `cancel QUESTION\|REVIEW` | Stops a question or a review |
-| `usage [QUESTION\|REVIEW]` | Shows models and estimated costs, for information |
-| `review [CHANGE]` | Asks for a review and waits for it |
-| `reviews` | Lists your reviews |
-| `show [REVIEW]` | Shows findings and what was not covered |
-| `diff [REVIEW] [PATH]` | Shows the compared files |
-| `graph [REVIEW]` | Shows what the change is related to |
-| `evidence [REVIEW]` | Prints what coding agents may see |
-| `mcp` | Serves evidence to a coding agent |
+| `cancel QUESTION` | Stops a question |
+| `usage [QUESTION]` | Shows models and estimated costs, for information |
+| `mcp` | Serves the context of its tasks to a coding agent |
 
-`turul COMMAND --help` lists all options. A question or a review is named by its ID, by the
-first characters of it, or by `latest`, which is the default except for `cancel`.
+`turul COMMAND --help` lists all options. A question is named by its ID, by the first
+characters of it, or by `latest`, which is the default except for `cancel`.
 
 ### Ask a question
 
@@ -117,8 +111,9 @@ A model never sees personal data, only tokens such as `<person:1>`. The answer i
 the names, which are read again from their sources with your access. `--no-names` leaves the
 tokens in, and `--shown` and `sent` always do, because that is what the model saw.
 
-`--no-wait`, `--timeout`, Ctrl-C and `--submission-key` work as for a review. Use
-`answer --wait` to wait again.
+When the waiting ends, with Ctrl-C or `--timeout`, the question goes on, and `--no-wait`
+does not wait at all. Use `answer --wait` to wait again and `cancel` to stop it.
+`--submission-key` names a request, so that a script can repeat it without asking twice.
 
 ### Look something up
 
@@ -154,43 +149,16 @@ and whether it is `proven` by the code or only `indicated`.
 `--with` adds a change that is deployed together with this one. `--source` says in which
 repository the change is. `--lines` also shows the changed lines.
 
+`--uncommitted` compares your files with the newest commit of the branch that a remote
+has. So commits you have not pushed are included, and new files unless Git ignores them.
+What is sent is listed, and the server does not keep it. Binary files, symbolic links,
+submodules and files over 1,000,000 bytes are not sent, and the list names them with the
+reason. At most 300 files with 5,000,000 characters in total can be sent.
+
 **No problems does not mean that the change is right**, only that no rule found one. A
 repository that could not be read is a gap. Gaps do not change the exit code, so a script
 has to look at `gaps` in the output of `--json`. When nothing was compared at all,
 `--fail-on` ends with 1.
-
-### Ask for a review
-
-```sh
-turul review 102 --profile backend --ticket SHOP-12
-turul review --base main --head my-branch
-turul review main..my-branch --related shipping=57
-turul review --uncommitted
-turul review 102 --no-wait
-turul review 102 --fail-on high --timeout 10m
-```
-
-When the waiting ends, with Ctrl-C or `--timeout`, the review goes on. Use `cancel` to
-stop it, and `show --wait` to wait again. `--submission-key` names a request, so that a
-script can repeat it without starting a second review.
-
-### Work that is not pushed
-
-`--uncommitted` compares your files with the newest commit of the branch that a remote
-has. So commits you have not pushed are included, and new files unless Git ignores them.
-The files are listed before they are sent.
-
-Binary files, symbolic links, submodules and files over 1,000,000 bytes are not sent. The
-list names them with the reason. At most 300 files with 5,000,000 characters in total can
-be sent.
-
-### Read the result
-
-- A **finding** was checked against the code. A **signal** was not, and says so.
-- A **gap** is something the review should have read and could not. A result with gaps
-  is never shown as clean.
-- A review is **withheld** when you no longer have access to everything it was made
-  from. The list then shows only that it exists.
 
 ### Use it in scripts
 
@@ -207,12 +175,13 @@ errors go to standard error, where `--json` makes an error look like this:
 | 1 | Something else went wrong, such as an unknown question |
 | 2 | The command or its values are wrong |
 | 3 | You are not signed in |
-| 4 | You may not do this, an account is not linked, an answer is withheld, or `--fail-on` met a withheld result |
+| 4 | You may not do this, an account is not linked, or an answer is withheld |
 | 5 | The server cannot be reached, or waiting took too long |
-| 6 | The question or the review failed, was interrupted or was cancelled |
-| 7 | `impact` or a review found something of the severity of `--fail-on` or worse |
+| 6 | The question failed, was interrupted or was cancelled |
+| 7 | `impact` found something of the severity of `--fail-on` or worse |
 
-These numbers do not change. "Not found" and an answer with gaps are 0. Without `--fail-on`, findings do not change the exit code.
+These numbers do not change. "Not found" and an answer with gaps are 0. Without `--fail-on`,
+what `impact` finds does not change the exit code.
 
 ## Terminal interface
 
@@ -235,8 +204,6 @@ shows the most important keys and `?` shows all of them. `Ctrl-C` always quits.
 A question has four parts: its **answer**, everything that was **shown** to the model, what
 was **sent** in each request, word for word, and the **usage**. The answer has the original
 names, and `t` shows the tokens that the model wrote. The other parts always have tokens.
-
-Reviews are only on the command line.
 
 ## Desktop application
 
@@ -323,7 +290,7 @@ test of the keyring itself always is. With an unlocked keyring, run it with
 `cargo test -p turul-sdk --locked --lib -- --ignored`.
 
 The journeys through the real server are ignored unless a [lab](../README.md#try-it) is
-running and named. They take about ten minutes:
+running and named. They take about 20 minutes:
 
 ```sh
 TURUL_TEST_LAB_URL=https://127.0.0.1:9444 cargo test --workspace --locked

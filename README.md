@@ -1,23 +1,32 @@
 # Turul
 
-Turul reviews code changes with the context a reviewer would want: the related
-repositories, the messages and HTTP calls between services, the ticket, the last
-builds and releases, the cluster, and what production reports. You run it yourself.
+Turul collects what a company knows about its software and its business, and gives it to
+people and to language models. It reads repositories, tickets, documents, mail, builds,
+clouds, logs and telemetry. You run it yourself.
 
-- **It reads as you.** Everyone links their own accounts, so a review never sees more
-  than the person who asked for it. There is no shared service account.
-- **Findings carry evidence.** Every claim names the lines it rests on and is checked
-  against them. What could not be read is shown as a gap and not as a clean result.
-- **Personal data stays out of prompts.** Text is replaced by typed tokens before a
-  model sees it, and only that sealed form can be sent.
-- **Context lives in Git.** Repositories, providers, profiles and rules are YAML files
-  in a directory that a team shares. A backend developer and an operator can use
-  different profiles of the same directory.
-- **Costs are counted and nothing more.** They never change what a review does.
+- **Ask anything.** "Why may only staff cancel an order?" gets an answer in which every
+  statement names its source. What no source says is answered with "not found".
+- **Give coding agents the context of their task.** Through MCP, an agent gets the ticket,
+  the rules, the code in every repository and the history that belong to its task.
+- **See what a change breaks before it is deployed,** in all repositories and without a
+  model.
+
+It keeps to these rules:
+
+- **It reads as you, and only reads.** Everyone links their own accounts, so nobody sees
+  more through Turul than without it. There is no shared service account.
+- **Personal data is replaced before a model sees anything.** Whole logs, tickets and mails
+  can go to a model, but only after a tokenizer has replaced names and addresses and removed
+  secrets. You can see exactly what was sent. The tokenizer can miss something, so a system
+  can also be kept away from models completely.
+- **Gaps are shown.** What could not be read is named and never passed over.
+- **Definitions live in Git.** Systems, profiles and models are YAML files in a directory
+  that a team shares. A developer and an operator can use different profiles of it.
+- **Costs are counted and nothing more.** They never change what Turul does.
 
 | Purpose | Systems |
 | --- | --- |
-| Code | GitHub, GitLab, Azure Repos, Perforce, uncommitted Git changes |
+| Code | GitHub, GitLab, Azure Repos, Perforce, local Git |
 | Tickets and documents | Jira, Azure Boards, Notion, Markdown in a repository |
 | Mail | Microsoft 365, Gmail, any server with IMAP |
 | Builds and releases | Azure Pipelines, TeamCity, Octopus Deploy, Helm |
@@ -25,14 +34,16 @@ builds and releases, the cluster, and what production reports. You run it yourse
 | Languages | C#, TypeScript, JavaScript, Python, Go, Java |
 | Models | Anthropic and GitHub Copilot, through their SDKs |
 
-**State:** everything runs and is tested against simulated systems. No live tenant and
-no paid model has been used yet, so try it with an account that has little access
-first. [ARCHITECTURE.md](ARCHITECTURE.md#what-exists) lists what is not built.
+**State:** everything runs and is tested against simulated systems. Only Perforce was also
+tested against a real server. No live tenant and no paid model has been used yet, so nobody
+knows how good the answers of a real model are. Try it with an account that has little
+access first. [ARCHITECTURE.md](ARCHITECTURE.md#what-exists) lists what is not built.
 
 ## Try it
 
-The lab runs the whole system on your computer with invented people, repositories,
-systems and models. It needs Python 3.12 or later, Rust and a running Docker.
+The lab runs the whole system on your computer with an invented company: its people,
+repositories, tickets, mails, logs and models. It needs Python 3.12 or later, Rust and a
+running Docker.
 
 ```sh
 python -m venv .venv
@@ -45,18 +56,22 @@ If `cargo install` reports that `dlltool.exe` was not found, see what the Window
 toolchains need in [clients/README.md](clients/README.md#install).
 
 The lab prints the two variables to set in another terminal, and what to type where a
-system offers no sign-in. There, sign in as `alice` and ask for a review:
+system offers no sign-in. There, sign in as `alice`:
 
 ```sh
 turul login
 turul accounts link
-turul review 102 --profile backend
+turul ask --profile company "Why may only staff cancel an order?"
+turul impact 102 --profile backend
 turul                                           # the terminal interface
 ```
 
 Linking asks once for each system. To skip that, let `python -m lab check` link everything
-for alice; it also reviews three changes. `python -m lab control --help` shows how to make
+for alice; it also asks a few questions. `python -m lab control --help` shows how to make
 the simulated systems fail, and `python -m lab down` removes everything.
+
+The model of the lab is a program with simple rules. It shows how Turul works, not how well
+a real model answers.
 
 ## Use it
 
@@ -64,10 +79,11 @@ the simulated systems fail, and `python -m lab down` removes everything.
 | --- | --- |
 | Ask a question | `turul ask --profile company "Why may only staff cancel an order?"` |
 | Look something up without a model | `turul search refund deadline --profile company` |
-| Review a change | `turul review 102 --profile backend` |
-| Review what you have not committed | `turul review --uncommitted` |
-| Stop a pipeline on serious findings | `turul review 102 --fail-on high` |
-| See everything interactively | `turul`, or `turul-desktop` from `clients/desktop` |
+| Read logs and telemetry | `turul rows requests --filter Status=500 --since 2h` |
+| See what a change breaks | `turul impact 102 --profile backend` |
+| Check your own work before you push it | `turul impact --uncommitted` |
+| Stop a pipeline when a change breaks something | `turul impact 102 --fail-on high` |
+| Do all of this interactively | `turul`, or `turul-desktop` from `clients/desktop` |
 | Give a coding agent the context of its task | `turul mcp` |
 
 [clients/README.md](clients/README.md) has the details.

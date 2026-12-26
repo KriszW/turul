@@ -13,10 +13,8 @@ for rationale and changes, and [OPERATIONS.md](OPERATIONS.md) for running a serv
 
 ## What exists
 
-Turul is moving from code reviews to questions and context (D58-D65). The table describes
-the code as it is now. The server and the command line can still review changes, the
-terminal interface and the desktop application no longer do. Sections marked **target**
-describe what is being built.
+Turul began as a harness for code reviews. It now answers questions and supplies context
+(D58), and only the rules that find what a change breaks are left of the reviews (D85, D86).
 
 | Part | Where | State |
 | --- | --- | --- |
@@ -28,10 +26,10 @@ describe what is being built.
 | Lab | `lab/` | The whole system on one machine against simulated systems |
 | Deployment | `deploy/` | Compose for one machine, tested in containers |
 
-Not built: compiler-based resolution, semantic search over prose, policy and playbook
-overlays, publishing comments to a repository host, embeddings, and more than one
-machine. Windows integrated sign-in works only as far as the OpenID Connect issuer
-offers it. No live tenant and no paid model has been used yet.
+Not built: compiler-based resolution, semantic search with embeddings, policy and playbook
+overlays, writing anything into another system, and more than one machine. Windows
+integrated sign-in works only as far as the OpenID Connect issuer offers it. No live tenant
+and no paid model has been used yet.
 
 ## System boundaries
 
@@ -41,20 +39,23 @@ flowchart LR
   Desktop[Rust desktop] --> SDK
   MCP[MCP server in the CLI] --> SDK
   SDK --> API[Python API]
-  API --> Auth[Identity and policy]
-  Auth --> Jobs[Review jobs]
+  API --> Auth[Identity and grants]
+  Auth --> Desk[Desk: lookups as the person who asks]
+  Auth --> Jobs[Questions]
   Jobs --> Worker[Python worker]
-  Worker --> Context[Authorized context resolver]
-  Context --> ECP[Engineering Context Providers]
-  Context --> Parsers[Confined parser processes]
-  Parsers --> Graph[Semantic graph]
-  Worker --> Review[Review and verification]
-  Review --> Privacy[Strict projection]
+  Worker --> Desk
+  Desk --> Providers[Engineering Context Providers]
+  Desk --> Parsers[Confined parser processes]
+  Desk --> Index[Index and graphs, by content]
+  Desk --> Rules[Impact rules]
+  Worker --> Privacy[PII tokenizer]
+  API -->|coding agents| Privacy
   Privacy --> Gateway[Inference SDK adapters]
   Gateway --> Ledger[Passive usage ledger]
   Jobs --> PG[(PostgreSQL)]
   Ledger --> PG
-  Graph --> Mongo[(MongoDB)]
+  Index --> PG
+  Worker -->|what a model was shown| Mongo[(MongoDB)]
 ```
 
 The **server is required**. Start with one monorepo, a modular Python backend
@@ -93,7 +94,7 @@ retrieval, embeddings, derived findings, exports and MCP results.
 4. Use only supported, user-scoped credentials. Recheck authorization on
    execution and retrieval; expire or refuse work if it cannot be established.
    Never fall back to a privileged shared account. Queue identifiers, not tokens.
-5. Track contributing resources and revisions. Reuse an artifact only if the
+5. Track contributing resources and revisions. Reuse an answer only if the
    requester still has access to **all** its inputs. If a connector cannot
    validate access, deny access to dependent cached content. Isolate users
    and workspaces even when their source revisions are identical.
@@ -116,14 +117,15 @@ An operator deploys a reviewed context directory. Definitions can live in a
 separate private Git repo. `turul.yaml` specifies the schema version. Named YAML files
 under `providers`, `profiles` and `models` compose a workspace; e.g.
 `providers/app.yaml` defines `app`, referenced by `profiles/default.yaml`.
-A profile selects a primary source, related repositories, contextual providers,
-reviewers and a verifier. Role-specific profiles can share definitions.
+A profile lists the providers it uses, and names one model or none (D86). Without a
+model it still offers lookups, context packs and `impact`. Role-specific profiles can
+share definitions.
 Keep configuration portable: locations, resource selectors, approved queries
 and model identifiers, never credentials. Bind jobs to the configuration
 revision. Reject duplicate or unknown references and ambiguous settings.
 
 Future workspace, service, policy and playbook overlays may narrow scope but
-must not relax mandatory controls. Never treat the branch under review as
+must not relax mandatory controls. Never treat the content of a repository as
 authority for provider endpoints, executable plugins, policy or permissions.
 
 | Provider family | Target coverage | What it supplies |
@@ -162,8 +164,8 @@ contain sensitive data.
 
 ## Context and engineering intelligence
 
-Separate retrieval from reasoning. The context platform answers factual queries;
-the harness decides which evidence matters to a question, a task or a change.
+Separate retrieval from reasoning. Lookups answer factual queries without a model.
+A model or an agent decides which of them matter to a question or a task.
 
 | Lifetime | Examples | Strategy |
 | --- | --- | --- |
@@ -198,21 +200,37 @@ source evidence. A C# publisher and TypeScript consumer may share a contract
 without sharing type names. Resolve through serialized fields, routing,
 schema versions and deployment information. Distinguish inferred matches,
 declared contracts, configured routes and observed execution. A matching name
-alone cannot establish delivery. Include staged rollout states as well as the
-combined end state when reviewing coordinated changes.
+alone cannot establish delivery.
 
-Use exact references and graph traversal for dependencies. Use full-text or
-semantic retrieval for related prose; pgvector is optional, not a prerequisite
-for a review. Apply access controls before ranking. Retrieve progressively,
-retain citations, and disclose missing evidence rather than silently inventing it.
+Use exact references and graph traversal for dependencies, and full-text search for
+prose. Embeddings (pgvector) could be added where the measurements show that words are not
+enough. Apply access controls before ranking. Retrieve progressively, retain citations,
+and disclose missing evidence rather than silently inventing it.
+
+## What a change breaks
+
+`impact` is a lookup like any other (D85). It pins a change and the default branches of all
+repositories of the profile, compares the graphs of both states, and looks for users of what
+changed. It needs no model, stores nothing, and works on files that are not pushed.
+
+- A rule reports only what the graphs show, such as a message field that a consumer still
+  reads, an endpoint that somebody calls, or an authorization that is gone. Each result names
+  both places, and says whether the code proves it or only indicates it.
+- Changes that are deployed together are compared together. The rules look at the state with
+  only the first of them, with only the others, and with all of them. So a problem that is
+  gone once all are deployed says so.
+- What cannot be read or parsed is a gap. Nothing found means that no rule found anything.
+
+Some rules need the configuration of a running system. They are left out when the profile
+has none.
 
 ## Privacy boundary
 
 Treat all models, including local ones, as untrusted consumers. Authorization
 to read information is **not** authorization to send it to a model.
 
-Questions send text that has passed the PII tokenizer (D59). Reviews, until they are
-removed, send models only facts from a closed vocabulary (D38).
+Models get text that has passed the PII tokenizer (D59), including whole logs and rows of
+telemetry. There is no other way to a model.
 
 - Remove secrets first, then replace known people, recognizable identifiers,
   named fields and likely names. Detection is best effort and is not proof of safety.
@@ -223,8 +241,8 @@ removed, send models only facts from a closed vocabulary (D38).
   Pseudonymization is not anonymization. Remove credentials rather than
   reversibly tokenizing them. Avoid storing mappings; if needed, isolate and
   expire them. Resolve references only for an authorized destination.
-- Apply the same boundary to tool results, retries, summaries, embeddings,
-  reranking, verification and MCP. Agent runtimes must not independently read
+- Apply the same boundary to lookups, retries, summaries, embeddings,
+  reranking and MCP. Agent runtimes must not independently read
   the working tree, environment or tools. Disable incompatible runtimes.
 - Fail closed on transformation or policy failure. Keep raw payloads out of
   diagnostics, usage events, traces, caches and job messages. Test what actually
@@ -235,10 +253,10 @@ removed, send models only facts from a closed vocabulary (D38).
 
 ## Questions and context packs
 
-The worker answers questions as described here, and the API offers questions, single lookups
-and context packs. The command line offers all of them. The terminal interface and the
-desktop application offer questions and lookups, and share everything except drawing and
-keys (D81). Coding agents use lookups and packs through `turul mcp`.
+The worker answers questions, and the API makes single lookups and context packs. The
+command line offers all of them. The terminal interface and the desktop application offer
+questions and lookups, and share everything except drawing and keys (D81). Coding agents use
+lookups and packs through `turul mcp`.
 
 1. Authorize the person and the profile. Refresh the index with their account.
 2. Give the model the question, the conversation and the first evidence found.
@@ -277,37 +295,25 @@ longer than 50 seconds (D77).
 
 People can open every citation and see exactly what a model was given. Measure retrieval
 on labelled questions, including ones that cannot be answered, and on finished tasks as
-they were before their solution. Two commands already do this without a model, for the
-synthetic company. `python -m lab.questions` has 33 questions, of which 7 cannot be answered,
-and reports the facts found at first, after lookups, never, and wrongly shown (D68).
-`python -m lab.tasks` has 12 tasks and reports what of the 30 things that somebody has to
-know is in the pack, and what is missing. Finished tasks of a real team are still a target.
+they were before their solution. Three commands do this without a model, for the synthetic
+company:
 
-## Review lifecycle and measurement
+| Command | Measures |
+| --- | --- |
+| `python -m lab.questions` | 38 questions, of which 7 cannot be answered: the facts found at first, after lookups, never, and wrongly shown (D68) |
+| `python -m lab.tasks` | 13 tasks: what of the 33 things that somebody has to know is in the pack, and what is missing |
+| `python -m lab.replay` | 25 changes with and without problems: what the impact rules find, miss and report wrongly |
 
-The review engine is removed when questions work. Its rules remain as a tool that says
-what a change would break.
+They measure retrieval in an invented company that is small and tidy. Questions and finished
+tasks of a real team, and how well a real model answers, are still a target.
 
-1. Pin authorized base/head snapshots, related versions and context revision.
-2. Compute semantic changes and impacted consumers. Plan passes by change
-   type and risk, not price. Check intent, correctness, regressions, API and
-   deployment compatibility, data integrity, concurrency, tests and reliability.
-3. Collect evidence and generate hypotheses. Give each reviewer only approved
-   facts. Reviewers can run independently; a verifier should seek counterexamples.
-4. Check citations, introduced behavior and actual consequences. Deduplicate
-   by cause and location. Separate severity from confidence. Consensus is not
-   proof. Allow zero findings and report incomplete coverage.
-5. Return actionable findings to the authorized client. Recheck access before
-   publishing elsewhere. Preserve stable fingerprints for incremental review.
-6. Replay pinned historical inputs without later fixes or future knowledge.
-   Compare precision, recall, duplicates, actionability, latency and coverage
-   against labeled examples, including clean changes.
+## Models and usage
 
 The first inference integrations are the **Anthropic and Copilot Python SDKs**,
 not shell commands or terminal output parsing. Copilot uses an agent runtime;
 its isolation requirements differ from a direct Messages API.
 
-**Cost is passive accounting only.** Persist per-call usage with review,
+**Cost is passive accounting only.** Persist per-call usage with question,
 phase, model and provider. Deduplicate retries of event delivery, not distinct
 billable calls. Distinguish cache reads/writes, input/output, credits, estimates
 and actual charges. Unknown is not zero. Never sum session totals with per-call
@@ -316,22 +322,21 @@ truncation, quality reduction or interruption. Technical model limits still appl
 
 ## Storage and recovery
 
-PostgreSQL owns transactional job state, publication, review results and
-usage. Questions and reviews are rows of one `jobs` table. The worker queue uses
-`FOR UPDATE SKIP LOCKED`, and whoever has the fewest jobs running is next (D73); a
-separate broker is not required. MongoDB stores heterogeneous, expiring graph artifacts
-under an owner and snapshot key. Write artifacts before publishing the result;
-an interrupted write must not expose a partial graph. Expire orphan artifacts.
+PostgreSQL owns questions, their state and answers, usage, linked accounts and the index
+with its graphs. The worker queue uses `FOR UPDATE SKIP LOCKED`, and whoever has the fewest
+questions running is next (D73); a separate broker is not required. MongoDB stores what
+belongs to an answer and varies in form: everything that a model was shown and sent. It
+expires, and is kept under its owner. Write artifacts before publishing the result;
+an interrupted write must not expose a partial one. Expire orphan artifacts.
 Bound the lifetime of claims, and do not silently repeat potentially paid work.
 Do not persist provider credentials alongside job inputs. Mature deployments
 can add relational edge indexes, artifact storage and a broker as needed.
 
-Tickets, logs and telemetry are not stored. They are read again for whoever opens them.
-Uncommitted files are the exception: they exist nowhere else and
-stay with their review until it expires (D35). The index holds repository files and
-documents (D61), so its database needs the same protection as the repositories.
-Tickets, mail, logs and telemetry stay live, except for the tokenized excerpts that
-are kept with an answer until it expires (D66).
+The index holds repository files and documents (D61), so its database needs the same
+protection as the repositories. Tickets, mail, logs and telemetry are not stored. They are
+read again for whoever opens them, except for the tokenized excerpts that are kept with an
+answer until it expires (D66). Files that are not pushed are compared in memory and never
+written.
 
 ## Validation strategy
 
@@ -347,13 +352,13 @@ failures deterministically, and tear down only resources owned by that run.
 | Integration | Real storage and job transitions, SDK and provider contracts, revocation and partial writes |
 | End to end | Drive each supported user interface through a complete workflow, observe the result and check persisted and outbound effects |
 
-For example, authenticate, select a profile, submit a multi-repository review,
-observe completion, inspect a cited finding and its impact, then check usage.
-Repeat with a clean change. Exercise invalid credentials, access lost while
+For example, authenticate, select a profile, ask a question that needs several systems,
+observe completion, open a cited source, ask further, then check usage. Repeat with a
+question that nothing answers. Exercise invalid credentials, access lost while
 queued, unavailable providers, privacy rejection, malformed model responses
 and interrupted workers. Check that denials produce no unauthorized model call
-or disclosure, incomplete graphs remain hidden, and recovery does not double
-charge. A usage observer failure must not change the review.
+or disclosure, incomplete artifacts remain hidden, and recovery does not double
+charge. A usage observer failure must not change the answer.
 
 ## Delivery checkpoints
 
@@ -369,11 +374,11 @@ charge. A usage observer failure must not change the review.
 | 8 | Language plugins | Multi-language conformance and change fixtures |
 | 9 | AI SDKs | Isolated requests, validated responses and failure paths |
 | 10 | Usage | Per-call attribution, deduplication and unknown costs |
-| 11 | Review | Change to cited finding and clean-change replay |
+| 11 | Review, removed again by 22 | Change to cited finding and clean-change replay |
 | 12 | Cross-repo | Producer change linked to downstream consumer |
 | 13 | Engineering systems | Ticket, document, build and release contract tests |
 | 14 | Operations | Scoped cluster/cloud snapshots and sensitive telemetry |
-| 15 | Verification and MCP | Counterexample rejection, labeled replay and authorized agent output |
+| 15 | MCP | Labeled replay and authorized agent output |
 | 16 | PII tokenizer for text | Canaries of every kind absent at both SDKs; measured misses; failure holds text back |
 | 17 | Lasting index | Only new content is read; nobody finds content outside their own listing |
 | 18 | Wider sources | Search, comments, history, schemas, mail, logs and telemetry against simulators |

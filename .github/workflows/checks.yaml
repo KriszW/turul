@@ -57,10 +57,12 @@ jobs:
       - name: Fetch the Copilot runtime
         run: python -m copilot download-runtime
       - run: python -m pytest -q
-      - name: Replay the labelled reviews
+      - name: Compare the labelled changes
         run: python -m lab.replay
       - name: Look for the evidence of the labelled questions
         run: python -m lab.questions
+      - name: Look for the evidence of the labelled tasks
+        run: python -m lab.tasks
 
   perforce:
     name: against a real Perforce server

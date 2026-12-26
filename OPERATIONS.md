@@ -152,21 +152,22 @@ tested against the real service.
 | --- | --- |
 | Change definitions | Edit `config/context`, run `check`, then `docker compose restart api worker`. |
 | Change grants | Edit `config/grants.yaml`. It is read for every decision, so it works at once. |
-| Run more at once | Raise `TURUL_WORKER_JOBS` in `.env`, 4 by default, or `docker compose up -d --scale worker=3`. Large reviews need the most memory. |
+| Run more at once | Raise `TURUL_WORKER_JOBS` in `.env`, 4 by default, or `docker compose up -d --scale worker=3`. Comparing and searching large repositories needs the most memory. |
 | Upgrade | Update the files, then `docker compose build` and `docker compose up -d`. The databases are migrated first. Make a backup before, because there is no way back to an older schema. |
 | Replace the certificate | Replace the files in `secrets/tls`, then `docker compose restart gateway`. |
 
-A worker that is stopped hands its questions and reviews back within 20 seconds, and another one starts
-them again. If a model had already been asked, the job ends as "interrupted" instead,
+A worker that is stopped hands its questions back within 20 seconds, and another one starts
+them again. If a model had already been asked, the question ends as "interrupted" instead,
 because repeating it could cost money twice.
 
 ### When somebody leaves
 
 1. Remove their grant. From then on they can see nothing.
 2. `docker compose run --rm --no-deps api forget SUBJECT` removes their linked accounts
-   and reviews. `SUBJECT` is the `sub` claim, as in the grants.
+   and questions. `SUBJECT` is the `sub` claim, as in the grants.
 
-Usage stays, under a hash instead of a name. Graphs in MongoDB expire on their own.
+Usage stays, under a hash instead of a name. What models were shown for their questions stays
+in MongoDB until it expires, and nobody can open it any more.
 
 ### Rotate the key for linked accounts
 
@@ -182,8 +183,9 @@ as linked until they are used.
 
 ## Backup and restore
 
-Back up PostgreSQL first and MongoDB second, so that every review in the backup has its
-graph. Use a Linux shell: redirecting in Windows PowerShell 5.1 damages binary files.
+Back up PostgreSQL first and MongoDB second, so that every answer in the backup has what
+the model was shown. Use a Linux shell: redirecting in Windows PowerShell 5.1 damages binary
+files.
 
 ```sh
 docker compose exec -T postgres pg_dump -U postgres -Fc turul > turul.pg
@@ -225,17 +227,16 @@ docker compose up -d
 | The browser cannot open `127.0.0.1` | The page was opened on another computer than the one where the client runs. The [client guide](clients/README.md#start) says how to do this over SSH. |
 | "the source parser cannot be started" | The worker is out of memory or processes. |
 | "the source keeps stopping the parser" | More than five files crashed or stalled the parser. Exclude them in the profile. |
-| A review lists unparsed files | Turul makes no claims about those files. |
+| A gap says that a file "could not be parsed" | It is still searched, but links from and to it can be missing. |
 
 ## What is stored
 
 | Where | What | How long |
 | --- | --- | --- |
-| PostgreSQL | Questions as people wrote them, answers, review requests, findings, and **uncommitted files that people sent with a review** | `TURUL_RETENTION_DAYS`, 14 by default |
-| PostgreSQL | **The full text of repository files and documents**, for searching | Until no listing contained it for 30 days |
+| PostgreSQL | Questions as people wrote them, and answers | `TURUL_RETENTION_DAYS`, 14 by default |
+| PostgreSQL | **The full text of repository files and documents**, for searching, and what was parsed from them | Until no listing contained it for 30 days |
 | PostgreSQL | Linked accounts, encrypted with `vault.key` | Until unlinked or forgotten. Expired ones that cannot renew themselves go after a day. |
 | PostgreSQL | Usage of models, without names | Until you delete it |
-| MongoDB | Graphs and lists of changed files, without their text | `TURUL_RETENTION_DAYS` |
 | MongoDB | Everything a model was told for an answer, after the tokenizer. This has excerpts of tickets, mail, logs and telemetry. | `TURUL_RETENTION_DAYS` |
 
 The index has source code and documents exactly as they are, including names in them, so
@@ -247,7 +248,10 @@ reader's own accounts, whenever somebody opens them. What the tokens of an answe
 is not stored either, only fingerprints that need `vault.key` (D74). The tokenizer can miss
 a name, so what a model was told can have personal data in it.
 
-What coding agents were given is only in the memory of the API. It ends two hours after an
+Files that somebody compares before pushing them, with `turul impact --uncommitted`, are
+only in the memory of the API while they are compared.
+
+What coding agents were given is only in the memory of the API, too. It ends two hours after an
 agent last asked, when the API restarts, and when the person changes their accounts. The agent
 is told and starts again. Run one API process, as the Compose file does, because a second one
 would not know the sessions of the first.
@@ -256,7 +260,7 @@ would not know the sessions of the first.
 
 | Limit | Value |
 | --- | --- |
-| Unfinished questions and reviews per person | 20 |
+| Unfinished questions per person | 20 |
 | Earlier answers that a question is told of | 3 |
 | Requests to a model per question, and lookups per request | 8 and 6 |
 | Lookups that one person can run at once, and everybody together | 6 and 24 |
@@ -265,7 +269,7 @@ would not know the sessions of the first.
 | Coding agents at work per person, and for everybody together | 20 and 500, then the one that was idle the longest ends |
 | Size of an analysed file | 1 MB |
 | Time to parse one file | 60 seconds |
-| Uncommitted files per review | 300 files, 5 million characters |
+| Uncommitted files per comparison | 300 files, 5 million characters |
 | Access removed in another system | Noticed after at most a minute |
 
 This setup is for one machine. It has no failover: if the machine is lost, restore the
