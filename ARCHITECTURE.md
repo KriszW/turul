@@ -166,7 +166,7 @@ the harness decides which evidence matters to a question, a task or a change.
 | --- | --- | --- |
 | Indexed | Files, symbols, dependencies, contracts, documents | By content digest, exact and full-text search, graph traversal |
 | Live | Tickets, mail, builds, deployments, logs, telemetry, incidents | Delegated queries with observation time and bounds, never stored |
-| Per conversation (target) | Questions, answers, citations, aliases, uncommitted files | Isolated, expiring session state |
+| Per conversation | Questions, answers, citations, fingerprints of aliases, uncommitted files | Isolated, expiring session state |
 
 The index is filled and used with the account of the person who asks. Their own
 listing of a revision decides which digests they can use, so shared content never widens
@@ -206,8 +206,8 @@ retain citations, and disclose missing evidence rather than silently inventing i
 Treat all models, including local ones, as untrusted consumers. Authorization
 to read information is **not** authorization to send it to a model.
 
-The code as it is now sends models only facts from a closed vocabulary (D38). The target
-sends text that has passed the PII tokenizer (D59):
+Questions send text that has passed the PII tokenizer (D59). Reviews, until they are
+removed, send models only facts from a closed vocabulary (D38).
 
 - Remove secrets first, then replace known people, recognizable identifiers,
   named fields and likely names. Detection is best effort and is not proof of safety.
@@ -242,6 +242,12 @@ not offer them yet.
    what could not be read, and answer "not found" rather than guessing.
 5. Check access again before showing it. Record usage per call, as for every model call.
 
+A question can follow another one (D74). What the earlier answer cites is read again as the
+person who asks, and its tokens get the ones that the same values have now. An earlier answer
+that expired, or that rests on something the person can no longer read or the profile does
+not give to models, is left out and named as a gap. The new answer needs access to
+everything the earlier one was derived from.
+
 A **context pack** is the same retrieval without an answer: ranked, cited evidence for a
 ticket or a description within a size that the caller chooses, plus what was left out.
 Size limits exist because models take a limited amount of text, never because of price.
@@ -249,7 +255,7 @@ Size limits exist because models take a limited amount of text, never because of
 People can open every citation and see exactly what a model was given. Measure retrieval
 on labelled questions, including ones that cannot be answered, and on finished tasks as
 they were before their solution. `python -m lab.questions` already does this for the
-lookups, without a model: 31 questions about the synthetic company, of which 7 cannot be
+lookups, without a model: 33 questions about the synthetic company, of which 7 cannot be
 answered. It reports the facts found at first, after lookups, never, and wrongly shown (D68).
 
 ## Review lifecycle and measurement

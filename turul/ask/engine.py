@@ -13,10 +13,12 @@ from ..contracts import Answer, Condition, Found, Lookup, Shown, Source, Stateme
 from ..errors import Invalid
 from ..inference import Gateway, Malformed
 from ..privacy import Payload, Shield
+from ..privacy.shield import TOKEN
 from ..providers.sdk import iso
 from .desk import opening
 from .evidence import Clearing, Evidence, Seen, citation
 from .prompt import SYSTEM
+from .recall import Recall, Turn
 from .step import Step, Wanted
 
 STEPS = 8
@@ -119,12 +121,28 @@ class Engine:
         self._skipped = 0
         self._sources: list[Source] = []
         self._gaps: dict[str, None] = {}
+        self._recall: Recall | None = None
 
-    def answer(self, question: str, lookups: Iterable[Lookup] = ()) -> Outcome:
+    def answer(
+        self,
+        question: str,
+        lookups: Iterable[Lookup] = (),
+        turns: Sequence[Turn] = (),
+        keys: Sequence[bytes] = (),
+        gaps: Iterable[str] = (),
+    ) -> Outcome:
+        """``turns`` are the earlier answers that the question follows, and ``keys`` those of
+        their fingerprints. ``gaps`` are what is known to be missing already."""
         self._report("Looking at the sources", set())
-        self._sources, gaps = self._desk.sources()
-        self._gaps.update(dict.fromkeys(gaps))
-        self._look([Asked(1, item, order=item) for item in [*opening(question), *lookups]], 1)
+        self._sources, problems = self._desk.sources()
+        self._gaps.update(dict.fromkeys([*gaps, *problems]))
+        recall = Recall(turns, keys, self._shield, self._clear)
+        again = [Asked(1, item, order=item) for item in recall.lookups()]
+        first = [Asked(1, item, order=item) for item in [*opening(question), *lookups]]
+        # What the earlier answers rest on says best what the question is about.
+        self._look([*again, *first], 1)
+        recall.found(item.found for item in again)
+        self._recall = recall if turns else None
         sent: list[str] = []
         for number in range(1, STEPS + 1):
             left = STEPS - number
@@ -173,7 +191,10 @@ class Engine:
             item.model_copy(update={"value": resolve(item.value)}) for item in lookup.filters
         ]
         values = {name: resolve(getattr(lookup, name)) for name in ("about", "reference", "table")}
-        return lookup.model_copy(update={**values, "filters": filters})
+        resolved = lookup.model_copy(update={**values, "filters": filters})
+        if unknown := TOKEN.search(resolved.model_dump_json()):
+            raise Invalid(f"nobody knows what {unknown[0]} stands for, so it cannot be looked up")
+        return resolved
 
     def _look(self, asked: Sequence[Asked], step: int) -> None:
         """Carry out what was not done before, and remember all of it."""
@@ -225,11 +246,15 @@ class Engine:
             return ask()
 
     def _payload(self, question: str, left: int) -> tuple[Payload, Seen]:
+        asked = self._clear.text(question)
+        turns, left_out = self._conversation()
         tables, sources = self._described()
-        lookups, older = self._newest([self._view(item) for item in self._history])
+        lookups, older = self._newest([self._view(item) for item in self._history], self._most // 5)
         content: dict[str, Any] = {
             "now": self._clear.code(iso(self._now())),
-            "question": self._clear.text(question),
+            "question": asked,
+            "conversation": turns,
+            "conversation_left_out": left_out,
             "steps_left": left,
             "sources": sources,
             "tables_left_out": tables,
@@ -242,6 +267,14 @@ class Engine:
         size = len(self._shield.seal(content, WORDS).text)
         seen = self._evidence.fit(self._most - size - len(',"evidence":[]'))
         return self._shield.seal({**content, "evidence": seen.views}, WORDS), seen
+
+    def _conversation(self) -> tuple[list[dict[str, Any]], int]:
+        """The earlier answers, and how many of them there was no room for."""
+        if self._recall is None:
+            return [], 0
+        # What they are about gets its tokens first, so that they can use the same.
+        self._evidence.clear()
+        return self._newest(self._recall.views(), self._most // 5)
 
     def _described(self) -> tuple[int, list[dict[str, Any]]]:
         """The systems and their tables, and how many tables there was no room for."""
@@ -316,8 +349,9 @@ class Engine:
             found.append(view | {"problem": self._clear.text(rest if known else gap).cut(GAP)})
         return found
 
-    def _newest(self, views: Sequence[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
-        room = self._most // 5
+    def _newest(
+        self, views: Sequence[dict[str, Any]], room: int
+    ) -> tuple[list[dict[str, Any]], int]:
         kept: list[dict[str, Any]] = []
         for view in reversed(views):
             room -= len(self._shield.seal(view, WORDS).text)

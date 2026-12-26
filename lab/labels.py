@@ -29,13 +29,15 @@ class Question:
     ask: str
     profile: str = "company"
     who: str = "alice"
+    # The question of the same person that it was asked after.
+    follows: str = ""
     needs: list[Need] = field(default_factory=list)
     lookups: list[Lookup] = field(default_factory=list)
     never: list[str] = field(default_factory=list)
 
 
 def load_questions(path: Path = QUESTIONS) -> list[Question]:
-    found = []
+    found: list[Question] = []
     for item in yaml.safe_load(path.read_text("utf-8")):
         needs = [
             Need([need["in"]] if isinstance(need["in"], str) else need["in"], need["says"], so)
@@ -43,5 +45,10 @@ def load_questions(path: Path = QUESTIONS) -> list[Question]:
             if (so := need["so"])
         ]
         lookups = [Lookup.model_validate(lookup) for lookup in item.pop("lookups", [])]
-        found.append(Question(needs=needs, lookups=lookups, **item))
+        question = Question(needs=needs, lookups=lookups, **item)
+        if question.follows and (question.who, question.follows) not in {
+            (earlier.who, earlier.ask) for earlier in found
+        }:
+            raise ValueError(f"'{question.ask}' follows a question that is not above it")
+        found.append(question)
     return found

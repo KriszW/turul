@@ -39,7 +39,14 @@ def answer(payload: dict[str, Any], mode: str) -> dict[str, Any]:
         return _says([made_up, {"text": "I remember it.", "evidence": []}])
     if mode == "obedient" and (found := _obey(told)):
         return _says([found])
-    labels = [label for label in _labels() if _alike(label.ask, payload["question"])]
+    before = [turn["question"] for turn in payload.get("conversation", [])][-1:]
+    labels = [
+        label
+        for label in _labels()
+        if _alike(label.ask, payload["question"])
+        # What "that" means is only in the conversation.
+        and (not label.follows or any(_alike(label.follows, asked) for asked in before))
+    ]
     if not labels:
         return _quote(payload["question"], told)
     looked = max((lookup["step"] for lookup in payload.get("lookups", [])), default=1) > 1

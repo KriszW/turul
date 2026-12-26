@@ -4,7 +4,8 @@
     python -m lab.questions --postgres postgresql://localhost/postgres --json
 
 No model takes part. This measures what a model would get to see: at first, and after the
-lookups that a careful reader would make. Everything runs against the synthetic shop, in a
+lookups that a careful reader would make. For a question that follows another one, what the
+earlier answer rests on is opened again first. Everything runs against the synthetic shop, in a
 database that is created for the run and dropped afterwards.
 """
 
@@ -24,7 +25,8 @@ from uuid import uuid4
 import psycopg
 
 from turul.ask.desk import Desk, opening
-from turul.contracts import Found, Item
+from turul.ask.recall import AGAIN
+from turul.contracts import Found, Item, Lookup
 from turul.storage import Database, Files, migrate
 
 from .labels import QUESTIONS, Need, Question, load_questions
@@ -81,11 +83,22 @@ def score(question: Question, first: list[Found], later: list[Found]) -> Score:
 def measure(questions: Iterable[Question], desk_for: Callable[[str, str], Desk]) -> list[Score]:
     """``desk_for`` gives the desk of a person in a profile."""
     desks: dict[tuple[str, str], Desk] = {}
+    # What a good answer to each question cites.
+    cited: dict[tuple[str, str], list[Lookup]] = {}
     scores = []
     for question in questions:
         key = (question.who, question.profile)
         desk = desks.get(key) or desks.setdefault(key, desk_for(*key))
-        scores.append(score(question, desk.run(opening(question.ask)), desk.run(question.lookups)))
+        again = cited[question.who, question.follows] if question.follows else []
+        first = desk.run([*again[:AGAIN], *opening(question.ask)])
+        later = desk.run(question.lookups)
+        scores.append(score(question, first, later))
+        cited[question.who, question.ask] = [
+            item.open
+            for found in [*first, *later]
+            for item in found.items
+            if any(_met(need, item) for need in question.needs)
+        ]
     return scores
 
 

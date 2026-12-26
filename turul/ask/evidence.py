@@ -161,6 +161,11 @@ class Evidence:
 
     # --- showing ------------------------------------------------------------------------
 
+    def clear(self) -> None:
+        """Make sure that everything that is in here has its tokens."""
+        for piece in self._pieces.values():
+            self._view(piece, LARGEST)
+
     def fit(self, room: int) -> Seen:
         """As much as fits. What was not needed lately goes first, then what fits least."""
         views = {name: self._view(piece, room // 3) for name, piece in self._pieces.items()}

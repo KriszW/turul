@@ -6,7 +6,6 @@ import threading
 import time
 import zlib
 from contextlib import suppress
-from datetime import timedelta
 
 import pytest
 
@@ -14,14 +13,17 @@ from lab.labels import load_questions
 from lab.simulator.systems import CANARIES
 from tests.conftest import needs_databases
 from tests.models import KEY
-from tests.world import Lab
+from tests.world import LEASE, Lab
 from turul.contracts import BearerCredential, Lookup
 from turul.errors import Conflict
-from turul.worker import UNEXPECTED
+from turul.worker import FORGOTTEN, HIDDEN, UNEXPECTED
 
 pytestmark = needs_databases
 WHY = "Why may only staff cancel an order?"
 STAFF = "Only an authenticated member of staff may cancel an order."
+DEADLINE = "What is the refund deadline?"
+MORE = "Why do we give them more than the law asks for?"
+ISLANDS = "Because parcels to the islands often come late."
 
 
 @pytest.fixture
@@ -73,9 +75,12 @@ def test_every_labelled_question_is_answered_from_what_was_found(lab):
     """What people see and do not see decides the answer, and nobody's data reaches a model."""
     lab.world.grant("alice", "bob")
     people = {"alice": lab.alice, "bob": lab.world.link("bob")}
+    asked = {}
     for label in load_questions():
         lab.sim.requests.clear()
-        done = lab.ask(label.ask, label.profile, people[label.who])
+        follows = asked.get((label.who, label.follows))
+        done = lab.ask(label.ask, label.profile, people[label.who], follows=follows)
+        asked[label.who, label.ask] = done.id
         assert (label.ask, done.state, done.failure) == (label.ask, "completed", None)
         told = sent(lab)
         assert told
@@ -123,6 +128,125 @@ def test_progress_is_visible_while_a_question_is_answered(lab):
     ] * 2
     # It grows with the evidence, and always covers what the model is about to read.
     assert seen[0][2] and seen[0][2] <= seen[1][2]
+
+
+# --- questions that follow others -------------------------------------------------------
+
+
+def conversation(lab):
+    """The earlier answers that the last request told a model."""
+    body = json.loads(lab.model_requests()[-1].body)
+    return json.loads(body["messages"][0]["content"]).get("conversation")
+
+
+def test_a_question_can_refer_to_the_answer_before_it(lab):
+    first = lab.ask(DEADLINE)
+    assert not conversation(lab)
+    done = lab.ask(MORE, follows=first.id)
+    assert (done.state, said(done), done.answer.gaps) == ("completed", [ISLANDS], [])
+    assert done.conversation == first.conversation
+    [turn] = conversation(lab)
+    assert turn["question"] == DEADLINE
+    assert [item["text"] for item in turn["answer"]] == said(first)
+    # Its evidence is read again, and the statements point at what was found now.
+    ids = {item["id"] for item in lab.kept(done.id, "shown")}
+    assert all(item["evidence"] and ids >= {*item["evidence"]} for item in turn["answer"])
+    # Whoever reads the new answer reads something of the one before.
+    owned = lab.database.contributors(lab.alice.owner, [first.id, done.id])
+    assert owned[first.id].items() <= owned[done.id].items()
+
+
+def test_without_the_conversation_nobody_knows_what_is_meant(lab):
+    assert ISLANDS not in said(lab.ask(MORE))
+
+
+def test_only_the_last_answers_are_told(lab):
+    last = None
+    for number in range(5):
+        last = lab.ask(f"{WHY} ({number})", follows=last).id
+    assert [turn["question"] for turn in conversation(lab)] == [
+        f"{WHY} ({number})" for number in (1, 2, 3)
+    ]
+
+
+def test_a_question_that_failed_does_not_end_a_conversation(lab):
+    first = lab.ask(DEADLINE)
+    lab.sim.model["mode"] = "refuse"
+    failed = lab.ask(WHY, follows=first.id)
+    lab.sim.model["mode"] = "careful"
+    done = lab.ask(MORE, follows=failed.id)
+    assert failed.state == "failed" and said(done) == [ISLANDS] and not done.answer.gaps
+
+
+def test_an_answer_from_a_source_that_was_taken_away_is_not_told_again(lab):
+    first = lab.ask(DEADLINE)
+    lab.sim.requests.clear()
+    lab.sim.denied.add(("alice", "microsoft-mail"))
+    lab.world.time += 61
+    done = lab.ask(MORE, follows=first.id)
+    assert done.state == "completed" and HIDDEN in done.answer.gaps
+    assert not conversation(lab)
+    assert "30 days after the delivery" not in sent(lab) and "islands" not in sent(lab)
+    assert "mail" not in lab.database.contributors(lab.alice.owner, [done.id])[done.id]
+
+
+def test_a_conversation_needs_the_grants_of_its_profile(lab):
+    first = lab.ask(DEADLINE)
+    lab.sim.requests.clear()
+    lab.world.grant("alice", without=("mail",))
+    done = lab.ask(MORE, follows=first.id)
+    assert done.state == "failed" and "not granted" in done.failure and not lab.sim.requests
+
+
+def test_a_profile_with_less_does_not_get_the_answers_of_one_with_more(lab):
+    first = lab.ask(DEADLINE)
+    lab.sim.requests.clear()
+    done = lab.ask(MORE, "frontend", follows=first.id)
+    assert done.state == "completed" and HIDDEN in done.answer.gaps
+    assert not conversation(lab) and "30 days" not in sent(lab)
+
+
+@pytest.mark.parametrize("gone", ["details", "question"])
+def test_an_answer_that_expired_is_a_gap(lab, gone):
+    first = lab.ask(DEADLINE)
+    question = lab.submit_question(MORE, follows=first.id)
+    owner = lab.alice.owner
+    if gone == "details":
+        lab.artifacts.discard(owner, lab.database.artifact(owner, first.id, "question"))
+    else:
+        with lab.database.connection() as connection:
+            connection.execute("update jobs set expires_at = now() where id = %s", (first.id,))
+    assert lab.worker.run_once()
+    done = lab.database.question(owner, question)
+    assert done.state == "completed" and FORGOTTEN in done.answer.gaps
+    assert not conversation(lab)
+
+
+def test_access_lost_to_an_earlier_source_stops_the_new_answer(lab):
+    first = lab.ask(DEADLINE)
+    lab.hook = lambda: lab.world.grant("alice", without=("mail",))
+    done = lab.ask(MORE, follows=first.id)
+    assert done.state == "failed" and "mail" in done.failure and done.answer is None
+
+
+def test_a_person_has_one_token_in_a_conversation_and_no_name_is_kept(lab):
+    first = lab.ask("What did Ilona Varga write to our support?")
+    assert "Varga" not in first.answer.model_dump_json()
+    token = first.answer.asked.removeprefix("What did ").split(" ")[0]
+    assert token.startswith("<person:")
+    marks = {item["token"]: item["marks"] for item in lab.kept(first.id, "marks")}
+    assert marks[token] and "varga" not in json.dumps(marks).lower()
+    # The same person gets another fingerprint in another conversation.
+    other = lab.ask("What did Ilona Varga write to our support?")
+    found = {mark for item in lab.kept(other.id, "marks") for mark in item["marks"]}
+    assert found and not found & {*marks[token]}
+    done = lab.ask("And what else did Ilona Varga want from us?", follows=first.id)
+    [turn] = conversation(lab)
+    now = done.answer.asked.removeprefix("And what else did ").split(" ")[0]
+    assert (
+        now.startswith("<person:") and turn["question"] == f"What did {now} write to our support?"
+    )
+    assert "Varga" not in sent(lab)
 
 
 # --- what a profile and an account allow ----------------------------------------------
@@ -249,13 +373,13 @@ def test_a_model_that_is_down_fails_the_question(lab):
 
 
 def test_cancelling_a_running_question_ends_it(lab):
-    lab.worker = lab.new_worker(lease=timedelta(seconds=0.4))
+    lab.worker = lab.quick_worker()
     question = lab.submit_question(WHY)
 
     def cancel():
         with suppress(Conflict):
             lab.database.cancel(lab.alice.owner, question, "question")
-        time.sleep(0.4)
+        time.sleep(LEASE / 2)
 
     lab.hook = cancel
     assert lab.worker.run_once()

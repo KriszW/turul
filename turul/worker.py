@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 import threading
 import time
-import zlib
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager, suppress
 from datetime import timedelta
@@ -13,8 +12,10 @@ from uuid import uuid4
 
 from .access import Gate
 from .accounts import Accounts
+from .ask import record
 from .ask.desk import Desk
 from .ask.engine import Engine as Asking
+from .ask.recall import Turn, purpose, said
 from .contracts import (
     Answer,
     Credential,
@@ -23,7 +24,7 @@ from .contracts import (
     ReviewResult,
     ReviewState,
 )
-from .errors import Conflict, Invalid, TurulError
+from .errors import Conflict, Denied, Expired, Invalid, NotFound, TurulError
 from .identity import Principal
 from .inference import Gateway, Ledger, ModelAdapter
 from .logs import failure
@@ -39,6 +40,14 @@ HEARTBEAT = 15.0
 # How long the index keeps a file that nobody's listing contained.
 UNUSED = timedelta(days=30)
 UNEXPECTED = "Something unexpected went wrong. The server log has the details."
+# How many earlier answers a question can refer to, and how far back they are looked for.
+TURNS = 3
+BACK = 10
+FORGOTTEN = "Earlier parts of this conversation have expired, so the model was not told of them."
+HIDDEN = (
+    "An earlier answer of this conversation was not used, because your access to what it rests on"
+    " could not be confirmed."
+)
 
 OpenModel = Callable[[str, ModelFile, Credential | None], ModelAdapter]
 
@@ -232,7 +241,9 @@ class Worker:
         name = context.profiles[profile].model
         if name is None:
             raise Invalid("this profile has no model that answers questions")
-        contributors: dict[str, str] = {}
+        turns, contributors, gaps = self._earlier(claim, principal)
+        assert claim.conversation
+        keys = self._accounts.derive(purpose(claim.owner, claim.conversation))
 
         def report(progress: str, sources: set[str]) -> None:
             contributors.update({source: context.binding(source) for source in sources})
@@ -255,17 +266,58 @@ class Worker:
             gateway = Gateway(models, ledger, self._permit(claim, lease, allow))
             shield = Shield(names=context.names)
             engine = Asking(desk, gateway, name, shield, model.max_input_characters, report)
-            outcome = engine.answer(request.question, request.lookups)
+            outcome = engine.answer(request.question, request.lookups, turns, keys, gaps)
         lease.check()
+        answer = outcome.answer(model.model, ledger.complete)
         described = {source: context.binding(source) for source in outcome.described}
-        items = {
-            "shown": [item.model_dump(mode="json") for item in outcome.shown],
-            "sent": [
-                {"text": zlib.compress(text.encode()), "described": described}
-                for text in outcome.sent
-            ],
+        marks = shield.marks(keys[0], said(answer))
+        kept = record.artifacts(outcome, described, marks)
+        self._publish(claim, kept, allow, lambda: answer)
+
+    def _earlier(
+        self, claim: Claim, principal: Principal
+    ) -> tuple[list[Turn], dict[str, str], list[str]]:
+        """The answers this question follows, the oldest first, and what they were derived from.
+
+        Whatever the person can no longer see all of is left out, and so is what this profile
+        does not give to a model.
+        """
+        context, request = self._context, claim.request
+        assert isinstance(request, QuestionRequest)
+        allowed = {
+            name
+            for name in context.profile_providers(request.profile)
+            if context.providers[name].models
         }
-        self._publish(claim, items, allow, lambda: outcome.answer(model.model, ledger.complete))
+        turns: list[Turn] = []
+        contributors: dict[str, str] = {}
+        gaps: dict[str, None] = {}
+        follows = request.follows
+        for _ in range(BACK):
+            if follows is None or len(turns) == TURNS:
+                break
+            try:
+                earlier = self._database.question(claim.owner, follows)
+            except NotFound:
+                gaps[FORGOTTEN] = None
+                break
+            follows = earlier.request.follows
+            if earlier.answer is None or earlier.conversation != claim.conversation:
+                continue
+            sources = self._database.contributors(claim.owner, [earlier.id])[earlier.id]
+            try:
+                if not sources.keys() <= allowed:
+                    raise Denied("this profile does not give all of it to a model")
+                self._gate.allow(principal, context, earlier.profile, sources)
+                turn = record.turn(self._database, self._store, claim.owner, earlier)
+            except Expired:
+                gaps[FORGOTTEN] = None
+            except TurulError:
+                gaps[HIDDEN] = None
+            else:
+                turns.insert(0, turn)
+                contributors.update(sources)
+        return turns, contributors, [*gaps]
 
     # --- one review ---------------------------------------------------------------------
 

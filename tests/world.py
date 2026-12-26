@@ -77,12 +77,15 @@ class Lab:
 
     def submit_question(self, question, profile="company", person=None, **values):
         person = person or self.alice
+        follows = values.get("follows")
+        earlier = self.database.question(person.owner, follows) if follows else None
         return self.database.submit(
             person.owner,
             person.model_dump(mode="json"),
             QuestionRequest(profile=profile, question=question, **values),
             question,
             self.world.context.revision,
+            conversation=earlier.conversation if earlier else None,
         )
 
     def ask(self, question, profile="company", person=None, **values):

@@ -7,6 +7,7 @@ import pytest
 
 from tests.models import Recorder, gateway
 from turul.ask.engine import INSTRUCTIONS, LOOKUPS, STEPS, Engine
+from turul.ask.recall import AGAIN, NAMED, Turn, names, said, worth
 from turul.contracts import Condition, Found, Item, Lookup, Party, Source, SourceTable
 from turul.errors import PrivacyViolation
 from turul.inference import Completion, ModelError, Usage
@@ -14,6 +15,8 @@ from turul.privacy import Shield
 
 QUESTION = "Why may only staff cancel an order?"
 NOW = datetime(2026, 3, 2, 9, 30, tzinfo=UTC)
+NAMES = ["tickets", "logs", "mail", "orders"]
+KEYS = (b"k" * 32,)
 
 
 def thing(place, text="", source="tickets", **values):
@@ -96,11 +99,21 @@ def wants(*lookups, **values):
     return {"lookups": [empty | lookup for lookup in lookups], **values}
 
 
-def ask(desk, model, question=QUESTION, lookups=(), most=400_000, **options):
-    shield = Shield(names=["tickets", "logs", "mail", "orders"])
+def ask(desk, model, question=QUESTION, lookups=(), most=400_000, turns=(), gaps=(), **options):
+    shield = options.pop("shield", None) or Shield(names=NAMES)
     asks, _ = gateway({"main": model}, options.pop("recorder", None) or Recorder())
     engine = Engine(desk, asks, "main", shield, most, now=lambda: NOW, **options)
-    return engine.answer(question, lookups)
+    return engine.answer(question, lookups, turns, KEYS, gaps)
+
+
+def turn(desk, statement, question=QUESTION, missing=""):
+    """A question that was answered with one statement, as it is remembered."""
+    shield = Shield(names=NAMES)
+    model = Model({"answer": [statement] if statement else [], "missing": missing})
+    desk.answers.setdefault(("search", question), Found(items=desk.opening))
+    found = ask(desk, model, question, shield=shield)
+    answer = found.answer("scripted", True)
+    return Turn(question, answer, found.shown, shield.marks(KEYS[0], said(answer)))
 
 
 def evidence(payload):
@@ -396,3 +409,150 @@ def test_nothing_is_sent_that_could_not_be_cleared(monkeypatch):
     with pytest.raises(PrivacyViolation):
         ask(Desk(thing("SHOP-12", "text")), model)
     assert model.seen == []
+
+
+# --- earlier answers --------------------------------------------------------------------
+
+ILONA = thing("SHOP-12", "Reported by Ilona Varga", people=[person("Ilona Varga")])
+MARCUS = thing("change 102", "Marcus Feld wrote it", people=[person("Marcus Feld")])
+NEXT = "What did Marcus Feld do about that?"
+
+
+def test_a_follow_up_knows_the_answer_before_and_what_it_rests_on():
+    earlier = turn(Desk(MARCUS, ILONA), says("<person:2> reported it.", "e2"))
+    assert "Ilona" not in earlier.answer.model_dump_json() + json.dumps(earlier.marks)
+    desk = Desk()
+    desk.answers = {
+        ("open", "SHOP-12"): Found(items=[ILONA]),
+        ("search", NEXT): Found(items=[MARCUS]),
+    }
+    model = Model({"answer": [says("<person:2> removed it.", "e2")]})
+    found = ask(desk, model, NEXT, turns=[earlier])
+    (sent,) = model.seen
+    # Both people have the tokens of this question now.
+    assert sent["question"] == "What did <person:2> do about that?"
+    assert sent["conversation"] == [
+        {"question": QUESTION, "answer": [says("<person:1> reported it.", "e1")], "missing": ""}
+    ]
+    assert evidence(sent)["e1"]["text"] == "Reported by <person:1>"
+    assert "Ilona" not in found.sent[0] and "Marcus" not in found.sent[0]
+    assert found.sources == {"tickets"} and found.statements[0].evidence == ["e2"]
+
+
+def test_a_value_that_is_only_in_the_earlier_question_keeps_its_meaning():
+    earlier = turn(Desk(), None, "What did ilona@mail.example want?", "<email:1> is not known.")
+    model = Model({"missing": "-"})
+    ask(Desk(), model, "And klara@shop.example?", turns=[earlier])
+    (sent,) = model.seen
+    assert sent["question"] == "And <email:1>?"
+    assert sent["conversation"][0]["question"] == "What did <email:2> want?"
+    assert sent["conversation"][0]["missing"] == "<email:2> is not known."
+
+
+def test_what_cannot_be_opened_anymore_is_not_taken_for_somebody_else():
+    earlier = turn(Desk(ILONA), says("<person:1> reported it.", "e1"))
+    desk = Desk()
+    desk.answers = {
+        ("open", "SHOP-12"): Found(gaps=["tickets: the server did not answer"]),
+        ("search", NEXT): Found(items=[MARCUS]),
+        ("search", "reported"): Found(items=[thing("SHOP-13", "Ilona Varga", people=ILONA.people)]),
+    }
+
+    def reported(sent):
+        return sent["conversation"][0]["answer"][0]
+
+    model = Model(
+        lambda sent: json.dumps(
+            wants({"about": reported(sent)["text"].split()[0]}, {"about": "reported"})
+            | {"answer": [], "missing": ""}
+        ),
+        {"missing": "-"},
+    )
+    found = ask(desk, model, NEXT, turns=[earlier])
+    first, second = model.seen
+    unknown = reported(first)["text"].split()[0]
+    assert unknown.startswith("<person:") and unknown not in first["question"]
+    assert reported(first)["evidence"] == []
+    # Nobody can be looked up by a token without a value, and the desk is not asked.
+    problems = [gap["problem"] for item in second["lookups"] for gap in item.get("gaps", [])]
+    assert any("nobody knows what" in problem for problem in problems)
+    assert not any("<person" in lookup.about for lookup in desk.asked)
+    # Now that the name was found again, the old answer has its token.
+    assert evidence(second)["e2"]["text"] == reported(second)["text"].split()[0] != unknown
+    assert found.gaps == ["tickets: the server did not answer"]
+
+
+def test_only_the_newest_answers_are_repeated_when_there_is_little_room():
+    turns = [turn(Desk(ILONA), says(f"{n} " + "word " * 900, "e1"), f"Why {n}?") for n in range(3)]
+    model = Model({"missing": "-"})
+    ask(Desk(), model, "And then?", turns=[*turns] * 4, most=50_000)
+    (sent,) = model.seen
+    assert max(model.sizes) <= 50_000
+    assert len(sent["conversation"]) + sent["conversation_left_out"] == 12
+    assert sent["conversation"][-1]["question"] == "Why 2?" and sent["conversation_left_out"]
+
+
+def test_what_is_known_to_be_missing_is_told():
+    model = Model({"missing": "-"})
+    found = ask(Desk(), model, gaps=["Earlier parts have expired."])
+    assert found.gaps == ["Earlier parts have expired."]
+    assert model.seen[0]["unavailable"] == [{"problem": "Earlier parts have expired."}]
+    assert "conversation" not in model.seen[0]
+
+
+def test_the_evidence_that_says_most_is_opened_again():
+    many = [thing(f"T-{n}", f"text {n}") for n in range(20)]
+    earlier = turn(Desk(*many, ILONA), says("<person:1> reported it.", "e3", "e2"))
+    assert [item.place for item in worth(earlier, AGAIN)] == ["T-2", "T-1", "SHOP-12"]
+    assert [item.place for item in worth(earlier, 1)] == ["T-2"]
+    # What was found with somebody's name cannot be asked for again without it.
+    order = Lookup(tool="rows", table="requests", about="Ilona Varga")
+    rows = thing("requests", "", "logs", kind="rows", columns=["n"], rows=[[1]], open=order)
+    assert worth(turn(Desk(ILONA, rows), says("Once.", "e2")), NAMED) == []
+
+
+# --- who an answer is about ---------------------------------------------------------------
+
+
+def test_the_person_who_asked_sees_the_names():
+    question = "Did ilona@mail.example or somebody else report it?"
+    desk = Desk()
+    desk.answers["search", question] = Found(items=[ILONA, MARCUS])
+    earlier = turn(desk, says("<person:1> did, and <person:2> wrote it.", "e1"), question)
+    now = Desk()
+    now.answers = {
+        ("open", "SHOP-12"): Found(items=[ILONA]),
+        ("open", "change 102"): Found(items=[MARCUS]),
+    }
+    values, gaps = names(now.run, earlier, KEYS, Shield(names=NAMES))
+    expected = {"<person:1>": "Ilona Varga", "<person:2>": "Marcus Feld"}
+    assert values == expected | {"<email:1>": "ilona@mail.example"} and gaps == []
+    # An older key still works after it was replaced, and another one says nothing.
+    assert names(now.run, earlier, [b"n" * 32, *KEYS], Shield(names=NAMES))[0] == values
+    assert names(now.run, earlier, [b"n" * 32], Shield(names=NAMES))[0] == {}
+
+
+def test_a_name_needs_evidence_that_can_still_be_read():
+    earlier = turn(Desk(ILONA), says("<person:1> reported it.", "e1"))
+    desk = Desk()
+    desk.answers["open", "SHOP-12"] = Found(gaps=["tickets: your account cannot read this"])
+    values, gaps = names(desk.run, earlier, KEYS, Shield(names=NAMES))
+    assert (values, gaps) == ({}, ["tickets: your account cannot read this"])
+    # The ticket is about somebody else now.
+    desk.answers["open", "SHOP-12"] = Found(items=[thing("SHOP-12", "x", people=MARCUS.people)])
+    assert names(desk.run, earlier, KEYS, Shield(names=NAMES)) == ({}, [])
+
+
+def test_secrets_never_come_back():
+    secret = thing("SHOP-3", "password=hunter2-Zq81xx")
+    earlier = turn(Desk(secret), says("It is <secret:1>.", "e1"))
+    assert "<secret:1>" in earlier.answer.statements[0].text
+    desk = Desk()
+    desk.answers["open", "SHOP-3"] = Found(items=[secret])
+    assert names(desk.run, earlier, KEYS, Shield(names=NAMES)) == ({}, [])
+
+
+def test_nothing_is_opened_for_an_answer_without_personal_data():
+    desk = Desk()
+    earlier = turn(Desk(ILONA), says("A customer did.", "e1"))
+    assert names(desk.run, earlier, KEYS, Shield(names=NAMES)) == ({}, []) and desk.asked == []

@@ -119,13 +119,12 @@ class Shield:
         """
         return TOKEN.sub(lambda match: self._tokenizer.original(match[0]) or match[0], text)
 
-    def translate(self, text: str, tokens: Mapping[str, str]) -> Cleared:
+    def translate(self, text: str, tokens: dict[str, str]) -> Cleared:
         """A text that another conversation cleared, with the tokens of this one.
 
         ``tokens`` has the new token of every old one that is known. The others get tokens
-        that nothing else has.
+        that nothing else has, and these are added to it.
         """
-        tokens = dict(tokens)
 
         def swap(match: re.Match[str]) -> str:
             if match[0] not in tokens:

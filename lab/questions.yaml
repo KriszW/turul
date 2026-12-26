@@ -3,6 +3,7 @@
 # ask:      the question
 # profile:  which context is used, "company" unless given
 # who:      who asks, "alice" unless given
+# follows:  the question above that it was asked after, by the same person
 # needs:    facts the answer rests on. ``in`` is "source place", or a list when any of them
 #           will do; ``says`` is text that must be in what is shown from there; ``so`` is what an
 #           answer says about it
@@ -41,6 +42,13 @@
     - {tool: state}
     - {tool: rows, table: requests, sources: [logs], about: Timeout}
 
+- ask: How do we stop that?
+  follows: Why are orders timing out since yesterday?
+  needs:
+    - in: handbook On-call handbook.md
+      says: End that session first
+      so: End the session that holds the lock. Rolling back does not release it.
+
 - ask: What is the refund deadline?
   needs:
     - in: mail mail
@@ -52,6 +60,13 @@
   lookups:
     # The mail does not have the words of the question, but it names the ticket.
     - {tool: search, about: SHOP-15}
+
+- ask: Why do we give them more than the law asks for?
+  follows: What is the refund deadline?
+  needs:
+    - in: mail mail
+      says: parcels to the islands often come late
+      so: Because parcels to the islands often come late.
 
 # Somebody who was not in that conversation.
 - ask: What is the refund deadline?

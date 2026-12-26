@@ -5,7 +5,16 @@ import os
 
 import pytest
 
-from lab.questions import Need, Question, in_the_shop, load_questions, main, score, totals
+from lab.questions import (
+    Need,
+    Question,
+    in_the_shop,
+    load_questions,
+    main,
+    measure,
+    score,
+    totals,
+)
 from tests.conftest import needs_databases
 from turul.contracts import Found, Item, Lookup
 
@@ -72,12 +81,43 @@ def test_scoring_tells_early_late_missed_and_leaked_apart():
     assert summary["complete_at_first"] == 0 and summary["unanswerable"] == 1
 
 
+def test_a_follow_up_starts_with_what_the_earlier_answer_rests_on():
+    class Desk:
+        def run(self, lookups):
+            return [
+                Found(items=[facts[key]] if (key := one.reference) in facts else [])
+                for one in lookups
+            ]
+
+    facts = {
+        name: item(name, name).model_copy(update={"open": Lookup(tool="open", reference=name)})
+        for name in ("a.md", "b.md")
+    }
+    need = Need(["orders a.md"], "a.md", "known")
+    early = Question(
+        "Why?", needs=[need], lookups=[Lookup(tool="open", reference=n) for n in facts]
+    )
+    questions = [
+        early,
+        Question("And then?", follows="Why?", needs=[need]),
+        Question("Then?", needs=[need]),
+    ]
+    found = measure(questions, lambda who, profile: Desk())
+    assert [(one.first, one.later, one.missed) for one in found] == [
+        ([], ["known"], []),
+        (["known"], [], []),
+        ([], [], ["known"]),
+    ]
+
+
 @pytest.mark.parametrize(
     "label",
     [
         "- {ask: What, need: []}",
         "- {ask: What, needs: [{in: orders a.md, says: x}]}",
         "- {ask: What, lookups: [{tool: delete}]}",
+        "- {ask: What, follows: Why}",
+        "[{ask: Why}, {ask: What, who: bob, follows: Why}]",
     ],
 )
 def test_labels_are_checked(tmp_path, label):

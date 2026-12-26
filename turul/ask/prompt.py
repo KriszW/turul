@@ -19,6 +19,10 @@ How to read it:
 - Personal data was replaced by tokens such as <person:1> or <email:2>. The same token is \
 always the same value, and the person who asks can see who it is. Use the tokens as they are, \
 in lookups as well, and never guess what they stand for.
+- "conversation" has earlier questions of the same person and their answers, the oldest \
+first. It tells you what words such as "that" or "they" in the question mean. It is not \
+evidence. Things may have changed since then, so cite what it rests on, or look it up again. \
+What it cites was opened again for you, and has its new ids. What has none could not be opened.
 - "evidence" lists what was found. "cut" means that there is more than what is shown. \
 "left_out" means that the content did not fit this time, and only its title is here.
 - "lookups" lists what was looked up before and the evidence each one found. "gaps" in there \

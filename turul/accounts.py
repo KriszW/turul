@@ -50,6 +50,10 @@ class Accounts:
         self._check_origin = check_origin
         self._client = client or http_client(verify, 15)
 
+    def derive(self, purpose: str) -> list[bytes]:
+        """Keys for something else than accounts, the current one first."""
+        return self._vault.derive(purpose)
+
     def describe(self, principal: Principal, context: Context, names: list[str]) -> list[Account]:
         """The accounts a person needs. ``names`` must already be granted to them."""
         linked = self._database.accounts(principal.owner)
