@@ -32,6 +32,7 @@ pytestmark = [
     ),
 ]
 OUTSIDE = "https://systems.test:19543"
+MAIL = "https://systems.test:19547"
 GATEWAY = "https://turul.test:19544"
 ALPINE = "alpine:3.22"
 FILES = ("deploy/compose.yaml", "tests/deploy/compose.yaml")
@@ -100,6 +101,7 @@ def deployment(tmp_path_factory, names):
     shutil.copytree(ROOT / "lab" / "context", config / "context", dirs_exist_ok=True)
     for path in config.rglob("*.yaml"):
         text = path.read_text("utf-8").replace("https://localhost:9443", OUTSIDE)
+        text = text.replace("host: localhost\n  port: 9447", "host: systems.test\n  port: 19547")
         path.write_text(text, "utf-8", newline="\n")
     everything = {
         kind: sorted(path.stem for path in (config / "context" / kind).glob("*.yaml"))
@@ -119,7 +121,9 @@ def deployment(tmp_path_factory, names):
         "TURUL_TLS": "/tls/server.pem /tls/server.key",
         "TURUL_OIDC_ISSUER": f"{OUTSIDE}/oidc",
         "TURUL_OIDC_CLIENT_ID": "turul-lab",
-        "TURUL_ALLOWED_ORIGINS": f"{OUTSIDE},https://rebound.test:3128,https://169.254.169.254",
+        "TURUL_ALLOWED_ORIGINS": ",".join(
+            (OUTSIDE, MAIL, "https://rebound.test:3128", "https://169.254.169.254")
+        ),
         "TURUL_CA_FILE": "/config/ca.pem",
     }
     settings = (folder / ".env").read_text("utf-8")
@@ -200,6 +204,18 @@ def test_people_sign_in_link_and_ask_through_the_gateway(person):
     assert "storefront" in " ".join(found["gaps"])
 
 
+def test_mail_that_does_not_come_over_http_is_read_through_the_relay(person):
+    done = person("alice").question("When does the carrier collect our parcels on Fridays?")
+    assert "15:30" in said(done)[0] and done["answer"]["gaps"] == []
+    assert {item["source"] for item in done["answer"]["citations"]} == {"suppliers"}
+
+
+def test_what_a_change_breaks_is_found_in_all_repositories(person):
+    found = person("alice").look("impact", "rules-only", reference="change 101 in orders")
+    broken = [item for item in found["items"] if item["kind"] == "impact"]
+    assert found["gaps"] == [] and any("customerId" in item["title"] for item in broken)
+
+
 def test_the_gateway_only_speaks_tls_and_says_little(trust):
     with httpx.Client(verify=trust, trust_env=False) as client:
         answer = client.get(f"{GATEWAY}/health")
@@ -235,6 +251,7 @@ def test_services_have_no_way_out_except_the_relay(deployment, service):
     ("target", "status"),
     [
         ("systems.test:19543", "200"),
+        ("systems.test:19547", "200"),
         ("systems.test:443", "403"),
         ("unlisted.test:19543", "403"),
         ("rebound.test:3128", "403"),
@@ -352,17 +369,21 @@ def test_more_workers_share_the_queue(deployment, person):
     alice = person("alice")
     try:
         deployment.compose("up", "-d", "--wait", "--no-recreate", "--scale", "worker=3")
-        assert len(deployment.compose("ps", "-q", "worker").stdout.split()) == 3
+        workers = deployment.compose("ps", "-q", "worker").stdout.split()
+        assert len(workers) == 3
         with ThreadPoolExecutor(6) as pool:
             done = [*pool.map(lambda _: alice.question(WHY), range(6))]
         assert {said(question)[0] for question in done} == {STAFF}
-        logs = deployment.compose("logs", "--no-color", "worker").stdout
-        busy = {
-            line.split("|")[0].strip()
-            for line in logs.splitlines()
-            if any(question["id"] in line for question in done)
-        }
-        assert len(busy) > 1, "several workers took part"
+        # One worker is fast enough for all of these, so each of them has to work alone once.
+        for worker in workers:
+            others = [other for other in workers if other != worker]
+            run("docker", "pause", *others)
+            try:
+                alone = alice.question(WHY)
+            finally:
+                run("docker", "unpause", *others)
+            logs = run("docker", "logs", worker)
+            assert said(alone)[0] == STAFF and alone["id"] in logs.stdout + logs.stderr
     finally:
         deployment.up()
 
@@ -459,7 +480,9 @@ def test_logs_tell_what_happened_but_not_with_what(deployment, person):
     logs = deployment.compose("logs", "--no-color").stdout
     assert "CONNECT systems.test:19543" in logs, "the relay records destinations"
     secrets = [
-        path.read_text("utf-8").strip() for path in (deployment.folder / "secrets").glob("*-*")
+        path.read_text("utf-8").strip()
+        for path in (deployment.folder / "secrets").rglob("*")
+        if path.is_file()
     ]
     for private in (
         *CANARIES.values(),

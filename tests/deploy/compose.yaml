@@ -7,6 +7,7 @@ services:
     command:
       - --host=0.0.0.0
       - --port=19543
+      - --mail-port=19547
       - --url=https://systems.test:19543
       - --cert=/tls/server.pem
       - --key=/tls/server.key
