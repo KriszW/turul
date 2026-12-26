@@ -140,7 +140,8 @@ impl KeyringStore {
     }
 
     fn read(&self, user: &str) -> Result<Option<String>> {
-        match self.entry(user)?.get_secret() {
+        let entry = self.entry(user)?;
+        match surely(|| entry.get_secret()) {
             Ok(secret) => String::from_utf8(secret).map(Some).map_err(|_| damaged()),
             Err(KeyringError::NoEntry) => Ok(None),
             Err(error) => Err(explain(&error)),
@@ -154,7 +155,8 @@ impl KeyringStore {
     }
 
     fn erase(&self, user: &str) -> Result<bool> {
-        match self.entry(user)?.delete_credential() {
+        let entry = self.entry(user)?;
+        match surely(|| entry.delete_credential()) {
             Ok(()) => Ok(true),
             Err(KeyringError::NoEntry) => Ok(false),
             Err(error) => Err(explain(&error)),
@@ -183,6 +185,19 @@ impl KeyringStore {
         }
         Ok(Some(whole))
     }
+}
+
+/// Asks again before it believes that an entry is missing. While other programs change
+/// theirs, Windows can deny for a moment that an entry exists. A person would be told to
+/// sign in again, or that there is nothing to sign out of.
+fn surely<T>(ask: impl Fn() -> keyring_core::Result<T>) -> keyring_core::Result<T> {
+    for _ in 0..2 {
+        match ask() {
+            Err(KeyringError::NoEntry) => std::thread::sleep(Duration::from_millis(100)),
+            answer => return answer,
+        }
+    }
+    ask()
 }
 
 /// `parts:set:text`, the content of a server's own entry.
@@ -421,6 +436,22 @@ mod tests {
         }
         store.save(SERVER, &session("new")).unwrap();
         assert_eq!(store.load(SERVER).unwrap(), Some(session("new")));
+    }
+
+    #[test]
+    fn an_entry_that_is_denied_for_a_moment_is_still_found() {
+        let store = mock(&Scratch::new("keyring"));
+        let deny = || {
+            let entry = store.entry(SERVER).unwrap();
+            let entry = entry.as_any().downcast_ref::<keyring_core::mock::Cred>();
+            entry.unwrap().set_error(KeyringError::NoEntry);
+        };
+        store.save(SERVER, &session("kept")).unwrap();
+        deny();
+        assert_eq!(store.load(SERVER).unwrap(), Some(session("kept")));
+        deny();
+        assert!(store.erase(SERVER).unwrap());
+        assert_eq!(store.load(SERVER).unwrap(), None);
     }
 
     #[test]
