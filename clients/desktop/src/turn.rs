@@ -112,7 +112,7 @@ impl Turn<'_> {
         }
         to_the_right(ui, 24.0, |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            let name = text.lines().next().unwrap_or_default().trim().to_owned();
+            let name = question.map_or(title, |question| question.summary().heading());
             if let Some(open) = self.app.opened(self.id)
                 && open.can_follow()
                 && Press::icon(icons::EDIT, "Change this question and ask again")

@@ -62,6 +62,8 @@ pub struct Window {
     dialog: Option<(String, Option<Id>)>,
     /// What lies on top, what had the focus before, and whether it has just been opened.
     pub over: Option<(Over, Option<Id>, bool)>,
+    /// What had the focus before something that has just been closed.
+    before: Option<Option<Id>>,
     /// The token that is being typed where the server has no sign-in page.
     token: String,
     pub wants_other_server: bool,
@@ -96,6 +98,7 @@ impl Window {
             is_back: false,
             dialog: None,
             over: None,
+            before: None,
             token: String::new(),
             wants_other_server: false,
             drawer: false,
@@ -391,12 +394,16 @@ impl Window {
 
     pub fn close_over(&mut self, ui: &Ui) {
         if let Some((_, before, _)) = self.over.take() {
-            self.give_back(ui, before);
+            self.before = Some(before);
+            ui.ctx().request_repaint();
         }
     }
 
     fn over(&mut self, ui: &Ui, acts: &mut Vec<Act>) {
         let Some((over, _, is_new)) = &mut self.over else {
+            if let Some(before) = self.before.take() {
+                self.give_back_after(ui, before);
+            }
             return;
         };
         let is_new = std::mem::take(is_new);
@@ -430,14 +437,17 @@ impl Window {
                 ui.ctx().request_repaint();
             }
             self.dialog = Some((name, before));
-        } else if let Some((_, Some(id))) = self.dialog.take() {
-            // A part that has opened in the meantime has given the focus to its own control.
-            kit::drop_lost_focus(ui.ctx());
-            ui.memory_mut(|memory| {
-                if memory.focused().is_none() {
-                    memory.request_focus(id);
-                }
-            });
+        } else if let Some((_, before)) = self.dialog.take() {
+            self.give_back_after(ui, before);
+        }
+    }
+
+    /// Gives the focus back when what lay on top is gone. No control can have it before
+    /// that. A part that has opened in the meantime has given it to its own control.
+    fn give_back_after(&mut self, ui: &Ui, before: Option<Id>) {
+        kit::drop_lost_focus(ui.ctx());
+        if !self.fresh && ui.memory(|memory| memory.focused().is_none()) {
+            self.give_back(ui, before);
         }
     }
 
