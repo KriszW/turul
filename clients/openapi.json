@@ -816,6 +816,66 @@
         "title": "JobState",
         "type": "string"
       },
+      "LookedUp": {
+        "additionalProperties": false,
+        "description": "Something that was looked up for a question, without personal data.",
+        "properties": {
+          "about": {
+            "default": "",
+            "title": "About",
+            "type": "string"
+          },
+          "done": {
+            "default": false,
+            "title": "Done",
+            "type": "boolean"
+          },
+          "found": {
+            "items": {
+              "pattern": "^e[1-9]\\d{0,4}$",
+              "type": "string"
+            },
+            "title": "Found",
+            "type": "array"
+          },
+          "gaps": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Gaps",
+            "type": "array"
+          },
+          "more": {
+            "default": false,
+            "title": "More",
+            "type": "boolean"
+          },
+          "step": {
+            "title": "Step",
+            "type": "integer"
+          },
+          "tool": {
+            "enum": [
+              "search",
+              "files",
+              "open",
+              "related",
+              "impact",
+              "history",
+              "state",
+              "rows"
+            ],
+            "title": "Tool",
+            "type": "string"
+          }
+        },
+        "required": [
+          "step",
+          "tool"
+        ],
+        "title": "LookedUp",
+        "type": "object"
+      },
       "Lookup": {
         "additionalProperties": false,
         "description": "One thing to look up. Models, coding agents and people all use this fixed list.\n\n- ``search``: passages, tickets and similar things about ``about``.\n- ``files``: files whose path matches ``about``, such as ``*.sql``.\n- ``open``: the thing named by ``reference``, from line ``first`` to ``last`` or only the\n  parts that have ``about``. ``revision`` opens a file as it was then.\n- ``related``: what calls, uses, sends or receives the name in ``about``. Without a name,\n  what connects the source with others.\n- ``impact``: what the change in ``reference`` breaks in all repositories, such as\n  ``change 102`` or ``commit 1a2b3c4 in ledger``. Changes after a comma are deployed\n  together with the first one. ``revision`` is what the first one is compared with.\n- ``history``: commits, by ``about`` or for the path in ``reference``.\n- ``state``: how builds, deployments, workloads and similar things are now.\n- ``rows``: rows of ``table`` that match ``filters`` and have ``about``, or their number by\n  ``group``.",
@@ -1168,6 +1228,13 @@
             "format": "uuid",
             "title": "Id",
             "type": "string"
+          },
+          "looked_up": {
+            "items": {
+              "$ref": "#/components/schemas/LookedUp"
+            },
+            "title": "Looked Up",
+            "type": "array"
           },
           "profile": {
             "pattern": "^[a-z][a-z0-9-]{0,47}$",

@@ -174,6 +174,11 @@ class Evidence:
     def item(self, name: str) -> Item:
         return self._pieces[name].item
 
+    def called(self, reference: str) -> str:
+        """What people call this. It is only something else for the id of a piece."""
+        piece = self._pieces.get(reference.strip())
+        return (piece.item.place or piece.item.title) if piece else reference
+
     # --- opening ------------------------------------------------------------------------
 
     def order(self, lookup: Lookup) -> Lookup:

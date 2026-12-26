@@ -17,6 +17,7 @@ from psycopg_pool import ConnectionPool
 from ..contracts import (
     Answer,
     JobState,
+    LookedUp,
     Question,
     QuestionRequest,
     QuestionSummary,
@@ -145,6 +146,9 @@ MIGRATIONS = [
     alter table jobs drop column kind;
     alter table jobs drop column pins;
     alter table jobs alter column conversation set not null;
+    """,
+    """
+    alter table jobs add column looked_up jsonb not null default '[]';
     """,
 ]
 # What one person can have waiting or running, so nobody can fill the queue alone.
@@ -352,6 +356,7 @@ class Database:
             request=QuestionRequest.model_validate(row["request"]),
             workspace_revision=row["workspace_revision"],
             progress=row["progress"] if row["state"] in ("queued", "running") else "",
+            looked_up=[LookedUp.model_validate(item) for item in row["looked_up"]],
             answer=Answer.model_validate(row["result"]) if row["result"] else None,
         )
 
@@ -477,12 +482,27 @@ class Database:
             == 1
         )
 
-    def report(self, claim: Claim, progress: str, contributors: dict[str, str]) -> None:
-        """Say what is happening now. Only who can read ``contributors`` may see it."""
+    def report(
+        self,
+        claim: Claim,
+        progress: str,
+        contributors: dict[str, str],
+        looked_up: Sequence[LookedUp] = (),
+    ) -> None:
+        """Say what is happening now, and all that was looked up for it.
+
+        Only who can read ``contributors`` may see it.
+        """
         self._run(
-            """update jobs set progress = %s, contributors = %s
+            """update jobs set progress = %s, contributors = %s, looked_up = %s
                where id = %s and claim = %s and state = 'running'""",
-            (progress, Jsonb(contributors), claim.id, claim.token),
+            (
+                storable(progress),
+                Jsonb(contributors),
+                Jsonb(storable([item.model_dump(mode="json") for item in looked_up])),
+                claim.id,
+                claim.token,
+            ),
         )
 
     def release(self, claim: Claim) -> None:

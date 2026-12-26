@@ -244,6 +244,24 @@ answers! {
         #[serde(default)]
         lookups: Vec<Lookup>,
     }
+    /// Something that was looked up for a question, without personal data.
+    LookedUp {
+        /// The request to a model that it was for.
+        step: u64,
+        tool: Tool,
+        #[serde(default)]
+        about: Text,
+        /// False while it is still being looked up.
+        #[serde(default)]
+        done: bool,
+        #[serde(default)]
+        found: Vec<Text>,
+        /// There were more matches than these.
+        #[serde(default)]
+        more: bool,
+        #[serde(default)]
+        gaps: Vec<Text>,
+    }
     /// One thing an answer says, and the evidence that says so.
     Statement { text: Text, evidence: Vec<Text> }
     /// Evidence that the model was given, without personal data.
@@ -315,6 +333,9 @@ answers! {
         /// What is being done right now.
         #[serde(default)]
         progress: Text,
+        /// Everything that was looked up so far, in order.
+        #[serde(default)]
+        looked_up: Vec<LookedUp>,
         #[serde(default)]
         answer: Option<Answer>,
     }

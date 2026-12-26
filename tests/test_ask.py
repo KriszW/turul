@@ -172,7 +172,7 @@ def test_everything_that_evidence_is_from_is_reported_before_a_model_reads_it():
     link = thing("src/a.py", source="orders", kind="relationship", also=["orders", "ledger"])
     desk.answers["search", "more"] = Found(items=[link])
     found = ask(desk, model, report=lambda *news: seen.append((*news, len(model.seen))))
-    assert [(sources, requests) for _, sources, requests in seen[1:]] == [
+    assert [(sources, requests) for _, sources, _, requests in seen[1:]] == [
         (set(), 0),
         ({"tickets"}, 0),
         ({"tickets"}, 1),
@@ -180,6 +180,45 @@ def test_everything_that_evidence_is_from_is_reported_before_a_model_reads_it():
     ]
     assert seen[3][0] == "search more"
     assert found.sources == {"tickets", "orders", "ledger"}
+
+
+def test_every_lookup_can_be_followed_and_has_no_personal_data():
+    ticket = thing("SHOP-12", "Reported by Ilona Varga", people=[person("Ilona Varga")])
+    desk = Desk(ticket)
+    desk.answers["search", "mail of Ilona Varga"] = Found(items=[thing("mail 1")], cut=True)
+    desk.answers["open", "SHOP-12"] = Found(gaps=["tickets: Ilona Varga locked it"])
+    model = Model(
+        wants(
+            {"about": "mail of <person:1>"},
+            {"tool": "open", "reference": "e1"},
+            {"tool": "open", "reference": "e7"},
+            {"about": QUESTION},
+        ),
+        {"answer": [says("Yes.", "e2")]},
+    )
+    seen = []
+    ask(desk, model, report=lambda *news: seen.append(news))
+    assert [progress for progress, _, _ in seen] == [
+        "Looking at the sources",
+        f"search {QUESTION}",
+        "Reading what was found",
+        "search mail of <person:1>; open SHOP-12",
+        "Reading what was found",
+    ]
+    assert seen[0][2] == []
+    [first] = seen[1][2]
+    assert (first.step, first.tool, first.about, first.done) == (1, "search", QUESTION, False)
+    [first] = seen[2][2]
+    assert (first.done, first.found) == (True, ["e1"])
+    # While it is looked up, only what cannot be done at all has ended already.
+    assert [item.done for item in seen[3][2]] == [True, False, False, True]
+    # What was done before is not told again.
+    _, mail, opened, unknown = seen[4][2]
+    assert (mail.about, mail.found, mail.more) == ("mail of <person:1>", ["e2"], True)
+    # An id means nothing to a person, so it is told what it stands for.
+    assert (opened.about, opened.gaps) == ("SHOP-12", ["tickets: <person:1> locked it"])
+    assert (unknown.about, unknown.gaps) == ("e7", ["there is no evidence e7"])
+    assert all(item.done for item in seen[4][2])
 
 
 # --- looking further --------------------------------------------------------------------

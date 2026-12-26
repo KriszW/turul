@@ -9,10 +9,10 @@ from typing import Any, get_args
 
 from pydantic import ValidationError
 
-from ..contracts import Answer, Condition, Lookup, Shown, Source, Statement, Tool
+from ..contracts import Answer, Condition, LookedUp, Lookup, Shown, Source, Statement, Tool
 from ..errors import Invalid
 from ..inference import Gateway, Malformed
-from ..privacy import Payload, Shield
+from ..privacy import Cleared, Payload, Shield
 from ..providers.sdk import iso
 from .desk import Finder, opening
 from .evidence import Clearing, Evidence, Seen, citation
@@ -28,9 +28,13 @@ TABLES = 50
 FIELDS = 40
 GAPS = 20
 GAP = 300
+# What is told about a lookup while it is being done.
+WORDING = 100
 # The words of the contract. Everything else has to be cleared.
 WORDS = frozenset([*get_args(Tool), *get_args(Condition.model_fields["op"].annotation)])
 INSTRUCTIONS = SYSTEM.format(most=LOOKUPS)
+# What is being done, where the evidence is from so far, and what was looked up for it.
+Report = Callable[[str, set[str], list[LookedUp]], None]
 
 
 @dataclass
@@ -46,6 +50,7 @@ class Asked:
     repeated: bool = False
     # What the desk is asked. None if it was not a lookup that can be carried out.
     order: Lookup | None = None
+    done: bool = False
 
 
 @dataclass(frozen=True)
@@ -87,13 +92,12 @@ class Engine:
         model: str,
         shield: Shield,
         most: int,
-        report: Callable[[str, set[str]], None] = lambda progress, sources: None,
+        report: Report = lambda progress, sources, looked_up: None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ):
         """``most`` is how many characters one request may have.
 
-        ``report`` learns what is being done and where the evidence is from so far. It always
-        runs before a model is shown anything new.
+        ``report`` always runs before a model is shown anything new.
         """
         self._desk = desk
         self._gateway = gateway
@@ -121,7 +125,7 @@ class Engine:
     ) -> Outcome:
         """``turns`` are the earlier answers that the question follows, and ``keys`` those of
         their fingerprints. ``gaps`` are what is known to be missing already."""
-        self._report("Looking at the sources", set())
+        self._report("Looking at the sources", set(), [])
         self._sources, problems = self._desk.sources()
         self._gaps.update(dict.fromkeys([*gaps, *problems]))
         recall = Recall(turns, keys, self._shield, self._clear)
@@ -136,7 +140,7 @@ class Engine:
             left = STEPS - number
             payload, seen = self._clear.settle(lambda left=left: self._payload(question, left))
             self._evidence.told(seen)
-            self._report("Reading what was found", self._evidence.sources())
+            self._tell(lambda: "Reading what was found")
             sent.append(payload.text)
             step = self._ask(number, payload)
             wanted = self._wanted(step.lookups, number + 1)
@@ -162,13 +166,13 @@ class Engine:
                 gaps = [
                     f"{'.'.join(map(str, item['loc']))}: {item['msg']}" for item in error.errors()
                 ]
-                found.append(Asked(step, Lookup(tool=wanted.tool), gaps=gaps[:3]))
+                found.append(Asked(step, Lookup(tool=wanted.tool), gaps=gaps[:3], done=True))
                 continue
             asked = Asked(step, lookup)
             try:
                 asked.order = self._evidence.order(lookup)
             except Invalid as error:
-                asked.gaps = [error.message]
+                asked.gaps, asked.done = [error.message], True
             asked.repeated = asked.order is not None and _key(asked.order) in self._done
             found.append(asked)
         return found
@@ -185,15 +189,18 @@ class Engine:
             else:
                 fresh[key] = item
         orders = [item.order for item in fresh.values() if item.order]
+        self._history += asked
         if orders:
-            progress = self._clear.settle(
-                lambda: "; ".join(self._summary(item.lookup) for item in fresh.values())
+            self._tell(
+                lambda: "; ".join(
+                    f"{item.lookup.tool} {self._words(item.lookup).text}".strip()
+                    for item in fresh.values()
+                )
             )
-            self._report(progress[:300], self._evidence.sources())
         answers = self._desk.run(orders)
         found = self._evidence.add(answers, step)
         for (key, item), answer, names in zip(fresh.items(), answers, found, strict=True):
-            item.found, item.gaps, item.more = names, answer.gaps, answer.cut
+            item.found, item.gaps, item.more, item.done = names, answer.gaps, answer.cut, True
             # Something that could not be read may be there the next time.
             if not answer.gaps or answer.mistaken:
                 self._done[key] = names
@@ -204,11 +211,32 @@ class Engine:
                 item.found = self._done.get(_key(item.order), [])
                 self._evidence.again(item.found, step)
         self._gaps.update(dict.fromkeys(self._desk.gaps))
-        self._history += asked
 
-    def _summary(self, lookup: Lookup) -> str:
-        words = lookup.about or lookup.reference or lookup.table
-        return f"{lookup.tool} {self._clear.text(words).cut(100).text}".strip()
+    def _tell(self, progress: Callable[[], str]) -> None:
+        """Report where this is. All of it is cleared again with what is known by now."""
+        words, looked_up = self._clear.settle(
+            lambda: (
+                progress(),
+                [self._looked_up(item) for item in self._history if not item.repeated],
+            )
+        )
+        self._report(words[:GAP], self._evidence.sources(), looked_up)
+
+    def _looked_up(self, asked: Asked) -> LookedUp:
+        return LookedUp(
+            step=asked.step,
+            tool=asked.lookup.tool,
+            about=self._words(asked.lookup).text,
+            done=asked.done,
+            found=asked.found,
+            more=asked.more,
+            gaps=[self._clear.text(gap).cut(GAP).text for gap in asked.gaps[:GAPS]],
+        )
+
+    def _words(self, lookup: Lookup) -> Cleared:
+        reference = self._evidence.called(lookup.reference)
+        words = lookup.about or reference or lookup.table
+        return self._clear.text(words).cut(WORDING)
 
     # --- asking -------------------------------------------------------------------------
 

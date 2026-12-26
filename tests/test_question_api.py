@@ -45,6 +45,9 @@ def test_a_question_from_asking_to_the_answer(api):
     done = api.get(f"/v1/questions/{asked['id']}").json()
     assert (done["state"], done["failure"], done["progress"]) == ("completed", None, "")
     assert done["answer"]["statements"][0]["text"] == STAFF
+    first = done["looked_up"][0]
+    assert (first["tool"], first["about"], first["done"]) == ("search", WHY, True)
+    assert "e1" in first["found"] and first["gaps"] == []
     cited = {item["id"] for item in done["answer"]["citations"]}
     assert set(done["answer"]["statements"][0]["evidence"]) <= cited
     [row] = api.get("/v1/questions").json()["questions"]

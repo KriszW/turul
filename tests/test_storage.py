@@ -17,6 +17,7 @@ from turul.contracts import (
     BearerCredential,
     Citation,
     JobState,
+    LookedUp,
     QuestionRequest,
     Statement,
 )
@@ -52,9 +53,13 @@ def test_an_answer_is_published_once_with_what_it_was_derived_from(database):
     claim = database.claim(LEASE)
     assert claim.id == question and claim.identity == {"subject": "alice"}
     assert database.claim(LEASE) is None
-    database.report(claim, "search: order cancel", {"orders": "binding"})
+    looked_up = LookedUp(step=1, tool="search", about="order\0cancel", found=["e1"])
+    database.report(claim, "search: order\0cancel", {"orders": "binding"}, [looked_up])
     waiting = database.question("alice", question)
-    assert (waiting.state, waiting.progress) == ("running", "search: order cancel")
+    assert (waiting.state, waiting.progress) == ("running", "search: order\ufffdcancel")
+    # PostgreSQL cannot store the character that a model or a source may have had there.
+    kept = looked_up.model_copy(update={"about": "order\ufffdcancel"})
+    assert waiting.looked_up == [kept]
     assert database.contributors("alice", [question]) == {question: {"orders": "binding"}}
     assert database.contributors("bob", [question]) == {}
 
@@ -62,12 +67,13 @@ def test_an_answer_is_published_once_with_what_it_was_derived_from(database):
     assert not database.finish(claim, JobState.failed, failure="late")
     done = database.question("alice", question)
     assert (done.state, done.progress, done.statements) == ("completed", "", 1)
-    assert (done.title, done.answer) == (WHO, ANSWER)
+    assert (done.title, done.answer, done.looked_up) == (WHO, ANSWER, [kept])
     assert database.artifact("alice", question) == claim.token
     with pytest.raises(NotFound):
         database.artifact("bob", question)
     database.report(claim, "too late", {})
     assert database.contributors("alice", [question]) == {question: {"orders": "binding"}}
+    assert database.question("alice", question).looked_up == [kept]
 
 
 def test_a_question_without_an_answer_names_no_artifact(database):
@@ -293,7 +299,8 @@ def test_reviews_of_an_older_version_are_removed_and_questions_and_usage_stay(em
         database.check()
         [kept] = database.questions("alice", 5)
         assert (kept.id, kept.title, kept.statements) == (asked, WHO, 1)
-        assert database.question("alice", asked).answer == ANSWER
+        old = database.question("alice", asked)
+        assert (old.answer, old.looked_up) == (ANSWER, [])
         with pytest.raises(NotFound):
             database.question("alice", review)
         # What was spent is never forgotten.

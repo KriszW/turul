@@ -16,7 +16,7 @@ from .ask import record
 from .ask.desk import Desk
 from .ask.engine import Engine
 from .ask.recall import Turn, purpose, said
-from .contracts import Answer, Credential, JobState
+from .contracts import Answer, Credential, JobState, LookedUp
 from .errors import Conflict, Denied, Expired, Invalid, NotFound, TurulError
 from .identity import Principal
 from .inference import Gateway, Ledger, ModelAdapter
@@ -221,9 +221,9 @@ class Worker:
         turns, contributors, gaps = self._earlier(claim, principal)
         keys = self._accounts.derive(purpose(claim.owner, claim.conversation))
 
-        def report(progress: str, sources: set[str]) -> None:
+        def report(progress: str, sources: set[str], looked_up: list[LookedUp]) -> None:
             contributors.update({source: context.binding(source) for source in sources})
-            self._database.report(claim, progress, contributors)
+            self._database.report(claim, progress, contributors, looked_up)
 
         def allow() -> None:
             self._gate.allow(principal, context, profile, contributors)

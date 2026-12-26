@@ -444,6 +444,22 @@ class Answer(Contract):
     asked: str
 
 
+class LookedUp(Contract):
+    """Something that was looked up for a question, without personal data."""
+
+    # The request to a model that it was for.
+    step: int
+    tool: Tool
+    # What was searched for or opened.
+    about: str = ""
+    # False while it is still being looked up.
+    done: bool = False
+    found: list[EvidenceId] = Field(default_factory=list)
+    # There were more matches than these.
+    more: bool = False
+    gaps: list[str] = Field(default_factory=list)
+
+
 class QuestionSummary(Contract):
     id: UUID
     # The first question of the conversation.
@@ -465,6 +481,8 @@ class Question(QuestionSummary):
     workspace_revision: str
     # What is being looked up now.
     progress: str = ""
+    # Everything that was looked up so far, in order. It stays when the question has ended.
+    looked_up: list[LookedUp] = Field(default_factory=list)
     answer: Answer | None = None
 
 

@@ -305,7 +305,7 @@ macro_rules! answers {
 
 answers! {
     Account, AccountSignIn, Answer, Citation, Condition, Detail, ErrorBody, ErrorResponse, Found,
-    Handed, Health, Item, JobState, Lookup, Me, ModelSummary, NameReport, ProfileSummary, Question,
+    Handed, Health, Item, JobState, LookedUp, Lookup, Me, ModelSummary, NameReport, ProfileSummary, Question,
     QuestionPage, QuestionRequest, QuestionSummary, SentReport, Shown, ShownReport, SignIn, Source,
     SourceReport, SourceTable, Statement, Told, UsageReport, UsageRow, UsageTotal,
 }

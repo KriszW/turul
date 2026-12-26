@@ -119,15 +119,27 @@ def test_progress_is_visible_while_a_question_is_answered(lab):
     def look():
         found = lab.database.question(lab.alice.owner, question)
         sources = lab.database.contributors(lab.alice.owner, [question])[question]
-        seen.append((found.state, found.progress, set(sources)))
+        seen.append((found.state, found.progress, set(sources), found.looked_up))
 
     lab.hook = look
     assert lab.worker.run_once()
-    assert [(state, progress) for state, progress, _ in seen] == [
+    assert [(state, progress) for state, progress, *_ in seen] == [
         ("running", "Reading what was found")
     ] * 2
     # It grows with the evidence, and always covers what the model is about to read.
     assert seen[0][2] and seen[0][2] <= seen[1][2]
+    first, second = seen[0][3], seen[1][3]
+    assert first and all(item.done and item.step == 1 for item in first)
+    assert second[: len(first)] == first and {item.step for item in second} == {1, 2}
+    # How the answer came about can still be read when it is there.
+    done = lab.database.question(lab.alice.owner, question)
+    assert (done.state, done.progress, done.looked_up) == ("completed", "", second)
+
+
+def test_what_was_looked_up_stays_when_no_answer_comes(lab):
+    lab.sim.model["mode"] = "refuse"
+    failed = lab.ask(WHY)
+    assert failed.state == "failed" and failed.looked_up and failed.looked_up[0].found
 
 
 # --- questions that follow others -------------------------------------------------------
