@@ -283,6 +283,8 @@ def test_containers_are_confined_and_carry_no_secrets(deployment):
         if any((item["HostConfig"]["PortBindings"] or {}).values())
     }
     assert published == {"gateway", "outside"}
+    # Otherwise "up --wait" returns before anybody can connect.
+    assert containers["gateway"]["State"]["Health"]["Status"] == "healthy"
     values = [
         path.read_text("utf-8").strip()
         for path in (deployment.folder / "secrets").rglob("*")
