@@ -31,6 +31,8 @@ def test_the_lab_context_composes_and_has_a_stable_revision(folder):
     assert set(context.profiles) == names
     assert "orders" in context.profile_providers("backend")
     assert context.profile_models("operations") == ["primary", "personal", "second"]
+    models = {name: profile.model for name, profile in context.profiles.items()}
+    assert models["operations"] == "personal" and models["rules-only"] is None
     assert load_context(folder, allow, production=True).revision == context.revision
     marker = folder / "profiles" / "frontend.yaml"
     marker.write_text(marker.read_text("utf-8") + "exclude: ['vendor/**']\n", "utf-8")
@@ -62,6 +64,7 @@ def test_a_document_provider_adds_its_source_to_the_required_grants(folder):
         ("profiles/backend.yaml", "source: orders\ncontext: [shipping]\n", "does not supply"),
         ("profiles/backend.yaml", "source: orders\nrelated: [orders]\n", "twice"),
         ("profiles/backend.yaml", "source: orders\nreviewers: [nobody]\n", "unknown model"),
+        ("profiles/backend.yaml", "source: orders\nmodel: nobody\n", "unknown model"),
         ("profiles/backend.yaml", "source: orders\nallow: everything\n", "allow"),
         ("providers/docs.yaml", "kind: markdown\noptions: {source: tickets}\n", "unknown source"),
         ("models/orders.yaml", "sdk: anthropic\nmodel: x\n", "both a provider and a model"),

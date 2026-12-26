@@ -4,3 +4,4 @@ related: [orders]
 context: [tickets, pipelines]
 reviewers: [primary]
 verifier: second
+model: primary

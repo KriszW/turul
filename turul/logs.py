@@ -12,7 +12,7 @@ import sys
 from datetime import UTC, datetime
 
 FIELDS = (
-    "review",
+    "job",
     "state",
     "code",
     "kind",

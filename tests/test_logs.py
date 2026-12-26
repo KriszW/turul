@@ -14,9 +14,9 @@ def line(name, message, *arguments, error=None, **extra):
 
 
 def test_only_listed_fields_are_written():
-    found = line("turul.worker", "review finished", review="r1", token="secret", body="class X")
-    assert found["message"] == "review finished" and found["review"] == "r1"
-    assert set(found) == {"time", "level", "logger", "message", "review"}
+    found = line("turul.worker", "review finished", job="r1", token="secret", body="class X")
+    assert found["message"] == "review finished" and found["job"] == "r1"
+    assert set(found) == {"time", "level", "logger", "message", "job"}
 
 
 def test_library_messages_are_withheld():

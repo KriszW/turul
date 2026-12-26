@@ -61,6 +61,8 @@ class ProfileFile(Contract):
     context: list[Slug] = Field(default_factory=list, max_length=20)
     reviewers: list[Slug] = Field(default_factory=list, max_length=5)
     verifier: Slug | None = None
+    # Answers questions. Without one the profile only finds things.
+    model: Slug | None = None
     exclude: list[str] = Field(default_factory=list, max_length=100)
 
 
@@ -106,6 +108,11 @@ class Context(Contract):
         profile = self.profiles[name]
         names = [*profile.reviewers, *([profile.verifier] if profile.verifier else [])]
         return list(dict.fromkeys(names))
+
+    @property
+    def names(self) -> list[str]:
+        """The operator's own words, which are never personal data."""
+        return [self.workspace.name, *self.providers, *self.models, *self.profiles]
 
 
 class _Loader(yaml.SafeLoader):
@@ -255,6 +262,6 @@ def _check_profile(
             backing not in providers or not issubclass(providers[backing].adapter, SourceProvider)
         ):
             raise Invalid(f"{where}: '{name}' refers to an unknown source")
-    for name in [*profile.reviewers, *([profile.verifier] if profile.verifier else [])]:
+    for name in filter(None, [*profile.reviewers, profile.verifier, profile.model]):
         if name not in models:
             raise Invalid(f"{where}: unknown model '{name}'")

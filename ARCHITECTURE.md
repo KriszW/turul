@@ -228,7 +228,10 @@ sends text that has passed the PII tokenizer (D59):
   request lookups from a fixed list, inside the profile and with the access of the
   person who asked. It cannot write queries, open addresses or change anything.
 
-## Questions and context packs (target)
+## Questions and context packs
+
+The worker answers questions as described here. The API, the clients and context packs do
+not offer them yet.
 
 1. Authorize the person and the profile. Refresh the index with their account.
 2. Give the model the question, the conversation and the first evidence found.
@@ -283,8 +286,9 @@ truncation, quality reduction or interruption. Technical model limits still appl
 ## Storage and recovery
 
 PostgreSQL owns transactional job state, publication, review results and
-usage. The initial worker queue uses `FOR UPDATE SKIP LOCKED`; a separate
-broker is not required. MongoDB stores heterogeneous, expiring graph artifacts
+usage. Questions and reviews are rows of one `jobs` table. The worker queue uses
+`FOR UPDATE SKIP LOCKED`, and whoever has the fewest jobs running is next (D73); a
+separate broker is not required. MongoDB stores heterogeneous, expiring graph artifacts
 under an owner and snapshot key. Write artifacts before publishing the result;
 an interrupted write must not expose a partial graph. Expire orphan artifacts.
 Bound the lifetime of claims, and do not silently repeat potentially paid work.
@@ -296,7 +300,7 @@ Uncommitted files are the exception: they exist nowhere else and
 stay with their review until it expires (D35). The index holds repository files and
 documents (D61), so its database needs the same protection as the repositories.
 Tickets, mail, logs and telemetry stay live, except for the tokenized excerpts that
-are kept with an answer until it expires (D66, target).
+are kept with an answer until it expires (D66).
 
 ## Validation strategy
 

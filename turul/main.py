@@ -78,7 +78,9 @@ def _open(settings: Settings) -> Parts:
     context, vault, grants = _configured(settings)
     retention = timedelta(days=settings.retention_days)
     store = Artifacts(settings.mongo.get_secret_value(), retention=retention)
-    database = Database(settings.postgres.get_secret_value(), retention)
+    # Every job looks up several things at once.
+    size = 8 + 2 * settings.worker_jobs
+    database = Database(settings.postgres.get_secret_value(), retention, size)
     try:
         database.open()
         database.check()
@@ -208,6 +210,7 @@ def _work(parts: Parts) -> None:
         parts.accounts,
         partial(open_model, settings),
         timedelta(seconds=settings.lease_seconds),
+        jobs=settings.worker_jobs,
     )
     for name in STOP_SIGNALS:
         signal.signal(name, lambda *_: worker.stopping.set())

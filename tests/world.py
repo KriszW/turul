@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from lab.world import SERVICES, Shelf, World, copy_context
 from tests.models import KEY, claude
-from turul.contracts import ReviewRequest
+from turul.contracts import QuestionRequest, ReviewRequest
+from turul.storage.artifacts import KINDS
 from turul.worker import Worker
 
 __all__ = ["SERVICES", "Lab", "Shelf", "World", "copy_context"]
@@ -65,12 +66,31 @@ class Lab:
     def get(self, review):
         return self.database.get(self.alice.owner, review)
 
+    def submit_question(self, question, profile="company", person=None, **values):
+        person = person or self.alice
+        return self.database.submit(
+            person.owner,
+            person.model_dump(mode="json"),
+            QuestionRequest(profile=profile, question=question, **values),
+            question,
+            self.world.context.revision,
+        )
+
+    def ask(self, question, profile="company", person=None, **values):
+        person = person or self.alice
+        found = self.submit_question(question, profile, person, **values)
+        assert self.worker.run_once()
+        return self.database.question(person.owner, found)
+
+    def kept(self, question, kind, person=None):
+        """What is stored with an answer."""
+        owner = (person or self.alice).owner
+        artifact = self.database.artifact(owner, question, "question")
+        return self.artifacts.read(owner, artifact, kind)[0]
+
     def model_requests(self):
         return [r for r in self.sim.requests if r.path.startswith("/anthropic")]
 
     def stored(self):
         """How many artifacts of any kind exist, published or not."""
-        return sum(
-            self.artifacts._db[name].count_documents({})
-            for name in ("manifests", "nodes", "edges", "changes", "evidence")
-        )
+        return sum(self.artifacts._db[name].count_documents({}) for name in ("manifests", *KINDS))

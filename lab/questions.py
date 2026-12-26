@@ -22,37 +22,14 @@ from typing import Any
 from uuid import uuid4
 
 import psycopg
-import yaml
 
 from turul.ask.desk import Desk, opening
-from turul.contracts import Found, Item, Lookup
+from turul.contracts import Found, Item
 from turul.storage import Database, Files, migrate
 
+from .labels import QUESTIONS, Need, Question, load_questions
 from .simulator import Simulator
 from .world import BASE, World
-
-QUESTIONS = Path(__file__).with_name("questions.yaml")
-
-
-@dataclass
-class Need:
-    places: list[str]
-    says: str
-    so: str
-
-    def met(self, item: Item) -> bool:
-        place = f"{item.source} {item.place}"
-        return any(map(place.startswith, self.places)) and self.says in _one_line(shown(item))
-
-
-@dataclass
-class Question:
-    ask: str
-    profile: str = "company"
-    who: str = "alice"
-    needs: list[Need] = field(default_factory=list)
-    lookups: list[Lookup] = field(default_factory=list)
-    never: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -71,19 +48,6 @@ class Score:
     size: int = 0
 
 
-def load_questions(path: Path = QUESTIONS) -> list[Question]:
-    found = []
-    for item in yaml.safe_load(path.read_text("utf-8")):
-        needs = [
-            Need([need["in"]] if isinstance(need["in"], str) else need["in"], need["says"], so)
-            for need in item.pop("needs", [])
-            if (so := need["so"])
-        ]
-        lookups = [Lookup.model_validate(lookup) for lookup in item.pop("lookups", [])]
-        found.append(Question(needs=needs, lookups=lookups, **item))
-    return found
-
-
 def shown(item: Item) -> str:
     """All the text of an item."""
     parts = [item.title, item.place, item.text]
@@ -92,8 +56,8 @@ def shown(item: Item) -> str:
     return "\n".join(parts)
 
 
-def _one_line(text: str) -> str:
-    return " ".join(text.split())
+def _met(need: Need, item: Item) -> bool:
+    return need.met(item.source, item.place, shown(item))
 
 
 def score(question: Question, first: list[Found], later: list[Found]) -> Score:
@@ -101,9 +65,9 @@ def score(question: Question, first: list[Found], later: list[Found]) -> Score:
     early = [item for found in first for item in found.items]
     late = [item for found in later for item in found.items]
     for need in question.needs:
-        if any(need.met(item) for item in early):
+        if any(_met(need, item) for item in early):
             result.first.append(need.so)
-        elif any(need.met(item) for item in late):
+        elif any(_met(need, item) for item in late):
             result.later.append(need.so)
         else:
             result.missed.append(need.so)

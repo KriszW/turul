@@ -84,5 +84,13 @@ def test_mistakes_name_the_variable_and_never_the_value():
         Settings.from_env({k: v for k, v in BASE.items() if k != "TURUL_CONTEXT"})
 
 
+def test_the_number_of_jobs_at_once_is_limited():
+    assert Settings.from_env(BASE | {"TURUL_WORKER_JOBS": ""}).worker_jobs == 4
+    assert Settings.from_env(BASE | {"TURUL_WORKER_JOBS": "1"}).worker_jobs == 1
+    for wrong in ("0", "33", "many"):
+        with pytest.raises(Invalid, match="TURUL_WORKER_JOBS"):
+            Settings.from_env(BASE | {"TURUL_WORKER_JOBS": wrong})
+
+
 def test_connection_strings_are_not_shown_in_representations():
     assert "u:p@db" not in repr(Settings.from_env(BASE))

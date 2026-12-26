@@ -445,7 +445,11 @@ class Database:
     # --- worker ---------------------------------------------------------------
 
     def claim(self, lease: timedelta) -> Claim | None:
-        """Lease the oldest queued job, after settling abandoned ones."""
+        """Lease a queued job, after settling abandoned ones.
+
+        The oldest one of whoever has the fewest running, so that nobody waits for all the
+        jobs of somebody else.
+        """
         with self.connection() as connection:
             connection.execute(
                 """update jobs set
@@ -472,7 +476,10 @@ class Database:
                    from principals
                    where principals.job_id = jobs.id and jobs.id =
                      (select id from jobs where state = 'queued' and expires_at > now()
-                      order by created_at limit 1 for update skip locked)
+                      order by (select count(*) from jobs as others
+                                where others.owner = jobs.owner and others.state = 'running'),
+                               created_at
+                      limit 1 for update skip locked)
                    returning jobs.*, principals.identity""",
                 (lease,),
             ).fetchone()

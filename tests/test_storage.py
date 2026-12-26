@@ -260,6 +260,14 @@ def test_questions_are_jobs_of_their_own_kind(database):
     ]
 
 
+def test_nobody_waits_for_all_the_questions_of_somebody_else(database):
+    many = [ask(database) for _ in range(3)]
+    one = ask(database, owner="bob")
+    order = [database.claim(LEASE).id for _ in range(4)]
+    # Whoever has the fewest running is next, and the oldest question among equals.
+    assert order == [many[0], one, many[1], many[2]]
+
+
 def test_an_answer_is_published_with_what_it_was_derived_from(database):
     question = ask(database)
     claim = database.claim(LEASE)

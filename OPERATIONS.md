@@ -124,12 +124,12 @@ tested against the real service.
 | --- | --- |
 | Change definitions | Edit `config/context`, run `check`, then `docker compose restart api worker`. |
 | Change grants | Edit `config/grants.yaml`. It is read for every decision, so it works at once. |
-| Run more reviews at once | `docker compose up -d --scale worker=3`. Each worker runs one at a time. |
+| Run more at once | Raise `TURUL_WORKER_JOBS` in `.env`, 4 by default, or `docker compose up -d --scale worker=3`. Large reviews need the most memory. |
 | Upgrade | Update the files, then `docker compose build` and `docker compose up -d`. The databases are migrated first. Make a backup before, because there is no way back to an older schema. |
 | Replace the certificate | Replace the files in `secrets/tls`, then `docker compose restart gateway`. |
 
-A worker that is stopped hands its review back within 20 seconds, and another one starts
-it again. If a model had already been asked, the review ends as "interrupted" instead,
+A worker that is stopped hands its questions and reviews back within 20 seconds, and another one starts
+them again. If a model had already been asked, the job ends as "interrupted" instead,
 because repeating it could cost money twice.
 
 ### When somebody leaves

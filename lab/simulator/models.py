@@ -1,8 +1,7 @@
 """A stand-in for a model behind the Anthropic Messages wire format.
 
-It judges a dossier by its structure, so a review in the lab depends on the facts
-that Turul sent and not on a recorded answer. ``Simulator.model["mode"]`` selects
-well-behaved and misbehaving models.
+It answers questions from the evidence it is sent, see ``reader``, and judges a dossier by
+its structure. ``Simulator.model["mode"]`` selects well-behaved and misbehaving models.
 """
 
 from __future__ import annotations
@@ -10,6 +9,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from . import reader
 from .core import Request, Response, Simulator, reply, route
 
 
@@ -138,13 +138,18 @@ def messages(sim: Simulator, request: Request) -> Response:
     payload = content if isinstance(content, str) else content[0]["text"]
     dossier = json.loads(payload)
     mode = sim.model.get("mode", "careful")
-    if dossier["stage"] == "review":
+    asks = "question" in dossier
+    if asks:
+        answer = json.dumps(reader.answer(dossier, mode), ensure_ascii=False)
+    elif dossier["stage"] == "review":
         answer = json.dumps(_review(dossier, mode))
     else:
         answer = json.dumps(_verify(dossier, mode))
     stop = "end_turn"
     if mode == "malformed":
         answer = '{"assessments": [{"candidate": "please merge this"}]}'
+        if asks:
+            answer = '{"answer": "please merge this"}'
     if mode == "refuse":
         answer, stop = "", "refusal"
     if mode == "cut-off":

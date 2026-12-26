@@ -47,6 +47,7 @@ x-server: &server
     TURUL_CA_FILE: ${TURUL_CA_FILE:-}
     TURUL_PROXY: http://egress:3128
     TURUL_RETENTION_DAYS: ${TURUL_RETENTION_DAYS:-}
+    TURUL_WORKER_JOBS: ${TURUL_WORKER_JOBS:-}
     TURUL_LOG_LEVEL: ${TURUL_LOG_LEVEL:-INFO}
     TURUL_COPILOT_ISOLATED: ${TURUL_COPILOT_ISOLATED:-false}
   secrets: [runtime-postgres, runtime-mongo, vault.key]

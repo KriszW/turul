@@ -4,3 +4,4 @@ related: [shipping]
 context: [handbook, cluster, charts, releases, aws, azure, gcp, logs, metrics]
 reviewers: [primary, personal]
 verifier: second
+model: personal

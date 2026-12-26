@@ -70,6 +70,7 @@ class Settings(Contract):
     p4_path: str = "p4"
     retention_days: int = Field(default=14, ge=1, le=365)
     lease_seconds: int = Field(default=900, ge=5, le=7200)
+    worker_jobs: int = Field(default=4, ge=1, le=32)
 
     @property
     def production(self) -> bool:
@@ -122,6 +123,7 @@ class Settings(Contract):
             "p4_path": "TURUL_P4_PATH",
             "retention_days": "TURUL_RETENTION_DAYS",
             "lease_seconds": "TURUL_LEASE_SECONDS",
+            "worker_jobs": "TURUL_WORKER_JOBS",
         }
         values: dict[str, object] = {
             field: env[name] for field, name in names.items() if env.get(name)
