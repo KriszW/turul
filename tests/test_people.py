@@ -164,6 +164,14 @@ def test_the_name_of_a_column_decides_about_its_values():
     assert tokenizer.field("UserName", "system") == ("system", 0)
 
 
+@pytest.mark.parametrize("role", ["staff", "Employee", "scheduler", "SUPPORT"])
+def test_a_role_in_a_column_of_people_stays_a_word_everywhere(role):
+    tokenizer = Tokenizer()
+    assert tokenizer.field("Caller", role)[0] == role
+    text = f"Only {role} may cancel an order."
+    assert tokenizer(text)[0] == text
+
+
 def test_accounts_that_differ_in_a_digit_are_different_people():
     assert found("user=user1.x then user=user2.x") == "user=<person:1> then user=<person:2>"
 

@@ -160,6 +160,9 @@ NOBODY = frozenset(
     """
     - . ? admin administrator anonymous any app api bot client customer daemon default false guest
     azureuser ec2-user nonroot runner shared ubuntu vagrant vsts www-data
+    agent backoffice batch buyer cron developer editor employee employees engineer everybody
+    everyone external internal manager member members merchant moderator owner partner scheduler
+    staff support supplier team tenant tester viewer visitor
     host localhost me mongo mongodb mysql n/a na nil no nobody none null operator postgres public
     root self service server string system test true undefined unknown user username worker yes
     """.split()
