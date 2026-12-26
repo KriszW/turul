@@ -167,9 +167,19 @@ Dropping a folder on the new review selects that repository.
 ## Coding agents
 
 `turul mcp` is an MCP server over standard input and output. It uses the sign-in of
-`turul login` and offers one read-only tool, `review_evidence`. The tool returns the
-findings and gaps of one of your reviews. It never returns source, diffs, titles,
-accounts or tokens.
+`turul login` and gives an agent what the company knows, without changing anything:
+
+| Tool | Gives |
+| --- | --- |
+| `task_context` | The best evidence for a ticket or a described task. Agents start here. |
+| `search` | What tickets, documents, mails, changes and code say about something |
+| `files` | Files by a part of their path |
+| `open` | A thing by its id (`e7`), ticket key, path, commit or change |
+| `related` | What uses a type, message, endpoint or table, in every repository |
+| `history` | The changes of a file, and what was said about them |
+| `state` | What is deployed and running, and what failed |
+| `rows` | Logs and telemetry, with conditions and a time range |
+| `sources` | The systems and tables that can be read |
 
 Most agents take a configuration like this one:
 
@@ -178,7 +188,7 @@ Most agents take a configuration like this one:
   "mcpServers": {
     "turul": {
       "command": "turul",
-      "args": ["mcp"],
+      "args": ["mcp", "--profile", "company"],
       "env": {
         "TURUL_SERVER": "https://turul.example.com",
         "TURUL_CA_FILE": "/path/to/ca.pem"
@@ -188,8 +198,15 @@ Most agents take a configuration like this one:
 }
 ```
 
-The agent sees the evidence as you, so it loses access when you do. When you are signed
-out, the tool says so and works again after `turul login`.
+`--profile` is only needed if you may use several profiles.
+
+The agent reads as you, so it never sees more than you do and loses access when you do.
+Personal data arrives as tokens such as `<person:3>`. The agent can use a token in its next
+lookup, but cannot learn who it is. Systems with `models: false` are left out.
+
+Reading everything for the first time can take minutes. After 50 seconds a tool answers that
+Turul is still reading, and the same call later continues. When you are signed out, the tools
+say so and work again after `turul login`.
 
 ## Develop
 

@@ -231,7 +231,8 @@ removed, send models only facts from a closed vocabulary (D38).
 ## Questions and context packs
 
 The worker answers questions as described here, and the API offers questions, single lookups
-and context packs. The clients do not offer them yet.
+and context packs. Coding agents use the last two through `turul mcp`. The other clients do
+not offer them yet.
 
 1. Authorize the person and the profile. Refresh the index with their account.
 2. Give the model the question, the conversation and the first evidence found.
@@ -264,7 +265,9 @@ A coding agent works in a **session** (D76). It gets packs and makes the same lo
 model, always after the tokenizer and never from systems with `models: false`. The server
 remembers in memory what the ids and tokens of a session mean, for as long as the agent
 works, and no agent ever learns it. An agent that uses an id from a session that ended is
-told so.
+told so. `turul mcp` is one session: it offers the lookups under their own names, as text
+that marks what other people wrote, and tells an agent to call again when reading takes
+longer than 50 seconds (D77).
 
 People can open every citation and see exactly what a model was given. Measure retrieval
 on labelled questions, including ones that cannot be answered, and on finished tasks as

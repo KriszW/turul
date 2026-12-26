@@ -138,8 +138,12 @@ pub enum Command {
         #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(u16).range(1..=1000))]
         limit: u16,
     },
-    /// Serve review evidence to a coding agent over standard input and output.
-    Mcp,
+    /// Give a coding agent the context of its tasks, over standard input and output.
+    Mcp {
+        /// The profile. It can be left out when there is only one.
+        #[arg(long, short)]
+        profile: Option<String>,
+    },
 }
 
 #[derive(Debug, Args)]

@@ -66,7 +66,7 @@ the simulated systems fail, and `python -m lab down` removes everything.
 | Review what you have not committed | `turul review --uncommitted` |
 | Stop a pipeline on serious findings | `turul review 102 --fail-on high` |
 | See everything interactively | `turul`, or `turul-desktop` from `clients/desktop` |
-| Give a coding agent the evidence | `turul mcp` |
+| Give a coding agent the context of its task | `turul mcp` |
 
 [clients/README.md](clients/README.md) has the details.
 

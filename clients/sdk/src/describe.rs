@@ -1,5 +1,6 @@
 //! Words that every client uses for the same thing. All text here is safe to print.
 
+mod evidence;
 mod parts;
 
 use jiff::Timestamp;

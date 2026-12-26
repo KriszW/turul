@@ -206,7 +206,7 @@ fn answer() -> Value {
         ],
         "missing": "Nothing says since when.",
         "citations": [
-            {"id": "e1", "kind": "ticket", "source": "tickets", "title": "A stranger cancelled",
+            {"id": "e1", "kind": "work-item", "source": "tickets", "title": "A stranger cancelled",
              "place": "SHOP-12", "at": "2026-03-01T08:00:00Z"},
             {"id": "e2", "kind": "file", "source": "orders", "title": "docs/cancel.md",
              "place": "docs/cancel.md:3-9", "at": null},
@@ -244,7 +244,7 @@ fn logs() -> Value {
 
 fn shown() -> [Value; 3] {
     [
-        json!({"id": "e1", "kind": "ticket", "source": "tickets", "title": "A stranger cancelled",
+        json!({"id": "e1", "kind": "work-item", "source": "tickets", "title": "A stranger cancelled",
             "place": "SHOP-12", "at": "2026-03-01T08:00:00Z", "step": 1,
             "text": "<person:1> writes from <email:1>.", "first": 1, "last": 1, "total": 1,
             "cut": false, "details": [{"name": "state", "value": "Done"}], "open": ticket()}),
@@ -285,7 +285,7 @@ fn told_about(lookup: &Value) -> Vec<Value> {
 
 /// What a lookup finds, before the tokenizer. Only a few things are there.
 fn found(lookup: &Value) -> Value {
-    let ticket = json!({"kind": "ticket", "source": "tickets", "title": "A stranger cancelled",
+    let ticket = json!({"kind": "work-item", "source": "tickets", "title": "A stranger cancelled",
         "place": "SHOP-12", "text": format!("Ilona Varga writes. {HOSTILE}"), "first": 1,
         "last": 1, "total": 1, "details": {"state": "Done", "points": 3},
         "at": "2026-03-01T08:00:00Z", "url": "https://tickets.example/SHOP-12",

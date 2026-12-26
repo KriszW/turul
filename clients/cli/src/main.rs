@@ -116,11 +116,11 @@ fn run(arguments: Arguments) -> Result<u8> {
         Command::Usage { review, limit } => {
             reviews::usage(client, review.as_ref(), limit, json)?;
         }
-        Command::Mcp => {
+        Command::Mcp { profile } => {
             if std::io::stdin().is_terminal() {
                 output::note("This speaks MCP with a coding agent. Press Ctrl-C to stop it.");
             }
-            mcp::serve(client.clone())?;
+            mcp::serve(client.clone(), profile)?;
         }
     }
     Ok(0)

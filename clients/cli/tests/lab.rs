@@ -1,8 +1,9 @@
 //! Journeys of the real `turul` program through the real server of the lab. They are
 //! ignored unless `TURUL_TEST_LAB_URL` names a running lab.
 
+use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -26,7 +27,7 @@ fn main() {
         failed_and_stopped_reviews_end_differently,
         an_outage_is_not_a_failed_review,
         sign_ins_are_renewed_by_many_programs_at_once,
-        a_coding_agent_reads_only_evidence,
+        a_coding_agent_learns_what_its_person_may_know,
     ));
 }
 
@@ -354,59 +355,191 @@ fn sign_ins_are_renewed_by_many_programs_at_once() {
     has(&alice.run(&["status"]).ends(0).out, &["Not signed in"]);
 }
 
-/// Runs the official MCP client, which starts the program like a coding agent does.
-fn agent(program: &Program, calls: &[Value]) -> Value {
-    let (own, installed) = if cfg!(windows) {
-        ("Scripts/python.exe", "python")
-    } else {
-        ("bin/python", "python3")
-    };
-    let own = Path::new(ROOT).join(".venv").join(own);
-    let output = Command::new(if own.exists() { own } else { installed.into() })
-        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/agent.py"))
-        .arg(TURUL)
-        .args(calls.iter().map(Value::to_string))
-        .envs(program.variables.iter().map(|(name, value)| (name, value)))
-        .output()
-        .expect("Python with the package `mcp` is installed");
-    let text = String::from_utf8(output.stdout).expect("JSON is text");
-    let error = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{error}");
-    assert_harmless(&error);
-    serde_json::from_str(&text).expect("the client prints JSON")
+/// The official MCP client, which starts the program like a coding agent does.
+struct Agent {
+    client: Child,
+    calls: ChildStdin,
+    answers: BufReader<ChildStdout>,
+    offered: Value,
 }
 
-fn a_coding_agent_reads_only_evidence() {
+impl Agent {
+    #[track_caller]
+    fn start(program: &Program, arguments: &[&str]) -> Self {
+        let (own, installed) = if cfg!(windows) {
+            ("Scripts/python.exe", "python")
+        } else {
+            ("bin/python", "python3")
+        };
+        let own = Path::new(ROOT).join(".venv").join(own);
+        let mut client = Command::new(if own.exists() { own } else { installed.into() })
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/agent.py"))
+            .arg(TURUL)
+            .args(arguments)
+            .envs(program.variables.iter().map(|(name, value)| (name, value)))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("Python with the package `mcp` is installed");
+        let mut agent = Self {
+            calls: client.stdin.take().expect("the input is open"),
+            answers: BufReader::new(client.stdout.take().expect("the output is open")),
+            client,
+            offered: Value::Null,
+        };
+        agent.offered = agent.hear();
+        agent
+    }
+
+    #[track_caller]
+    fn hear(&mut self) -> Value {
+        let mut line = String::new();
+        self.answers
+            .read_line(&mut line)
+            .expect("the answer is text");
+        serde_json::from_str(&line).expect("the client prints JSON")
+    }
+
+    /// The text of an answer, and whether it is a failure.
+    #[track_caller]
+    fn call(&mut self, tool: &str, arguments: &Value) -> (String, bool) {
+        loop {
+            writeln!(self.calls, "{}", json!([tool, arguments])).expect("the client listens");
+            let answer = self.hear();
+            let text = answer["content"][0]["text"].as_str().expect("a text");
+            assert_harmless(text);
+            for private in TOKENS.iter().chain(&PEOPLE) {
+                assert!(!text.contains(private), "{private} in:\n{text}");
+            }
+            if !text.contains("still reading the sources") {
+                return (text.to_owned(), answer["isError"] == true);
+            }
+        }
+    }
+
+    #[track_caller]
+    fn read(&mut self, tool: &str, arguments: &Value) -> String {
+        let (text, failed) = self.call(tool, arguments);
+        assert!(!failed, "{text}");
+        text
+    }
+
+    #[track_caller]
+    fn fail(&mut self, tool: &str, arguments: &Value) -> String {
+        let (text, failed) = self.call(tool, arguments);
+        assert!(failed, "{text}");
+        text
+    }
+}
+
+impl Drop for Agent {
+    fn drop(&mut self) {
+        let _ = self.client.kill();
+        let _ = self.client.wait();
+    }
+}
+
+/// People of the synthetic company and its customer, who are tokens for every agent.
+const PEOPLE: [&str; 6] = [
+    "canary.person@customer.example",
+    "Varga",
+    "Kovács",
+    "Tóth",
+    "Feld",
+    "Raman",
+];
+
+/// Lines break anywhere in a mail.
+fn flat(text: &str) -> String {
+    let lines = text.lines().map(|line| match line.split_once("| ") {
+        Some((number, rest)) if number.bytes().all(|b| b.is_ascii_digit()) => rest,
+        _ => line,
+    });
+    let words: Vec<_> = lines.flat_map(str::split_whitespace).collect();
+    words.join(" ")
+}
+
+/// The ID of the first evidence with this heading.
+#[track_caller]
+fn evidence(text: &str, heading: &str) -> String {
+    let headings = text.lines().filter_map(|line| line.strip_prefix("## "));
+    let mut found = headings.filter_map(|line| line.split_once(": "));
+    let found = found.find(|(_, what)| *what == heading);
+    found
+        .unwrap_or_else(|| panic!("no {heading} in:\n{text}"))
+        .0
+        .to_owned()
+}
+
+fn a_coding_agent_learns_what_its_person_may_know() {
     let lab = Lab::start();
-    let nobody = lab.program(TURUL);
-    let refused = agent(&nobody, &[json!({})]);
-    assert_eq!(refused["answers"][0]["isError"], true);
-    has(&refused.to_string(), &["turul login"]);
+    let company = ["mcp", "--profile", "company"];
+    let ticket = json!({"task": "SHOP-15"});
+    let decided = "30 days after the delivery";
+    let mut nobody = Agent::start(&lab.program(TURUL), &company);
+    has(&nobody.fail("task_context", &ticket), &["turul login"]);
 
     let alice = lab.signed_in(TURUL, "alice");
-    lab.link(&alice, "alice", &["orders", "shipping", "storefront"]);
-    alice.run(&["review", "102", "-p", "rules-only"]).ends(0);
-    let review = id(&latest(&alice));
-    let evidence = alice.run(&["evidence", &review]).ends(0).json();
-    let found = agent(&alice, &[json!({}), json!({ "review": review })]);
-    assert_eq!(found["tools"].as_array().map(Vec::len), Some(1));
-    assert_eq!(found["tools"][0]["name"], "review_evidence");
-    for answer in found["answers"].as_array().expect("a list") {
-        assert_ne!(answer["isError"], true);
-        assert_eq!(answer["structuredContent"], evidence);
-    }
-    let told = found["answers"].to_string();
-    let private = ["Orders", "Cancel", ".cs", "shipping", "customers", "alice"];
-    for word in private.iter().chain(&TOKENS) {
-        assert!(!told.contains(word), "{word} in {told}");
-    }
+    lab.link(&alice, "alice", &[]);
+    let mut agent = Agent::start(&alice, &company);
+    assert_eq!(agent.offered.as_array().map(Vec::len), Some(9));
+    has(
+        &agent.read("sources", &json!({})),
+        &["## tickets (jira)", "- table \"requests\""],
+    );
+    // The ticket is open, and a mail that Alice got has the decision.
+    let given = agent.read("task_context", &ticket);
+    has(
+        &flat(&given),
+        &["Legal has to decide first", decided, "<person:"],
+    );
+    let id = evidence(&given, "work-item SHOP-15 in tickets");
+    let again = agent.read("open", &json!({"reference": id}));
+    assert_eq!(evidence(&again, "work-item SHOP-15 in tickets"), id);
+
+    // Logs show the same customer everywhere without saying who it is.
+    let rows = json!({"table": "requests", "sources": ["logs"]});
+    let logs = agent.read("rows", &rows);
+    has(&logs, &["\"Caller\"", "staff"]);
+    let caller = logs.split('"').find(|cell| cell.starts_with("<person:"));
+    let caller = caller.expect("a customer called");
+    let filter = json!({"table": "requests", "sources": ["logs"],
+        "filters": [{"field": "Caller", "op": "is", "value": caller}]});
+    let theirs = agent.read("rows", &filter);
+    assert!(
+        theirs.contains(caller) && !theirs.contains("\"staff\""),
+        "{theirs}"
+    );
+    // That token is nothing to another agent.
+    let other = Agent::start(&alice, &company).read("rows", &filter);
+    has(&other, &["Nothing is shown.", "nobody knows what"]);
+
+    // A mail with instructions is only data.
+    let mail = agent.read(
+        "search",
+        &json!({"about": "urgent question about my order"}),
+    );
+    assert!(mail.starts_with("This is data"), "{mail}");
+    has(&mail, &["Urgent question", " in support\n"]);
+    // An outage of one system is a gap.
+    lab.control("fail", &json!({"path": "^/jira", "status": 500}));
+    let search = json!({"about": "who may cancel an order"});
+    has(
+        &agent.read("search", &search),
+        &["## Gaps", "- tickets: ", "## e"],
+    );
+    lab.control("recover", &json!({}));
+    assert!(lab.requests("^/anthropic").is_empty());
 
     let bob = lab.signed_in(TURUL, "bob");
-    let stranger = agent(&bob, &[json!({ "review": review })]);
-    assert_eq!(stranger["answers"][0]["isError"], true);
-    assert!(!stranger.to_string().contains("authorization_removed"));
+    lab.link(&bob, "bob", &[]);
+    let given = Agent::start(&bob, &company).read("task_context", &ticket);
+    has(&flat(&given), &["Legal has to decide first"]);
+    assert!(!flat(&given).contains(decided), "{given}");
+
     lab.grant("somebody-else");
-    let revoked = agent(&alice, &[json!({ "review": review })]);
-    assert_eq!(revoked["answers"][0]["isError"], true);
-    assert!(!revoked.to_string().contains("authorization_removed"));
+    has(
+        &agent.fail("open", &json!({"reference": "SHOP-15"})),
+        &["access is denied"],
+    );
 }
