@@ -5,6 +5,8 @@
 
 mod accounts;
 mod ask;
+#[allow(dead_code)]
+mod code;
 mod connect;
 mod dialogs;
 mod found;
@@ -13,7 +15,11 @@ mod icons;
 #[allow(dead_code)]
 mod kit;
 mod look;
+#[allow(dead_code)]
+mod prefs;
 mod question;
+#[allow(dead_code)]
+mod rich;
 #[allow(dead_code)]
 mod theme;
 

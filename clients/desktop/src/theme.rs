@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use eframe::egui;
 use egui::epaint::Shadow;
-use egui::style::{ScrollStyle, WidgetVisuals};
 use egui::epaint::text::VariationCoords;
+use egui::style::{ScrollStyle, WidgetVisuals};
 use egui::{
     Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, FontTweak, Label, Margin,
     Response, RichText, Stroke, TextStyle, Theme, Ui, Visuals, vec2,
