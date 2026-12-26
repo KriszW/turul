@@ -868,9 +868,13 @@ fn a_question_without_an_answer_says_why() {
     let failed = client.wait_for_answer(failed, None, &stop, &mut |_| {});
     let failed = failed.unwrap();
     assert!(failed.answer.is_none() && failed.failure.is_some());
-    assert_eq!(client.shown(failed.id).unwrap_err().code, "not_answered");
+    assert_eq!(client.shown(failed.id).unwrap_err().code, "no_result");
 
     let endless = ask(Outcome::Endless);
+    let mut next = NewQuestion::new("backend", "And why?");
+    next.follows = Some(endless);
+    let early = client.ask(&next, None).unwrap_err();
+    assert_eq!((early.kind, &*early.code), (Kind::Conflict, "not_answered"));
     let limit = Some(Duration::from_millis(100));
     let error = client.wait_for_answer(endless, limit, &stop, &mut |_| {});
     assert_eq!(error.unwrap_err().code, "still_running");

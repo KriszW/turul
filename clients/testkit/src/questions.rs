@@ -17,7 +17,13 @@ pub(crate) fn api(world: &mut World, request: &Request, parts: &[&str]) -> Answe
         ("GET", ["v1", "profiles", _, "sources"]) => Answer::json(200, &sources()),
         ("POST", ["v1", "lookups"]) => Answer::json(200, &found(&request.json()["lookup"])),
         ("POST", ["v1", "questions"]) => {
-            let question = asked(&request.json(), &world.questions);
+            let request = request.json();
+            let mut known = world.questions.iter();
+            if known.any(|one| one["id"] == request["follows"] && one["finished_at"].is_null()) {
+                let why = "the question before this one has no answer yet";
+                return Answer::error(409, "not_answered", why);
+            }
+            let question = asked(&request, &world.questions);
             world.questions.insert(0, question.clone());
             Answer::json(202, &question)
         }
@@ -62,7 +68,7 @@ fn about(
             Answer::text(204, "")
         }
         ("GET", _) if question["answer"].is_null() => {
-            Answer::error(409, "not_answered", "the question has no answer")
+            Answer::error(409, "no_result", "this question has no result to look at")
         }
         ("GET", ["evidence", evidence]) => {
             let shown = shown();

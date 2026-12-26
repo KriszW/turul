@@ -24,6 +24,10 @@ pytestmark = [
     ),
 ]
 PORT = 19443
+WHY = "Why may only staff cancel an order?"
+STAFF = "Only an authenticated member of staff may cancel an order."
+DEADLINE = "What is the refund deadline?"
+MORE = "Why do we give them more than the law asks for?"
 
 
 @pytest.fixture(scope="module")
@@ -76,11 +80,163 @@ def until(check, seconds=30):
     return found
 
 
+def said(question):
+    return [statement["text"] for statement in question["answer"]["statements"]]
+
+
 def rules(review):
     return {finding["rule"] for finding in review["result"]["findings"]}
 
 
-# --- the main journey -------------------------------------------------------------------
+# --- questions --------------------------------------------------------------------------
+
+
+def test_from_signing_in_to_everything_behind_an_answer(lab, person):
+    alice = person()
+    names = {source["name"] for source in alice.get("/v1/profiles/company/sources")["sources"]}
+    assert {"orders", "tickets", "mail", "logs", "metrics"} <= names
+
+    done = alice.question(WHY)
+    assert (done["state"], done["failure"]) == ("completed", None)
+    assert said(done)[0] == STAFF and done["answer"]["gaps"] == []
+    path = f"/v1/questions/{done['id']}"
+    cited = {item["source"]: item for item in done["answer"]["citations"]}
+    assert {"orders", "tickets"} <= cited.keys()
+    [ticket] = alice.get(f"{path}/evidence/{cited['tickets']['id']}")["items"]
+    assert ticket["place"] == "SHOP-12" and "Ilona Varga" in ticket["text"]
+
+    # The model was told the same thing without the name, and people can check that.
+    shown = alice.get(f"{path}/shown")["shown"]
+    [told] = [item for item in shown if item["id"] == cited["tickets"]["id"]]
+    assert "<person:" in told["text"] and "Varga" not in json.dumps(shown)
+    sent = [alice.get(f"{path}/sent/{n}") for n in range(1, done["answer"]["steps"] + 1)]
+    received = [json.loads(r["body"]) for r in lab.control("requests") if "/anthropic/" in r["url"]]
+    texts = [body["messages"][0]["content"] for body in received]
+    assert [step["text"] for step in sent] == texts[-len(sent) :]
+    # Only what is in the answer is explained, and nobody is named in this one.
+    assert alice.get(f"{path}/names") == {"names": {}, "gaps": []}
+    calls = alice.get("/v1/usage", review=done["id"])["calls"]
+    assert len(calls) == len(sent) and {call["status"] for call in calls} == {"completed"}
+
+
+def test_a_conversation_knows_what_was_meant(person):
+    alice = person()
+    first = alice.question(DEADLINE)
+    done = alice.question(MORE, follows=first["id"])
+    assert said(done) == ["Because parcels to the islands often come late."]
+    assert done["conversation"] == first["id"]
+    page = alice.get("/v1/questions", conversation=first["id"])
+    assert [item["title"] for item in page["questions"]] == [MORE, DEADLINE]
+
+
+def test_two_people_get_different_answers_to_the_same_question(person):
+    alice, bob = person(), person("bob")
+    first, second = alice.submit_question(DEADLINE), bob.submit_question(DEADLINE)
+    mine = alice.wait(first, kind="questions")
+    theirs = bob.wait(second, kind="questions")
+    assert "30 days" in said(mine)[0]
+    assert "not decided yet" in said(theirs)[0] and "30 days" not in json.dumps(theirs)
+    assert error(bob.ask("GET", f"/v1/questions/{first}")) == (404, "not_found")
+    hidden = bob.look("open", reference="src/api.ts", sources=["storefront"])
+    assert hidden["items"] == [] and hidden["gaps"]
+
+
+def test_logs_are_looked_up_without_a_model(lab, person):
+    alice = person()
+    before = len([r for r in lab.control("requests") if "/anthropic/" in r["url"]])
+    chosen = {"field": "Caller", "op": "is", "value": CANARIES["email"]}
+    found = alice.look("rows", table="requests", sources=["logs"], filters=[chosen])
+    # People see what they may see anyway. Only a model gets it without the names.
+    assert found["gaps"] == [] and CANARIES["email"] in json.dumps(found["items"][0]["rows"])
+    assert len([r for r in lab.control("requests") if "/anthropic/" in r["url"]]) == before
+
+
+def test_losing_a_grant_closes_old_answers_at_once(lab, person):
+    alice = person()
+    done = alice.question(WHY)
+    path = f"/v1/questions/{done['id']}"
+    lab.grant("somebody-else")
+    for part in ("", "/shown", "/sent/1", "/names", "/evidence/e1"):
+        assert error(alice.ask("GET", path + part))[0] == 403, part
+    [row] = [q for q in alice.get("/v1/questions")["questions"] if q["id"] == done["id"]]
+    assert row["withheld"] and row["title"] == "" and row["statements"] is None
+    lab.grant("engineers")
+    assert said(alice.get(path)) == said(done)
+
+
+def test_a_system_that_is_down_is_a_gap_in_the_answer(lab, person):
+    alice = person()
+    lab.control("fail", path="^/jira", status=500)
+    done = alice.question(WHY)
+    assert done["state"] == "completed" and STAFF in said(done)
+    assert any("tickets" in gap for gap in done["answer"]["gaps"])
+
+
+@pytest.mark.parametrize(
+    ("mode", "why"),
+    [("malformed", "did not follow"), ("refuse", "declined"), ("cut-off", "cut off")],
+)
+def test_a_misbehaving_model_answers_nothing(lab, person, mode, why):
+    lab.control("model", mode=mode)
+    alice = person()
+    failed = alice.question(WHY)
+    assert failed["state"] == "failed" and why in failed["failure"], failed["failure"]
+    path = f"/v1/questions/{failed['id']}/shown"
+    assert error(alice.ask("GET", path)) == (409, "no_result")
+
+
+def test_statements_without_evidence_are_left_out(lab, person):
+    lab.control("model", mode="uncited")
+    done = person().question(WHY)
+    assert done["state"] == "completed" and said(done) == [] and done["answer"]["dropped"]
+
+
+def test_things_can_still_be_found_while_the_model_is_down(lab, person):
+    lab.control("fail", path="^/anthropic", status=529)
+    alice = person()
+    failed = alice.question(WHY)
+    assert failed["state"] == "failed" and "model" in failed["failure"]
+    assert "SHOP-12" in [item["place"] for item in alice.look("open", reference="SHOP-12")["items"]]
+
+
+def test_a_question_can_be_cancelled_and_does_not_hold_up_others(lab, person):
+    lab.control("fail", path="^/anthropic", delay=4)
+    alice = person()
+    slow = alice.submit_question(WHY)
+    until(started(alice, slow))
+    other = alice.submit("rules-only", 102)
+    assert alice.wait(other)["state"] == "completed"
+    alice.ask("POST", f"/v1/questions/{slow}/cancel").raise_for_status()
+    assert alice.wait(slow, kind="questions")["state"] == "cancelled"
+    assert alice.ask("POST", f"/v1/questions/{slow}/cancel").status_code == 409
+
+
+def test_a_question_of_a_crashed_worker_is_not_asked_again_by_itself(lab, person):
+    lab.control("fail", path="^/anthropic", delay=3)
+    alice = person()
+    question = alice.submit_question(WHY)
+    until(started(alice, question))
+    lab.stop("worker", kill=True)
+    lab.control("recover")
+    lab.start("worker")
+    ended = alice.wait(question, kind="questions")
+    assert ended["state"] == "interrupted" and ended["answer"] is None
+    assert said(alice.question(WHY))[0] == STAFF
+
+
+def test_an_answer_and_what_is_behind_it_outlive_the_api(lab, person):
+    alice = person()
+    done = alice.question("What did Ilona Varga write to our support?")
+    path = f"/v1/questions/{done['id']}"
+    assert lab.stop("api") == 0
+    lab.start("api")
+    lab.ready()
+    # The names were only in memory, so they are read again.
+    assert "Ilona Varga" in alice.get(f"{path}/names")["names"].values()
+    assert alice.get(f"{path}/shown")["shown"]
+
+
+# --- the main journey of a review ---------------------------------------------------------
 
 
 def test_from_signing_in_to_reading_every_part_of_a_review(lab, person):
@@ -348,12 +504,19 @@ def test_nothing_private_left_through_models_or_logs(lab, person):
     person().review("backend", 102)
     asked = lab.control("requests")
     models = [r for r in asked if "/anthropic/" in r["url"]]
-    assert models
     names = ("OrdersController", "customerId", "storefront", "SHOP-", "shop/orders", "alice")
+    people = ("Varga", "Kovács", "Feld", "Raman", "ilona@", "Bob Hale")
+    kinds = set()
     for request in models:
-        for value in (*CANARIES.values(), *names):
-            assert value not in request["body"]
+        told = json.loads(json.loads(request["body"])["messages"][0]["content"])
+        kinds.add("question" in told)
+        # Reviews hide what code is called. Questions are about it, and hide only people.
+        hidden = people if "question" in told else names
+        text = json.dumps(json.loads(request["body"]), ensure_ascii=False)
+        for value in (*CANARIES.values(), *hidden):
+            assert value not in text, value
         assert "sim-operator" in json.dumps(request["headers"])
+    assert kinds == {True, False}
     secrets = [*CANARIES.values(), *names[:3], "sim-", *lab.passwords.values()]
     for name in ("api", "worker"):
         log = lab.log(name)
