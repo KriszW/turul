@@ -8,13 +8,16 @@ use std::time::Duration;
 
 use serde_json::json;
 use turul_sdk::accounts::LinkPlan;
-use turul_sdk::models::ReviewState;
-use turul_sdk::requests::{Credential, NewPendingFile, NewReview, NewSelection};
+use turul_sdk::models::{Operator, ReviewState, Tool};
+use turul_sdk::requests::{
+    Credential, NewCondition, NewLookup, NewPendingFile, NewQuestion, NewReview, NewSelection,
+};
 use turul_sdk::text::is_hostile;
 use turul_sdk::tokens::Session;
 use turul_sdk::{
     Client, Error, Kind, MemoryStore, Prompt, ReviewName, Secret, Server, Stop, TokenStore,
 };
+use turul_testkit::questions::{ANSWERED, FOLLOWED, HIDDEN, UNANSWERED};
 use turul_testkit::turul::{Consent, FAILED, FINISHED, Outcome};
 use turul_testkit::{Answer, Authority, Request, Scratch, Stub, Turul};
 
@@ -218,10 +221,14 @@ fn every_error_code_has_a_kind_and_keeps_its_harmless_message() {
         (409, "conflict", Kind::Conflict),
         (409, "no_result", Kind::Conflict),
         (409, "too_many_jobs", Kind::Conflict),
+        (409, "not_answered", Kind::Conflict),
+        (409, "too_many_lookups", Kind::Conflict),
         (410, "expired", Kind::Expired),
         (500, "internal", Kind::Unavailable),
         (500, "privacy_rejected", Kind::Unavailable),
         (503, "unavailable", Kind::Unavailable),
+        (503, "still_reading", Kind::Unavailable),
+        (503, "busy", Kind::Unavailable),
         (503, "too_large", Kind::Unavailable),
     ];
     for (status, code, kind) in known {
@@ -776,17 +783,220 @@ fn reviews_are_found_by_the_start_of_their_id() {
     assert_eq!(find("0000").unwrap_err().kind, Kind::Invalid);
 }
 
+// --- questions -------------------------------------------------------------------------
+
+#[test]
+fn a_question_is_asked_followed_and_read() {
+    let world = Turul::start();
+    let (client, _) = client(world.url(), None);
+    agreeing(&client).unwrap();
+    let stop = Stop::default();
+    let mut question = NewQuestion::new("backend", "Who may cancel?\nAnd why?");
+    question.follows = Some(ANSWERED.parse().unwrap());
+    let mut rows = NewLookup::new(Tool::Rows);
+    rows.table = "requests".into();
+    rows.filters = vec![NewCondition {
+        field: "Status".into(),
+        op: Operator::Over,
+        value: "499".into(),
+    }];
+    question.lookups = vec![NewLookup::open("SHOP-12"), rows];
+    let asked = client.ask(&question, Some("my-key-1")).unwrap();
+    assert_eq!(asked.conversation.to_string(), ANSWERED);
+    let sent = &world.stub.asked("/v1/questions")[0];
+    assert_eq!(sent.header("idempotency-key"), Some("my-key-1"));
+    assert_eq!(
+        sent.json(),
+        json!({"profile": "backend", "question": "Who may cancel?\nAnd why?",
+            "follows": ANSWERED, "lookups": [
+                {"tool": "open", "reference": "SHOP-12"},
+                {"tool": "rows", "table": "requests",
+                 "filters": [{"field": "Status", "op": "over", "value": "499"}]}]})
+    );
+
+    let states = Mutex::new(Vec::new());
+    let done = client
+        .wait_for_answer(asked.id, None, &stop, &mut |question| {
+            let progress = question.progress.line().contains("order cancel");
+            states.lock().unwrap().push((question.state, progress));
+        })
+        .unwrap();
+    assert_eq!(
+        states.into_inner().unwrap(),
+        [
+            (ReviewState::Running, true),
+            (ReviewState::Completed, false)
+        ]
+    );
+    let answer = done.answer.unwrap();
+    assert_eq!((answer.statements.len(), answer.citations.len()), (3, 3));
+
+    let shown = client.shown(asked.id).unwrap().shown;
+    assert_eq!(shown.len(), 3);
+    assert_eq!(client.sent(asked.id, 2).unwrap().steps, 2);
+    assert_eq!(client.sent(asked.id, 3).unwrap_err().kind, Kind::NotFound);
+    let names = client.names(asked.id, &stop).unwrap().names;
+    assert_eq!(names.len(), 2);
+    let ticket = client.open_evidence(asked.id, "e1", &stop).unwrap();
+    // What is shown to people has the names that the model never saw.
+    assert!(ticket.items[0].text.line().contains("Ilona Varga"));
+    assert!(shown[0].text.line().starts_with("<person:1>"));
+    let again = client.look("backend", &NewLookup::from(&ticket.items[0].open), &stop);
+    assert_eq!(again.unwrap(), ticket);
+    client.usage(Some(asked.id), 10).unwrap();
+    let late = client.cancel_question(asked.id).unwrap_err();
+    assert_eq!(late.kind, Kind::Conflict);
+}
+
+#[test]
+fn a_question_without_an_answer_says_why() {
+    let world = Turul::start();
+    let (client, _) = client(world.url(), None);
+    agreeing(&client).unwrap();
+    let stop = Stop::default();
+    let ask = |outcome: Outcome| {
+        world.world().outcome = outcome;
+        let question = NewQuestion::new("backend", "Why?");
+        client.ask(&question, None).unwrap().id
+    };
+    let nothing = ask(Outcome::Clean);
+    let nothing = client.wait_for_answer(nothing, None, &stop, &mut |_| {});
+    let answer = nothing.unwrap().answer.unwrap();
+    assert!(answer.statements.is_empty() && !answer.missing.is_empty());
+
+    let failed = ask(Outcome::Failure);
+    let failed = client.wait_for_answer(failed, None, &stop, &mut |_| {});
+    let failed = failed.unwrap();
+    assert!(failed.answer.is_none() && failed.failure.is_some());
+    assert_eq!(client.shown(failed.id).unwrap_err().code, "not_answered");
+
+    let endless = ask(Outcome::Endless);
+    let limit = Some(Duration::from_millis(100));
+    let error = client.wait_for_answer(endless, limit, &stop, &mut |_| {});
+    assert_eq!(error.unwrap_err().code, "still_running");
+    client.cancel_question(endless).unwrap();
+    let stopped = client.wait_for_answer(endless, None, &stop, &mut |_| {});
+    assert_eq!(stopped.unwrap().state, ReviewState::Cancelled);
+}
+
+#[test]
+fn questions_are_listed_by_page_and_by_conversation() {
+    let world = Turul::start();
+    let (client, _) = client(world.url(), None);
+    agreeing(&client).unwrap();
+    let ids = |page: &turul_sdk::models::QuestionPage| {
+        let ids = page.questions.iter().map(|question| question.id);
+        ids.map(|id| id.to_string()).collect::<Vec<_>>()
+    };
+    let first = client.questions(2, None, None).unwrap();
+    assert_eq!(ids(&first), [FOLLOWED, ANSWERED]);
+    let next = first.next.unwrap();
+    let last = client.questions(2, Some(next.raw()), None).unwrap();
+    assert_eq!(ids(&last), [UNANSWERED, HIDDEN]);
+    assert!(last.next.is_none() && last.questions[1].withheld);
+    let conversation = client.questions(20, None, Some(ANSWERED.parse().unwrap()));
+    assert_eq!(ids(&conversation.unwrap()), [FOLLOWED, ANSWERED]);
+
+    let find = |text: &str| client.find_question(&ReviewName::parse(text).unwrap());
+    assert_eq!(find("latest").unwrap().to_string(), FOLLOWED);
+    assert_eq!(find(&HIDDEN[..8]).unwrap().to_string(), HIDDEN);
+    let missing = find("ffff").unwrap_err();
+    assert_eq!(missing.kind, Kind::NotFound);
+    assert!(missing.message.contains("no question"), "{missing}");
+}
+
+#[test]
+fn a_lookup_waits_while_the_server_still_reads() {
+    let world = Turul::start();
+    let (client, _) = client(world.url(), None);
+    agreeing(&client).unwrap();
+    let lookup = NewLookup::search("orders");
+    for (status, code) in [
+        (503, "still_reading"),
+        (409, "too_many_lookups"),
+        (503, "busy"),
+    ] {
+        let before = world.stub.asked("/v1/lookups").len();
+        let wait = Answer::error(status, code, "ask again in a moment");
+        world.world().answer("POST /v1/lookups", wait);
+        std::thread::scope(|scope| {
+            let looking = scope.spawn(|| client.look("backend", &lookup, &Stop::default()));
+            std::thread::sleep(Duration::from_millis(700));
+            world.world().instead.clear();
+            assert_eq!(looking.join().unwrap().unwrap().items.len(), 2);
+        });
+        assert!(
+            world.stub.asked("/v1/lookups").len() >= before + 2,
+            "{code}"
+        );
+    }
+
+    let wait = Answer::error(503, "still_reading", "ask again in a moment");
+    world
+        .world()
+        .answer("GET /v1/profiles/backend/sources", wait);
+    let stop = Stop::default();
+    std::thread::scope(|scope| {
+        let looking = scope.spawn(|| client.sources("backend", &stop));
+        std::thread::sleep(Duration::from_millis(100));
+        stop.stop();
+        assert_eq!(looking.join().unwrap().unwrap_err().kind, Kind::Stopped);
+    });
+
+    // Nothing else gets better by asking again.
+    let broken = Answer::error(503, "unavailable", "the database is down");
+    world.world().answer("POST /v1/lookups", broken);
+    let before = world.stub.asked("/v1/lookups").len();
+    let error = client
+        .look("backend", &lookup, &Stop::default())
+        .unwrap_err();
+    assert_eq!(error.code, "unavailable");
+    assert_eq!(world.stub.asked("/v1/lookups").len(), before + 1);
+}
+
+#[test]
+fn names_in_an_answer_cannot_change_the_address() {
+    let world = Turul::start();
+    let (client, _) = client(world.url(), None);
+    agreeing(&client).unwrap();
+    let (id, stop) = (ANSWERED.parse().unwrap(), Stop::default());
+    let before = world.stub.requests().len();
+    for evidence in ["", "e0", "e1/../../me", "e1?x=1", "1", "e123456", "names"] {
+        let error = client.open_evidence(id, evidence, &stop).unwrap_err();
+        assert_eq!(error.kind, Kind::Invalid, "{evidence}");
+    }
+    let lookup = NewLookup::search("orders");
+    for profile in ["../me", "a/b", "", "A"] {
+        let error = client.sources(profile, &stop).unwrap_err();
+        assert_eq!(error.kind, Kind::Invalid);
+        let error = client.look(profile, &lookup, &stop).unwrap_err();
+        assert_eq!(error.kind, Kind::Invalid);
+        let question = NewQuestion::new(profile, "Why?");
+        assert_eq!(client.ask(&question, None).unwrap_err().kind, Kind::Invalid);
+    }
+    assert_eq!(world.stub.requests().len(), before);
+}
+
 #[test]
 fn text_from_the_server_is_harmless_everywhere() {
     let world = Turul::start();
     let (client, _) = client(world.url(), None);
     agreeing(&client).unwrap();
     let id = FINISHED.parse().unwrap();
+    let (question, stop) = (ANSWERED.parse().unwrap(), Stop::default());
+    let lookup = NewLookup::search("orders");
     let everything = [
         serde_json::to_string_pretty(&client.reviews(100, None).unwrap()).unwrap(),
         serde_json::to_string_pretty(&client.review(id).unwrap()).unwrap(),
         serde_json::to_string_pretty(&client.context(id).unwrap()).unwrap(),
         serde_json::to_string_pretty(&client.diff(id, None, None).unwrap()).unwrap(),
+        serde_json::to_string_pretty(&client.questions(100, None, None).unwrap()).unwrap(),
+        serde_json::to_string_pretty(&client.question(question).unwrap()).unwrap(),
+        serde_json::to_string_pretty(&client.shown(question).unwrap()).unwrap(),
+        serde_json::to_string_pretty(&client.sent(question, 1).unwrap()).unwrap(),
+        serde_json::to_string_pretty(&client.names(question, &stop).unwrap()).unwrap(),
+        serde_json::to_string_pretty(&client.sources("backend", &stop).unwrap()).unwrap(),
+        serde_json::to_string_pretty(&client.look("backend", &lookup, &stop).unwrap()).unwrap(),
     ];
     for text in everything {
         assert!(text.contains("evil"), "the hostile text was there");

@@ -5,9 +5,11 @@ use std::fmt;
 
 use jiff::Timestamp;
 use serde::Serialize;
+use uuid::Uuid;
 
 use crate::error::{Error, Result};
-use crate::text::{Secret, clean_line};
+use crate::models::{Lookup, Operator, Tool};
+use crate::text::{Secret, Text, clean_line};
 
 pub const MAX_PENDING_FILES: usize = 300;
 pub const MAX_PENDING_TEXT: usize = 1_000_000;
@@ -16,6 +18,19 @@ pub const MAX_PENDING_TOTAL: usize = 5_000_000;
 pub const MAX_PATH: usize = 1024;
 pub const MAX_TICKETS: usize = 10;
 pub const MAX_RELATED: usize = 20;
+pub const MAX_QUESTION: usize = 8000;
+/// How much a question can bring along that is looked up first.
+pub const MAX_LOOKUPS: usize = 6;
+pub const MAX_ABOUT: usize = 2000;
+pub const MAX_REFERENCE: usize = 1100;
+pub const MAX_LOOKUP_REVISION: usize = 200;
+pub const MAX_TIME: usize = 40;
+pub const MAX_TABLE: usize = 300;
+pub const MAX_SOURCES: usize = 20;
+pub const MAX_FILTERS: usize = 10;
+pub const MAX_GROUP: usize = 4;
+pub const MAX_FIELD: usize = 200;
+pub const MAX_FIELD_VALUE: usize = 500;
 
 /// A change number, a base and a head revision, or only a head revision.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -212,6 +227,192 @@ impl NewReview {
     }
 }
 
+/// What a column has to be.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct NewCondition {
+    pub field: String,
+    pub op: Operator,
+    pub value: String,
+}
+
+/// One thing to look up. What a tool needs is only checked by the server, which also says
+/// what it can do instead.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct NewLookup {
+    pub tool: Tool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub about: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub reference: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub revision: String,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub first: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub last: u64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub since: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub until: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub table: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub filters: Vec<NewCondition>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub group: Vec<String>,
+}
+
+fn is_zero(number: &u64) -> bool {
+    *number == 0
+}
+
+impl NewLookup {
+    pub fn new(tool: Tool) -> Self {
+        Self {
+            tool,
+            about: String::new(),
+            reference: String::new(),
+            sources: Vec::new(),
+            revision: String::new(),
+            first: 0,
+            last: 0,
+            since: String::new(),
+            until: String::new(),
+            table: String::new(),
+            filters: Vec::new(),
+            group: Vec::new(),
+        }
+    }
+
+    pub fn search(about: impl Into<String>) -> Self {
+        Self {
+            about: about.into(),
+            ..Self::new(Tool::Search)
+        }
+    }
+
+    pub fn open(reference: impl Into<String>) -> Self {
+        Self {
+            reference: reference.into(),
+            ..Self::new(Tool::Open)
+        }
+    }
+
+    /// Checks the limits of the contract, so a mistake is explained before it is sent.
+    pub fn check(&self) -> Result<()> {
+        for (what, text, most) in [
+            ("what to look for", &self.about, MAX_ABOUT),
+            ("the reference", &self.reference, MAX_REFERENCE),
+            ("the revision", &self.revision, MAX_LOOKUP_REVISION),
+            ("the start", &self.since, MAX_TIME),
+            ("the end", &self.until, MAX_TIME),
+            ("the table", &self.table, MAX_TABLE),
+        ] {
+            check_length(what, text, most)?;
+        }
+        for (what, count, most) in [
+            ("sources", self.sources.len(), MAX_SOURCES),
+            ("filters", self.filters.len(), MAX_FILTERS),
+            ("columns to group by", self.group.len(), MAX_GROUP),
+        ] {
+            if count > most {
+                return Err(Error::invalid(format!("at most {most} {what} can be used")));
+            }
+        }
+        for filter in &self.filters {
+            check_length("the name of a column", &filter.field, MAX_FIELD)?;
+            check_length("the value of a filter", &filter.value, MAX_FIELD_VALUE)?;
+        }
+        Ok(())
+    }
+}
+
+/// Opens something that was found. Identifiers go back exactly as the server sent them.
+impl From<&Lookup> for NewLookup {
+    fn from(found: &Lookup) -> Self {
+        let raw = |text: &Text| text.raw().to_owned();
+        let all = |texts: &[Text]| texts.iter().map(raw).collect();
+        let filters = found.filters.iter().map(|filter| NewCondition {
+            field: raw(&filter.field),
+            op: filter.op,
+            value: raw(&filter.value),
+        });
+        Self {
+            tool: found.tool,
+            about: raw(&found.about),
+            reference: raw(&found.reference),
+            sources: all(&found.sources),
+            revision: raw(&found.revision),
+            first: found.first,
+            last: found.last,
+            since: raw(&found.since),
+            until: raw(&found.until),
+            table: raw(&found.table),
+            filters: filters.collect(),
+            group: all(&found.group),
+        }
+    }
+}
+
+/// Something to look up with one profile.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct NewLookupRequest<'a> {
+    pub profile: &'a str,
+    pub lookup: &'a NewLookup,
+}
+
+/// Anything a person wants to know.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct NewQuestion {
+    pub profile: String,
+    pub question: String,
+    /// The answered question that this one continues.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub follows: Option<Uuid>,
+    /// Shown to the model before it asks for anything itself.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lookups: Vec<NewLookup>,
+}
+
+impl NewQuestion {
+    pub fn new(profile: impl Into<String>, question: impl Into<String>) -> Self {
+        Self {
+            profile: profile.into(),
+            question: question.into(),
+            follows: None,
+            lookups: Vec::new(),
+        }
+    }
+
+    pub fn check(&self) -> Result<()> {
+        check_name("profile", &self.profile)?;
+        if self.question.trim().is_empty() {
+            return Err(Error::invalid("the question is empty"));
+        }
+        check_length("the question", &self.question, MAX_QUESTION)?;
+        if self.lookups.len() > MAX_LOOKUPS {
+            return Err(Error::invalid(format!(
+                "at most {MAX_LOOKUPS} things can be looked up first"
+            )));
+        }
+        self.lookups.iter().try_for_each(NewLookup::check)
+    }
+}
+
+fn check_length(what: &str, text: &str, most: usize) -> Result<()> {
+    if text.contains('\0') {
+        return Err(Error::invalid(format!("{what} has a null character")));
+    }
+    match text.chars().count() {
+        size if size > most => Err(Error::invalid(format!(
+            "{what} has {size} characters; at most {most} can be sent"
+        ))),
+        _ => Ok(()),
+    }
+}
+
 /// A person's own credential for one account.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -312,6 +513,14 @@ pub fn is_submission_key(text: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
 }
 
+/// `^e[1-9]\d{0,4}$`
+pub fn is_evidence(text: &str) -> bool {
+    let digits = text.strip_prefix('e').unwrap_or_default();
+    (1..=5).contains(&digits.len())
+        && !digits.starts_with('0')
+        && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
 /// A relative path with `/` between its parts that stays inside the repository.
 pub fn is_repository_path(path: &str) -> bool {
     (1..=MAX_PATH).contains(&path.chars().count())
@@ -385,6 +594,51 @@ mod tests {
         let full = "x".repeat(MAX_PENDING_TEXT);
         let six = (0..6).map(|n| pending(&format!("f{n}"), &full)).collect();
         assert!(refused(|r| r.pending = six).contains("6000000"));
+    }
+
+    #[test]
+    fn a_question_that_the_server_would_refuse_is_never_sent() {
+        let refused = |change: &dyn Fn(&mut NewQuestion)| {
+            let mut question = NewQuestion::new("company", "Why?");
+            question.lookups = vec![NewLookup::search("orders"), NewLookup::open("SHOP-12")];
+            assert!(question.check().is_ok());
+            change(&mut question);
+            question.check().unwrap_err().to_string()
+        };
+        assert!(refused(&|q| q.profile = "Back End".into()).contains("profile"));
+        assert!(refused(&|q| q.question = " \n".into()).contains("empty"));
+        assert!(refused(&|q| q.question = "é".repeat(8001)).contains("8001"));
+        assert!(refused(&|q| q.question = "a\0b".into()).contains("null"));
+        assert!(refused(&|q| q.lookups = vec![NewLookup::open("a"); 7]).contains("6"));
+        assert!(refused(&|q| q.lookups[0].about = "x".repeat(2001)).contains("2001"));
+        assert!(refused(&|q| q.lookups[0].sources = vec!["a".into(); 21]).contains("20"));
+        let filter = |field: &str, value: &str| NewCondition {
+            field: field.into(),
+            op: Operator::Is,
+            value: value.into(),
+        };
+        let long = "x".repeat(501);
+        for wrong in [filter(&long, ""), filter("", &long), filter("a\0", "")] {
+            let error = refused(&|q| q.lookups[1].filters = vec![wrong.clone()]);
+            assert!(error.contains("501") || error.contains("null"), "{error}");
+        }
+    }
+
+    #[test]
+    fn what_was_found_is_opened_by_exactly_the_name_it_was_sent_with() {
+        let hostile = "a\u{202e}b.sql";
+        let found: Lookup = serde_json::from_value(serde_json::json!({
+            "tool": "open", "reference": hostile, "sources": ["orders"], "first": 3,
+            "filters": [{"field": hostile, "op": "has", "value": hostile}],
+        }))
+        .unwrap();
+        assert_ne!(found.reference.as_str(), hostile);
+        let opened = NewLookup::from(&found);
+        assert_eq!(opened.reference, hostile);
+        assert_eq!((opened.first, opened.last), (3, 0));
+        assert_eq!(opened.sources, ["orders"]);
+        assert_eq!(opened.filters[0].value, hostile);
+        assert_eq!(opened.filters[0].field, hostile);
     }
 
     #[test]

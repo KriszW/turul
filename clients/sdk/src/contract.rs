@@ -90,7 +90,7 @@ fn examples(schema: &Value) -> Vec<Value> {
                     let rule = schema.get("pattern").and_then(Value::as_str);
                     rule.is_none_or(|rule| pattern(rule)(text))
                 };
-                json!(["text", "f1", "n1", "s1"].iter().find(fits).unwrap())
+                json!(["text", "e1", "f1", "n1", "s1"].iter().find(fits).unwrap())
             }
         }],
         "array" => {
@@ -194,6 +194,7 @@ const PATTERNS: &[(&str, Check)] = &[
     ("^[A-Za-z0-9@][A-Za-z0-9._/@=+-]{0,199}$", is_revision),
     ("^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$", is_ticket),
     ("^[A-Za-z0-9_-]{8,100}$", is_submission_key),
+    (r"^e[1-9]\d{0,4}$", is_evidence),
 ];
 
 fn pattern(text: &str) -> Check {
@@ -313,15 +314,23 @@ macro_rules! answers {
 }
 
 answers! {
-    Account, AgentEvidence, AgentFinding, AgentSource, Assessment, ChangeStats, ContextReport,
-    Coverage, DeviceSignIn, Diff, DiffFile, DiffRow, ErrorBody, ErrorResponse, Evidence, Fact,
-    Finding, GraphEdge, GraphNode, GraphView, Health, Me, ModelSummary, PassReport, PendingFile,
-    Pin, ProfileSummary, Review, ReviewPage, ReviewRequest, ReviewResult, ReviewState,
-    ReviewSummary, Selection, SignIn, SourceCoverage, UsageReport, UsageRow, UsageTotal,
+    Account, AgentEvidence, AgentFinding, AgentSource, Answer, Assessment, ChangeStats, Citation,
+    Condition, ContextReport, Coverage, Detail, DeviceSignIn, Diff, DiffFile, DiffRow, ErrorBody,
+    ErrorResponse, Evidence, Fact, Finding, Found, GraphEdge, GraphNode, GraphView, Health, Item,
+    Lookup, Me, ModelSummary, NameReport, PassReport, PendingFile, Pin, ProfileSummary, Question,
+    QuestionPage, QuestionRequest, QuestionSummary, Review, ReviewPage, ReviewRequest,
+    ReviewResult, ReviewState, ReviewSummary, Selection, SentReport, Shown, ShownReport, SignIn,
+    Source, SourceCoverage, SourceReport, SourceTable, Statement, UsageReport, UsageRow,
+    UsageTotal,
 }
 
 /// Components that only ever travel to the server.
-const ONLY_SENT: &[&str] = &["AwsCredential", "BasicCredential", "BearerCredential"];
+const ONLY_SENT: &[&str] = &[
+    "AwsCredential",
+    "BasicCredential",
+    "BearerCredential",
+    "LookupRequest",
+];
 
 macro_rules! known_values {
     ($($name:ident),+ $(,)?) => {
@@ -333,8 +342,9 @@ macro_rules! known_values {
 
 known_values! {
     AccountPurpose, AgentNotice, Basis, CallStatus, Category, Confidence, CredentialKind,
-    EvidenceRole, FileStatus, HealthStatus, ModelSdk, NodeChange, PassStatus, Phase, Resolution,
-    ReviewState, Rollout, RowKind, Severity, Side, Signal, SignInMethod, SourceRole, Verdict,
+    EvidenceRole, FileStatus, HealthStatus, ModelSdk, NodeChange, Operator, PassStatus, Phase,
+    Resolution, ReviewState, Rollout, RowKind, Severity, Side, Signal, SignInMethod, SourceRole,
+    Tool, Verdict,
 }
 
 #[test]
@@ -448,6 +458,54 @@ fn requests_follow_the_contract() {
     assert_eq!(component_problems("ReviewRequest", &small), [""; 0]);
 }
 
+/// `value` has every property that the contract knows.
+fn complete(name: &str, value: &impl Serialize) {
+    assert_eq!(component_problems(name, value), [""; 0]);
+    let sent = serde_json::to_value(value).unwrap();
+    let known = component(name)["properties"].as_object().unwrap();
+    assert!(known.keys().all(|name| sent.get(name).is_some()), "{sent}");
+}
+
+#[test]
+fn questions_and_lookups_follow_the_contract() {
+    let text = || "text".to_owned();
+    let lookup = NewLookup {
+        tool: Tool::Rows,
+        about: text(),
+        reference: text(),
+        sources: vec![text()],
+        revision: text(),
+        first: 1,
+        last: 2,
+        since: text(),
+        until: text(),
+        table: text(),
+        filters: vec![NewCondition {
+            field: text(),
+            op: Operator::Over,
+            value: text(),
+        }],
+        group: vec![text()],
+    };
+    let question = NewQuestion {
+        follows: Some("6f1c0d52-6a39-4a4e-9d5f-0b8f6f9c2a10".parse().unwrap()),
+        lookups: vec![lookup.clone()],
+        ..NewQuestion::new("company", "Why?")
+    };
+    question.check().unwrap();
+    complete("Lookup", &lookup);
+    complete("Condition", &lookup.filters[0]);
+    complete("QuestionRequest", &question);
+    let least = NewLookup::open("SHOP-12");
+    let request = NewLookupRequest {
+        profile: "company",
+        lookup: &least,
+    };
+    complete("LookupRequest", &request);
+    let small = NewQuestion::new("company", "Why?");
+    assert_eq!(component_problems("QuestionRequest", &small), [""; 0]);
+}
+
 #[test]
 fn credentials_follow_the_contract() {
     let secret = || Secret::new("s");
@@ -484,10 +542,15 @@ fn credentials_follow_the_contract() {
 #[test]
 fn the_limits_this_side_checks_are_the_contracts() {
     let mut limits = BTreeSet::new();
-    for name in ["Selection", "PendingFile", "ReviewRequest"]
-        .iter()
-        .chain(ONLY_SENT)
-    {
+    let both_ways = [
+        "Condition",
+        "Lookup",
+        "PendingFile",
+        "QuestionRequest",
+        "ReviewRequest",
+        "Selection",
+    ];
+    for name in both_ways.iter().chain(ONLY_SENT) {
         collect_limits(name, component(name), &mut limits);
     }
     let expected = [
@@ -495,9 +558,25 @@ fn the_limits_this_side_checks_are_the_contracts() {
         "AwsCredential.access_key_id minLength 16".into(),
         "BasicCredential.username maxLength 256".into(),
         "BasicCredential.username minLength 1".into(),
+        format!("Condition.field maxLength {MAX_FIELD}"),
+        format!("Condition.value maxLength {MAX_FIELD_VALUE}"),
+        format!("Lookup.about maxLength {MAX_ABOUT}"),
+        format!("Lookup.filters maxItems {MAX_FILTERS}"),
+        "Lookup.first minimum 0".into(),
+        format!("Lookup.group maxItems {MAX_GROUP}"),
+        "Lookup.last minimum 0".into(),
+        format!("Lookup.reference maxLength {MAX_REFERENCE}"),
+        format!("Lookup.revision maxLength {MAX_LOOKUP_REVISION}"),
+        format!("Lookup.since maxLength {MAX_TIME}"),
+        format!("Lookup.sources maxItems {MAX_SOURCES}"),
+        format!("Lookup.table maxLength {MAX_TABLE}"),
+        format!("Lookup.until maxLength {MAX_TIME}"),
         format!("PendingFile.path maxLength {MAX_PATH}"),
         "PendingFile.path minLength 1".into(),
         format!("PendingFile.text maxLength {MAX_PENDING_TEXT}"),
+        format!("QuestionRequest.lookups maxItems {MAX_LOOKUPS}"),
+        format!("QuestionRequest.question maxLength {MAX_QUESTION}"),
+        "QuestionRequest.question minLength 1".into(),
         format!("ReviewRequest.pending maxItems {MAX_PENDING_FILES}"),
         format!("ReviewRequest.pending x-maxTotalLength {MAX_PENDING_TOTAL}"),
         format!("ReviewRequest.related maxProperties {MAX_RELATED}"),
@@ -567,6 +646,19 @@ fn hand_written_patterns_agree_with_the_contract() {
             vec!["12345678".into(), "_-_-_-_-".into(), long(100)],
             vec!["1234567".into(), "1234567 ".into(), long(101)],
         ),
+        (
+            is_evidence,
+            vec!["e1".into(), "e10".into(), "e99999".into()],
+            vec![
+                "".into(),
+                "e".into(),
+                "e0".into(),
+                "e01".into(),
+                "e1/x".into(),
+                "e100000".into(),
+                "1".into(),
+            ],
+        ),
     ] {
         let accepts = |text: &String| check(text);
         assert!(
@@ -635,7 +727,7 @@ fn every_operation_of_the_contract_is_implemented_as_described() {
 }
 
 #[test]
-fn the_submission_key_is_the_only_header_the_contract_asks_for() {
+fn the_submission_key_is_the_only_header_and_only_where_something_starts() {
     let headers: Vec<_> = contract()["paths"]
         .as_object()
         .unwrap()
@@ -645,5 +737,5 @@ fn the_submission_key_is_the_only_header_the_contract_asks_for() {
         .filter(|parameter| parameter["in"] == "header")
         .map(|parameter| parameter["name"].as_str().unwrap().to_lowercase())
         .collect();
-    assert_eq!(headers, ["idempotency-key"]);
+    assert_eq!(headers, ["idempotency-key"; 2]);
 }

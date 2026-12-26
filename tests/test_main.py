@@ -181,7 +181,7 @@ def test_the_api_describes_itself_for_clients(server):
         "the API changed: run 'turul-server openapi' into clients/openapi.json"
     )
     names = [call["operationId"] for path in schema["paths"].values() for call in path.values()]
-    assert len(names) == len(set(names)) == 18
+    assert len(names) == len(set(names)) == 28
 
 
 class TestDatabases:
@@ -219,12 +219,13 @@ class TestDatabases:
                 database.start_call(review, owner, review, "review", "anthropic", "model")
             sign_in = {"OIDC_ISSUER": identity["issuer"], "OIDC_AUDIENCE": "turul"}
             code, out, err = server("forget", "alice", **sign_in)
-            assert code == 0 and "removed 1 linked accounts and 1 reviews" in out, err
+            assert code == 0 and "removed 1 linked accounts and 1 questions and reviews" in out, err
             assert not database.accounts(owners["alice"])
             assert not database.list(owners["alice"], 10)
             assert len(database.usage(owners["alice"], None, 10)) == 1
             assert database.accounts(owners["bob"]) and database.list(owners["bob"], 10)
-            assert "removed 0 linked accounts and 0 reviews" in server("forget", "alice")[1]
+            again = server("forget", "alice")[1]
+            assert "removed 0 linked accounts and 0 questions and reviews" in again
         finally:
             database.close()
 

@@ -1,13 +1,14 @@
 """The HTTP API that every client uses.
 
-Owning a review is not enough to read it: each read confirms that the person can still
-reach every source it was derived from.
+Owning a question or a review is not enough to read it: each read confirms that the person
+can still reach every source it was derived from.
 """
 
 from __future__ import annotations
 
 import base64
-from collections.abc import Callable
+import zlib
+from collections.abc import Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -15,7 +16,7 @@ from typing import Annotated, Any
 from uuid import UUID
 
 import psycopg
-from fastapi import APIRouter, Depends, FastAPI, Header, Query, Request, Response
+from fastapi import APIRouter, Depends, FastAPI, Header, Path, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
@@ -25,6 +26,10 @@ from starlette.exceptions import HTTPException
 from . import __version__
 from .access import Gate
 from .accounts import Accounts
+from .ask import record
+from .ask.desk import Desk
+from .ask.desks import Desks
+from .ask.recall import Turn, names, purpose, reveal
 from .boundary import Boundary, problem
 from .contracts import (
     Account,
@@ -33,20 +38,34 @@ from .contracts import (
     Credential,
     Diff,
     ErrorResponse,
+    EvidenceId,
+    Found,
     GraphView,
     Health,
+    LookupRequest,
     Me,
     ModelSummary,
+    NameReport,
     ProfileSummary,
+    Question,
+    QuestionPage,
+    QuestionRequest,
+    QuestionSummary,
     Review,
     ReviewPage,
     ReviewRequest,
+    ReviewSummary,
+    SentReport,
+    Shown,
+    ShownReport,
     SignIn,
     Slug,
+    SourceReport,
     UsageReport,
 )
-from .errors import Denied, Invalid, NotFound, TurulError, Unauthenticated
+from .errors import Conflict, Denied, Invalid, NotFound, TurulError, Unauthenticated
 from .identity import Authenticator, Grants, Principal
+from .privacy import Shield
 from .review.collect import Collector, Contents, validate
 from .review.views import context_report, diff, graph_view
 from .settings import Settings
@@ -54,6 +73,8 @@ from .storage import Artifacts, Database
 from .workspace import Context, ProfileFile
 
 ALIVE = timedelta(seconds=60)
+# Lookups that everything indexed belongs to. A repository that could not be read is missing.
+EVERYWHERE = ("search", "files", "related")
 
 
 @dataclass(frozen=True)
@@ -67,6 +88,7 @@ class Services:
     grants: Grants
     accounts: Accounts
     gate: Gate
+    desks: Desks
     authenticate: Authenticator
     contents: Contents = field(default_factory=Contents)
 
@@ -78,6 +100,58 @@ class Services:
             raise NotFound("no such review")
         self.gate.allow(person, self.context, found.profile, contributors)
         return found
+
+    def question(self, person: Principal, question: UUID) -> Question:
+        """A question the person asked, with an answer that they may still read."""
+        found = self.database.question(person.owner, question)
+        self.gate.allow(person, self.context, found.profile, self._read(person, question))
+        return found
+
+    def _read(self, person: Principal, question: UUID) -> dict[str, str]:
+        found = self.database.contributors(person.owner, [question]).get(question)
+        if found is None:
+            raise NotFound("no such question")
+        return found
+
+    def sent(self, person: Principal, question: UUID, step: int) -> SentReport:
+        """One request. It also names what the model could have asked and never did."""
+        found = self.question(person, question)
+        named = self.database.artifact(person.owner, question, "question")
+        requests, expires = self.store.read(person.owner, named, "sent")
+        if step > len(requests):
+            raise NotFound("no such request")
+        chosen = requests[step - 1]
+        needed = self._read(person, question) | chosen["described"]
+        self.gate.allow(person, self.context, found.profile, needed)
+        return SentReport(
+            step=step,
+            steps=len(requests),
+            text=zlib.decompress(chosen["text"]).decode(),
+            expires_at=expires,
+        )
+
+    def turn(self, person: Principal, question: UUID) -> tuple[Question, Turn]:
+        found = self.question(person, question)
+        return found, record.turn(self.database, self.store, person.owner, found)
+
+    def look[T](self, person: Principal, profile: str, work: Callable[[Desk], T]) -> T:
+        """Look things up now, as this person."""
+        self.gate.authorize(person, self.context, profile)
+        return self.desks.run(person.owner, profile, work)
+
+    def names(self, person: Principal, question: Question, turn: Turn) -> NameReport:
+        """What tokens stand for, found out again. It is not kept anywhere."""
+        keys = self.accounts.derive(purpose(person.owner, question.conversation))
+        shield = Shield(names=self.context.names)
+        values, gaps = self.look(
+            person, question.profile, lambda desk: names(desk.run, turn, keys, shield)
+        )
+        return NameReport(names=values, gaps=gaps)
+
+    def changed(self, person: Principal) -> None:
+        """Ask everything again after a person changed their accounts."""
+        self.gate.forget(person.owner)
+        self.desks.forget(person.owner)
 
     def collector(self, person: Principal) -> Collector:
         session = self.gate.session(person.owner, self.context)
@@ -98,7 +172,13 @@ class Services:
         ]
 
     def needs(self, profile: str) -> list[str]:
+        """Whatever a review with this profile reads or asks."""
         return [*self.context.profile_providers(profile), *self.context.profile_models(profile)]
+
+    def uses(self, profile: str) -> list[str]:
+        """Everything that anything with this profile reads or asks."""
+        model = self.context.profiles[profile].model
+        return [*dict.fromkeys([*self.needs(profile), *([model] if model else [])])]
 
     def ready(self) -> dict[str, bool]:
         checks: dict[str, Callable[[], Any]] = {
@@ -153,7 +233,7 @@ async def health() -> Health:
 
 @public.get("/ready", responses={503: {"model": Health}})
 def ready(server: Server, response: Response) -> Health:
-    """Whether reviews can be submitted, carried out and read."""
+    """Whether questions and reviews can be submitted, carried out and read."""
     checks = server.ready()
     if not all(checks.values()):
         response.status_code = 503
@@ -180,7 +260,7 @@ async def sign_in(server: Server) -> SignIn:
 def _usable(server: Services, person: Principal) -> list[str]:
     """The providers and models behind the profiles this person may run."""
     names = server.gate.profiles(person, server.context)
-    return list(dict.fromkeys(item for name in names for item in server.needs(name)))
+    return list(dict.fromkeys(item for name in names for item in server.uses(name)))
 
 
 @private.get("/me", tags=["person"])
@@ -216,7 +296,8 @@ def profiles(server: Server, person: Person) -> list[ProfileSummary]:
                 context=profile.context,
                 reviewers=[model(item) for item in profile.reviewers],
                 verifier=model(profile.verifier) if profile.verifier else None,
-                missing_accounts=[item for item in server.needs(name) if item in missing],
+                model=model(profile.model) if profile.model else None,
+                missing_accounts=[item for item in server.uses(name) if item in missing],
             )
         )
     return found
@@ -233,13 +314,13 @@ def link_account(server: Server, person: Person, name: Slug, credential: Credent
     if name not in _usable(server, person):
         raise NotFound("no such account")
     server.accounts.link(person, server.context, name, credential)
-    server.gate.forget(person.owner)
+    server.changed(person)
 
 
 @private.delete("/accounts/{name}", status_code=204, tags=["accounts"])
 def unlink_account(server: Server, person: Person, name: Slug) -> None:
     server.accounts.unlink(person, name)
-    server.gate.forget(person.owner)
+    server.changed(person)
 
 
 @private.post("/accounts/{name}/check", status_code=204, tags=["accounts"])
@@ -253,6 +334,167 @@ def check_account(server: Server, person: Person, name: Slug) -> None:
         server.gate.check(person, server.context, name)
     else:
         server.accounts.open(person.owner, name)
+
+
+# --- pages of a list ------------------------------------------------------------------
+
+
+def _cursor(value: str) -> tuple[datetime, UUID]:
+    try:
+        created, last = base64.urlsafe_b64decode(value.encode()).decode().split("|")
+        found = datetime.fromisoformat(created)
+        if found.tzinfo is None:
+            raise ValueError
+        return found, UUID(last)
+    except ValueError:
+        raise Invalid("this page does not exist") from None
+
+
+def _page[T: QuestionSummary | ReviewSummary](
+    server: Services, person: Principal, rows: Sequence[T], limit: int, result: str
+) -> tuple[list[T], str | None]:
+    """What the person may read of up to ``limit`` rows, and where the next page starts.
+
+    ``result`` is the field that counts what was found.
+    """
+    following = None
+    if len(rows) > limit:
+        place = f"{rows[limit - 1].created_at.isoformat()}|{rows[limit - 1].id}"
+        following = base64.urlsafe_b64encode(place.encode()).decode()
+    contributors = server.database.contributors(person.owner, [row.id for row in rows[:limit]])
+    # One that expired in between has no contributors left to check.
+    page = [row for row in rows[:limit] if row.id in contributors]
+    readable = server.gate.readable(
+        person, server.context, [(row.profile, contributors[row.id]) for row in page]
+    )
+    hidden = {"title": "", "failure": None, result: None, "withheld": True}
+    return [
+        row if good else row.model_copy(update=hidden)
+        for row, good in zip(page, readable, strict=True)
+    ], following
+
+
+# --- looking things up ----------------------------------------------------------------
+
+
+@private.get("/profiles/{name}/sources", tags=["knowledge"])
+def list_sources(server: Server, person: Person, name: Slug) -> SourceReport:
+    """Every system that a profile can look things up in, and how."""
+
+    def work(desk: Desk) -> SourceReport:
+        sources, gaps = desk.sources()
+        return SourceReport(sources=sources, gaps=[*dict.fromkeys([*desk.gaps, *gaps])])
+
+    return server.look(person, name, work)
+
+
+@private.post("/lookups", tags=["knowledge"])
+def look_up(server: Server, person: Person, body: LookupRequest) -> Found:
+    """Look one thing up as this person, without a model. What was found is not kept."""
+
+    def work(desk: Desk) -> Found:
+        found = desk.look(body.lookup)
+        if body.lookup.tool not in EVERYWHERE or found.mistaken:
+            return found
+        return found.model_copy(update={"gaps": [*dict.fromkeys([*found.gaps, *desk.gaps])]})
+
+    return server.look(person, body.profile, work)
+
+
+# --- questions ------------------------------------------------------------------------
+
+
+@private.post("/questions", status_code=202, tags=["questions"])
+def ask_question(
+    server: Server, person: Person, body: QuestionRequest, idempotency_key: SubmissionKey = None
+) -> Question:
+    server.gate.authorize(person, server.context, body.profile)
+    model = server.context.profiles[body.profile].model
+    if model is None:
+        raise Invalid("this profile has no model that answers questions")
+    if server.missing(person, [model]):
+        raise Denied(f"link an account for {model} first", "account_not_linked")
+    conversation = None
+    if body.follows:
+        earlier = server.database.question(person.owner, body.follows)
+        if earlier.profile != body.profile:
+            raise Invalid("a conversation keeps the profile it started with")
+        if not earlier.state.final:
+            raise Conflict("the question before this one has no answer yet", "not_answered")
+        conversation = earlier.conversation
+    question = server.database.submit(
+        person.owner,
+        person.model_dump(mode="json"),
+        body,
+        body.question,
+        server.context.revision,
+        idempotency_key,
+        conversation,
+    )
+    return server.database.question(person.owner, question)
+
+
+@private.get("/questions", tags=["questions"])
+def list_questions(
+    server: Server,
+    person: Person,
+    conversation: UUID | None = None,
+    limit: Limit = 30,
+    before: Cursor = None,
+) -> QuestionPage:
+    start = _cursor(before) if before else None
+    rows = server.database.questions(person.owner, limit + 1, start, conversation)
+    questions, following = _page(server, person, rows, limit, "statements")
+    return QuestionPage(questions=questions, next=following)
+
+
+@private.get("/questions/{question}", tags=["questions"])
+def get_question(server: Server, person: Person, question: UUID) -> Question:
+    return server.question(person, question)
+
+
+@private.post("/questions/{question}/cancel", status_code=204, tags=["questions"])
+def cancel_question(server: Server, person: Person, question: UUID) -> None:
+    """Stop a question. Requests that a model already received may still be charged."""
+    server.database.cancel(person.owner, question, "question")
+
+
+@private.get("/questions/{question}/evidence/{evidence}", tags=["questions"])
+def open_evidence(server: Server, person: Person, question: UUID, evidence: EvidenceId) -> Found:
+    """What an answer cites, read again from where it is, as this person."""
+    found, turn = server.turn(person, question)
+    shown = next((item for item in turn.shown if item.id == evidence), None)
+    if shown is None:
+        raise NotFound("no such evidence")
+    lookup = reveal(shown.open, {})
+    if lookup is None:
+        lookup = reveal(shown.open, server.names(person, found, turn).names)
+    if lookup is None:
+        return Found(gaps=["it was found with a name that cannot be read again"])
+    return server.look(person, found.profile, lambda desk: desk.look(lookup))
+
+
+@private.get("/questions/{question}/names", tags=["questions"])
+def get_names(server: Server, person: Person, question: UUID) -> NameReport:
+    """What the tokens in an answer stand for, read again as this person. It is not kept."""
+    return server.names(person, *server.turn(person, question))
+
+
+@private.get("/questions/{question}/shown", tags=["questions"])
+def get_shown(server: Server, person: Person, question: UUID) -> ShownReport:
+    """Everything that models were told about what was found, after the tokenizer."""
+    server.question(person, question)
+    named = server.database.artifact(person.owner, question, "question")
+    shown, expires = server.store.read(person.owner, named, "shown")
+    return ShownReport(shown=[Shown.model_validate(item) for item in shown], expires_at=expires)
+
+
+@private.get("/questions/{question}/sent/{step}", tags=["questions"])
+def get_sent(
+    server: Server, person: Person, question: UUID, step: Annotated[int, Path(ge=1, le=1000)]
+) -> SentReport:
+    """The text of one request to a model, exactly as it was sent."""
+    return server.sent(person, question, step)
 
 
 # --- reviews --------------------------------------------------------------------------
@@ -277,41 +519,14 @@ def submit_review(
     return server.database.get(person.owner, review)
 
 
-def _cursor(value: str) -> tuple[datetime, UUID]:
-    try:
-        created, review = base64.urlsafe_b64decode(value.encode()).decode().split("|")
-        found = datetime.fromisoformat(created)
-        if found.tzinfo is None:
-            raise ValueError
-        return found, UUID(review)
-    except ValueError:
-        raise Invalid("this page does not exist") from None
-
-
 @private.get("/reviews", tags=["reviews"])
 def list_reviews(
     server: Server, person: Person, limit: Limit = 30, before: Cursor = None
 ) -> ReviewPage:
     start = _cursor(before) if before else None
     rows = server.database.list(person.owner, limit + 1, start)
-    following = None
-    if len(rows) > limit:
-        place = f"{rows[limit - 1].created_at.isoformat()}|{rows[limit - 1].id}"
-        following = base64.urlsafe_b64encode(place.encode()).decode()
-    contributors = server.database.contributors(person.owner, [row.id for row in rows[:limit]])
-    # One that expired in between has no contributors left to check.
-    page = [row for row in rows[:limit] if row.id in contributors]
-    readable = server.gate.readable(
-        person, server.context, [(row.profile, contributors[row.id]) for row in page]
-    )
-    hidden = {"title": "", "failure": None, "findings": None, "withheld": True}
-    return ReviewPage(
-        reviews=[
-            row if good else row.model_copy(update=hidden)
-            for row, good in zip(page, readable, strict=True)
-        ],
-        next=following,
-    )
+    reviews, following = _page(server, person, rows, limit, "findings")
+    return ReviewPage(reviews=reviews, next=following)
 
 
 @private.get("/reviews/{review}", tags=["reviews"])
@@ -377,7 +592,7 @@ def get_evidence(server: Server, person: Person, review: UUID) -> AgentEvidence:
 def usage(
     server: Server, person: Person, review: UUID | None = None, limit: Limit = 100
 ) -> UsageReport:
-    """What models used. It is recorded only and changes nothing about any review."""
+    """What models used. It is recorded only and changes nothing about any answer."""
     return UsageReport(
         calls=server.database.usage(person.owner, review, limit),
         totals=server.database.usage_totals(person.owner, review),

@@ -114,6 +114,10 @@ class ProfileSummary(Contract):
     context: list[Slug]
     reviewers: list[ModelSummary]
     verifier: ModelSummary | None
+    # Answers questions. Without one the profile only finds things.
+    model: ModelSummary | None
+    # Of everything above. A question can be asked when the account of its model is linked;
+    # what the others would have shown is missing from the answer.
     missing_accounts: list[Slug]
 
 
@@ -467,6 +471,18 @@ class Found(Contract):
     mistaken: bool = Field(default=False, exclude=True)
 
 
+class LookupRequest(Contract):
+    profile: Slug
+    lookup: Lookup
+
+
+class SourceReport(Contract):
+    """What a profile can look things up in."""
+
+    sources: list[Source]
+    gaps: list[str]
+
+
 # --- questions ------------------------------------------------------------
 
 EvidenceId = Annotated[str, StringConstraints(pattern=r"^e[1-9]\d{0,4}$")]
@@ -501,11 +517,17 @@ class Citation(Contract):
     at: datetime | None = None
 
 
+class Detail(Contract):
+    name: str
+    value: Cell
+
+
 class Shown(Citation):
     """Everything a model was told about one item, after the tokenizer."""
 
     step: int
-    details: list[tuple[str, Cell]] = Field(default_factory=list)
+    # A list, because two names can have the same token.
+    details: list[Detail] = Field(default_factory=list)
     text: str = ""
     first: int = 0
     last: int = 0
@@ -564,6 +586,29 @@ class Question(QuestionSummary):
 class QuestionPage(Contract):
     questions: list[QuestionSummary]
     next: str | None = None
+
+
+class ShownReport(Contract):
+    """Everything that the models were told for one answer."""
+
+    shown: list[Shown]
+    expires_at: datetime
+
+
+class SentReport(Contract):
+    """The text of one request to a model, exactly as it was sent."""
+
+    step: int
+    steps: int
+    text: str
+    expires_at: datetime
+
+
+class NameReport(Contract):
+    """What the tokens of an answer stand for, as far as the person can still read it."""
+
+    names: dict[str, str]
+    gaps: list[str]
 
 
 class ContextReport(Contract):

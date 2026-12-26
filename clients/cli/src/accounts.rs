@@ -523,6 +523,9 @@ pub fn profiles(client: &Client, json: bool) -> Result<()> {
                 models.join(", ")
             }
         );
+        let model = profile.model.as_ref().map(|model| model.model.line());
+        let nobody = || "no model, things can only be looked up".to_owned();
+        text += &format!("  Questions  {}\n", model.unwrap_or_else(nobody));
         if !profile.missing_accounts.is_empty() {
             text += &format!("  Not linked {}\n", join(&profile.missing_accounts));
         }

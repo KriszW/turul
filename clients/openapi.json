@@ -255,6 +255,74 @@
         "title": "AgentSource",
         "type": "object"
       },
+      "Answer": {
+        "additionalProperties": false,
+        "properties": {
+          "asked": {
+            "title": "Asked",
+            "type": "string"
+          },
+          "citations": {
+            "items": {
+              "$ref": "#/components/schemas/Citation"
+            },
+            "title": "Citations",
+            "type": "array"
+          },
+          "dropped": {
+            "default": 0,
+            "title": "Dropped",
+            "type": "integer"
+          },
+          "gaps": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Gaps",
+            "type": "array"
+          },
+          "missing": {
+            "default": "",
+            "title": "Missing",
+            "type": "string"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "shown": {
+            "title": "Shown",
+            "type": "integer"
+          },
+          "statements": {
+            "items": {
+              "$ref": "#/components/schemas/Statement"
+            },
+            "title": "Statements",
+            "type": "array"
+          },
+          "steps": {
+            "title": "Steps",
+            "type": "integer"
+          },
+          "usage_complete": {
+            "title": "Usage Complete",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "statements",
+          "citations",
+          "gaps",
+          "steps",
+          "shown",
+          "model",
+          "usage_complete",
+          "asked"
+        ],
+        "title": "Answer",
+        "type": "object"
+      },
       "Assessment": {
         "additionalProperties": false,
         "properties": {
@@ -467,6 +535,89 @@
         "title": "ChangeStats",
         "type": "object"
       },
+      "Citation": {
+        "additionalProperties": false,
+        "description": "Evidence that a model was given, without personal data. It can be opened as it is now.",
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "id": {
+            "pattern": "^e[1-9]\\d{0,4}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "place": {
+            "title": "Place",
+            "type": "string"
+          },
+          "source": {
+            "pattern": "^[a-z][a-z0-9-]{0,47}$",
+            "title": "Source",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "source",
+          "title",
+          "place"
+        ],
+        "title": "Citation",
+        "type": "object"
+      },
+      "Condition": {
+        "additionalProperties": false,
+        "description": "What a column of a row has to be. Numbers are written as text.",
+        "properties": {
+          "field": {
+            "maxLength": 200,
+            "title": "Field",
+            "type": "string"
+          },
+          "op": {
+            "enum": [
+              "is",
+              "not",
+              "has",
+              "over",
+              "under"
+            ],
+            "title": "Op",
+            "type": "string"
+          },
+          "value": {
+            "maxLength": 500,
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "op",
+          "value"
+        ],
+        "title": "Condition",
+        "type": "object"
+      },
       "ContextReport": {
         "additionalProperties": false,
         "properties": {
@@ -536,6 +687,41 @@
           "limitations"
         ],
         "title": "Coverage",
+        "type": "object"
+      },
+      "Detail": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "name",
+          "value"
+        ],
+        "title": "Detail",
         "type": "object"
       },
       "DeviceSignIn": {
@@ -1097,6 +1283,32 @@
         "title": "Finding",
         "type": "object"
       },
+      "Found": {
+        "additionalProperties": false,
+        "properties": {
+          "cut": {
+            "default": false,
+            "title": "Cut",
+            "type": "boolean"
+          },
+          "gaps": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Gaps",
+            "type": "array"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Item"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "title": "Found",
+        "type": "object"
+      },
       "GraphEdge": {
         "additionalProperties": false,
         "properties": {
@@ -1267,6 +1479,261 @@
         "title": "Health",
         "type": "object"
       },
+      "Item": {
+        "additionalProperties": false,
+        "description": "Something that was found, as the person who asked may see it.",
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "columns": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Columns",
+            "type": "array"
+          },
+          "cut": {
+            "default": false,
+            "title": "Cut",
+            "type": "boolean"
+          },
+          "details": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Details",
+            "type": "object"
+          },
+          "first": {
+            "default": 0,
+            "title": "First",
+            "type": "integer"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "last": {
+            "default": 0,
+            "title": "Last",
+            "type": "integer"
+          },
+          "open": {
+            "$ref": "#/components/schemas/Lookup"
+          },
+          "place": {
+            "title": "Place",
+            "type": "string"
+          },
+          "rows": {
+            "items": {
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            "title": "Rows",
+            "type": "array"
+          },
+          "source": {
+            "pattern": "^[a-z][a-z0-9-]{0,47}$",
+            "title": "Source",
+            "type": "string"
+          },
+          "text": {
+            "default": "",
+            "title": "Text",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "total": {
+            "default": 0,
+            "title": "Total",
+            "type": "integer"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          }
+        },
+        "required": [
+          "kind",
+          "source",
+          "title",
+          "place",
+          "open"
+        ],
+        "title": "Item",
+        "type": "object"
+      },
+      "Lookup": {
+        "additionalProperties": false,
+        "description": "One thing to look up. Models, coding agents and people all use this fixed list.\n\n- ``search``: passages, tickets and similar things about ``about``.\n- ``files``: files whose path matches ``about``, such as ``*.sql``.\n- ``open``: the thing named by ``reference``, from line ``first`` to ``last`` or only the\n  parts that have ``about``. ``revision`` opens a file as it was then.\n- ``related``: what calls, uses, sends or receives the name in ``about``. Without a name,\n  what connects the source with others.\n- ``history``: commits, by ``about`` or for the path in ``reference``.\n- ``state``: how builds, deployments, workloads and similar things are now.\n- ``rows``: rows of ``table`` that match ``filters`` and have ``about``, or their number by\n  ``group``.",
+        "properties": {
+          "about": {
+            "default": "",
+            "maxLength": 2000,
+            "title": "About",
+            "type": "string"
+          },
+          "filters": {
+            "items": {
+              "$ref": "#/components/schemas/Condition"
+            },
+            "maxItems": 10,
+            "title": "Filters",
+            "type": "array"
+          },
+          "first": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "First",
+            "type": "integer"
+          },
+          "group": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 4,
+            "title": "Group",
+            "type": "array"
+          },
+          "last": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Last",
+            "type": "integer"
+          },
+          "reference": {
+            "default": "",
+            "maxLength": 1100,
+            "title": "Reference",
+            "type": "string"
+          },
+          "revision": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Revision",
+            "type": "string"
+          },
+          "since": {
+            "default": "",
+            "description": "ISO 8601, for example 2026-01-31",
+            "maxLength": 40,
+            "title": "Since",
+            "type": "string"
+          },
+          "sources": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "title": "Sources",
+            "type": "array"
+          },
+          "table": {
+            "default": "",
+            "maxLength": 300,
+            "title": "Table",
+            "type": "string"
+          },
+          "tool": {
+            "enum": [
+              "search",
+              "files",
+              "open",
+              "related",
+              "history",
+              "state",
+              "rows"
+            ],
+            "title": "Tool",
+            "type": "string"
+          },
+          "until": {
+            "default": "",
+            "maxLength": 40,
+            "title": "Until",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tool"
+        ],
+        "title": "Lookup",
+        "type": "object"
+      },
+      "LookupRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "lookup": {
+            "$ref": "#/components/schemas/Lookup"
+          },
+          "profile": {
+            "pattern": "^[a-z][a-z0-9-]{0,47}$",
+            "title": "Profile",
+            "type": "string"
+          }
+        },
+        "required": [
+          "profile",
+          "lookup"
+        ],
+        "title": "LookupRequest",
+        "type": "object"
+      },
       "Me": {
         "additionalProperties": false,
         "properties": {
@@ -1336,6 +1803,32 @@
           "model"
         ],
         "title": "ModelSummary",
+        "type": "object"
+      },
+      "NameReport": {
+        "additionalProperties": false,
+        "description": "What the tokens of an answer stand for, as far as the person can still read it.",
+        "properties": {
+          "gaps": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Gaps",
+            "type": "array"
+          },
+          "names": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Names",
+            "type": "object"
+          }
+        },
+        "required": [
+          "names",
+          "gaps"
+        ],
+        "title": "NameReport",
         "type": "object"
       },
       "PassReport": {
@@ -1477,6 +1970,16 @@
             "title": "Missing Accounts",
             "type": "array"
           },
+          "model": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "name": {
             "pattern": "^[a-z][a-z0-9-]{0,47}$",
             "title": "Name",
@@ -1521,9 +2024,266 @@
           "context",
           "reviewers",
           "verifier",
+          "model",
           "missing_accounts"
         ],
         "title": "ProfileSummary",
+        "type": "object"
+      },
+      "Question": {
+        "additionalProperties": false,
+        "properties": {
+          "answer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Answer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "conversation": {
+            "format": "uuid",
+            "title": "Conversation",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "failure": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "profile": {
+            "pattern": "^[a-z][a-z0-9-]{0,47}$",
+            "title": "Profile",
+            "type": "string"
+          },
+          "progress": {
+            "default": "",
+            "title": "Progress",
+            "type": "string"
+          },
+          "request": {
+            "$ref": "#/components/schemas/QuestionRequest"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ReviewState"
+          },
+          "statements": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Statements"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "withheld": {
+            "default": false,
+            "title": "Withheld",
+            "type": "boolean"
+          },
+          "workspace_revision": {
+            "title": "Workspace Revision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "conversation",
+          "profile",
+          "title",
+          "state",
+          "created_at",
+          "request",
+          "workspace_revision"
+        ],
+        "title": "Question",
+        "type": "object"
+      },
+      "QuestionPage": {
+        "additionalProperties": false,
+        "properties": {
+          "next": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next"
+          },
+          "questions": {
+            "items": {
+              "$ref": "#/components/schemas/QuestionSummary"
+            },
+            "title": "Questions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "questions"
+        ],
+        "title": "QuestionPage",
+        "type": "object"
+      },
+      "QuestionRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "follows": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Follows"
+          },
+          "lookups": {
+            "items": {
+              "$ref": "#/components/schemas/Lookup"
+            },
+            "maxItems": 6,
+            "title": "Lookups",
+            "type": "array"
+          },
+          "profile": {
+            "pattern": "^[a-z][a-z0-9-]{0,47}$",
+            "title": "Profile",
+            "type": "string"
+          },
+          "question": {
+            "maxLength": 8000,
+            "minLength": 1,
+            "title": "Question",
+            "type": "string"
+          }
+        },
+        "required": [
+          "profile",
+          "question"
+        ],
+        "title": "QuestionRequest",
+        "type": "object"
+      },
+      "QuestionSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "conversation": {
+            "format": "uuid",
+            "title": "Conversation",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "failure": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "profile": {
+            "pattern": "^[a-z][a-z0-9-]{0,47}$",
+            "title": "Profile",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ReviewState"
+          },
+          "statements": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Statements"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "withheld": {
+            "default": false,
+            "title": "Withheld",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "conversation",
+          "profile",
+          "title",
+          "state",
+          "created_at"
+        ],
+        "title": "QuestionSummary",
         "type": "object"
       },
       "Review": {
@@ -1880,6 +2640,184 @@
         "title": "Selection",
         "type": "object"
       },
+      "SentReport": {
+        "additionalProperties": false,
+        "description": "The text of one request to a model, exactly as it was sent.",
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "step": {
+            "title": "Step",
+            "type": "integer"
+          },
+          "steps": {
+            "title": "Steps",
+            "type": "integer"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "step",
+          "steps",
+          "text",
+          "expires_at"
+        ],
+        "title": "SentReport",
+        "type": "object"
+      },
+      "Shown": {
+        "additionalProperties": false,
+        "description": "Everything a model was told about one item, after the tokenizer.",
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "columns": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Columns",
+            "type": "array"
+          },
+          "cut": {
+            "default": false,
+            "title": "Cut",
+            "type": "boolean"
+          },
+          "details": {
+            "items": {
+              "$ref": "#/components/schemas/Detail"
+            },
+            "title": "Details",
+            "type": "array"
+          },
+          "first": {
+            "default": 0,
+            "title": "First",
+            "type": "integer"
+          },
+          "id": {
+            "pattern": "^e[1-9]\\d{0,4}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "last": {
+            "default": 0,
+            "title": "Last",
+            "type": "integer"
+          },
+          "open": {
+            "$ref": "#/components/schemas/Lookup"
+          },
+          "place": {
+            "title": "Place",
+            "type": "string"
+          },
+          "rows": {
+            "items": {
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            "title": "Rows",
+            "type": "array"
+          },
+          "source": {
+            "pattern": "^[a-z][a-z0-9-]{0,47}$",
+            "title": "Source",
+            "type": "string"
+          },
+          "step": {
+            "title": "Step",
+            "type": "integer"
+          },
+          "text": {
+            "default": "",
+            "title": "Text",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "total": {
+            "default": 0,
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "source",
+          "title",
+          "place",
+          "step",
+          "open"
+        ],
+        "title": "Shown",
+        "type": "object"
+      },
+      "ShownReport": {
+        "additionalProperties": false,
+        "description": "Everything that the models were told for one answer.",
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "shown": {
+            "items": {
+              "$ref": "#/components/schemas/Shown"
+            },
+            "title": "Shown",
+            "type": "array"
+          }
+        },
+        "required": [
+          "shown",
+          "expires_at"
+        ],
+        "title": "ShownReport",
+        "type": "object"
+      },
       "SignIn": {
         "additionalProperties": false,
         "description": "Public sign-in metadata. Clients use it to start a device-code login.",
@@ -1932,6 +2870,56 @@
         "title": "SignIn",
         "type": "object"
       },
+      "Source": {
+        "additionalProperties": false,
+        "description": "A system that can be asked, and how.",
+        "properties": {
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "pattern": "^[a-z][a-z0-9-]{0,47}$",
+            "title": "Name",
+            "type": "string"
+          },
+          "tables": {
+            "items": {
+              "$ref": "#/components/schemas/SourceTable"
+            },
+            "title": "Tables",
+            "type": "array"
+          },
+          "tools": {
+            "items": {
+              "enum": [
+                "search",
+                "files",
+                "open",
+                "related",
+                "history",
+                "state",
+                "rows"
+              ],
+              "type": "string"
+            },
+            "title": "Tools",
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "description",
+          "tools"
+        ],
+        "title": "Source",
+        "type": "object"
+      },
       "SourceCoverage": {
         "additionalProperties": false,
         "properties": {
@@ -1980,6 +2968,89 @@
           "oversized"
         ],
         "title": "SourceCoverage",
+        "type": "object"
+      },
+      "SourceReport": {
+        "additionalProperties": false,
+        "description": "What a profile can look things up in.",
+        "properties": {
+          "gaps": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Gaps",
+            "type": "array"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/Source"
+            },
+            "title": "Sources",
+            "type": "array"
+          }
+        },
+        "required": [
+          "sources",
+          "gaps"
+        ],
+        "title": "SourceReport",
+        "type": "object"
+      },
+      "SourceTable": {
+        "additionalProperties": false,
+        "properties": {
+          "fields": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Fields",
+            "type": "array"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "timed": {
+            "title": "Timed",
+            "type": "boolean"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "title",
+          "fields",
+          "timed"
+        ],
+        "title": "SourceTable",
+        "type": "object"
+      },
+      "Statement": {
+        "additionalProperties": false,
+        "description": "One thing an answer says, and the evidence that says so.",
+        "properties": {
+          "evidence": {
+            "items": {
+              "pattern": "^e[1-9]\\d{0,4}$",
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Evidence",
+            "type": "array"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "evidence"
+        ],
+        "title": "Statement",
         "type": "object"
       },
       "UsageReport": {
@@ -2252,7 +3323,7 @@
     },
     "/ready": {
       "get": {
-        "description": "Whether reviews can be submitted, carried out and read.",
+        "description": "Whether questions and reviews can be submitted, carried out and read.",
         "operationId": "ready",
         "responses": {
           "200": {
@@ -2515,6 +3586,53 @@
         ]
       }
     },
+    "/v1/lookups": {
+      "post": {
+        "description": "Look one thing up as this person, without a model. What was found is not kept.",
+        "operationId": "look_up",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LookupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Found"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request failed"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Look Up",
+        "tags": [
+          "knowledge"
+        ]
+      }
+    },
     "/v1/me": {
       "get": {
         "operationId": "me",
@@ -2589,6 +3707,509 @@
         "summary": "Profiles",
         "tags": [
           "person"
+        ]
+      }
+    },
+    "/v1/profiles/{name}/sources": {
+      "get": {
+        "description": "Every system that a profile can look things up in, and how.",
+        "operationId": "list_sources",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z][a-z0-9-]{0,47}$",
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request failed"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Sources",
+        "tags": [
+          "knowledge"
+        ]
+      }
+    },
+    "/v1/questions": {
+      "get": {
+        "operationId": "list_questions",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "conversation",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Conversation"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 30,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuestionPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request failed"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Questions",
+        "tags": [
+          "questions"
+        ]
+      },
+      "post": {
+        "operationId": "ask_question",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "idempotency-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[A-Za-z0-9_-]{8,100}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuestionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Question"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request failed"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Ask Question",
+        "tags": [
+          "questions"
+        ]
+      }
+    },
+    "/v1/questions/{question}": {
+      "get": {
+        "operationId": "get_question",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "question",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Question",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Question"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request failed"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Question",
+        "tags": [
+          "questions"
+        ]
+      }
+    },
+    "/v1/questions/{question}/cancel": {
+      "post": {
+        "description": "Stop a question. Requests that a model already received may still be charged.",
+        "operationId": "cancel_question",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "question",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Question",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request failed"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Cancel Question",
+        "tags": [
+          "questions"
+        ]
+      }
+    },
+    "/v1/questions/{question}/evidence/{evidence}": {
+      "get": {
+        "description": "What an answer cites, read again from where it is, as this person.",
+        "operationId": "open_evidence",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "question",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Question",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "evidence",
+            "required": true,
+            "schema": {
+              "pattern": "^e[1-9]\\d{0,4}$",
+              "title": "Evidence",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Found"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request failed"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Open Evidence",
+        "tags": [
+          "questions"
+        ]
+      }
+    },
+    "/v1/questions/{question}/names": {
+      "get": {
+        "description": "What the tokens in an answer stand for, read again as this person. It is not kept.",
+        "operationId": "get_names",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "question",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Question",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NameReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request failed"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Names",
+        "tags": [
+          "questions"
+        ]
+      }
+    },
+    "/v1/questions/{question}/sent/{step}": {
+      "get": {
+        "description": "The text of one request to a model, exactly as it was sent.",
+        "operationId": "get_sent",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "question",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Question",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "step",
+            "required": true,
+            "schema": {
+              "maximum": 1000,
+              "minimum": 1,
+              "title": "Step",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SentReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request failed"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Sent",
+        "tags": [
+          "questions"
+        ]
+      }
+    },
+    "/v1/questions/{question}/shown": {
+      "get": {
+        "description": "Everything that models were told about what was found, after the tokenizer.",
+        "operationId": "get_shown",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "question",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Question",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShownReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request failed"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Shown",
+        "tags": [
+          "questions"
         ]
       }
     },
@@ -3071,7 +4692,7 @@
     },
     "/v1/usage": {
       "get": {
-        "description": "What models used. It is recorded only and changes nothing about any review.",
+        "description": "What models used. It is recorded only and changes nothing about any answer.",
         "operationId": "usage",
         "parameters": [
           {

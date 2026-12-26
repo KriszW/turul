@@ -14,8 +14,10 @@ from tests.conftest import BASE, needs_databases
 from tests.models import settings
 from tests.world import Lab
 from turul.api import Services, create_app
+from turul.ask.desks import Desks
 from turul.contracts import BearerCredential
 from turul.identity import Authenticator, Oidc
+from turul.storage import Files
 
 pytestmark = needs_databases
 OWN = "sim-alice-anthropic-token"
@@ -31,23 +33,28 @@ class Api:
         self.settings = settings(
             oidc_issuer=f"{BASE}/oidc", oidc_audience="turul", oidc_client_id="turul-lab"
         )
+        self.services = None
         self.client = self.serve()
 
     def serve(self):
         """Start the server again, for example with a changed context."""
         world = self.world
         oidc = Oidc(self.settings, True, self.sim.client())
-        services = Services(
+        gate = world.new_gate()
+        if self.services:
+            self.services.desks.close()
+        self.services = Services(
             settings=self.settings,
             context=world.context,
             database=self.lab.database,
             store=self.lab.artifacts,
             grants=world.grants,
             accounts=world.accounts,
-            gate=world.new_gate(),
+            gate=gate,
+            desks=Desks(gate, world.context, Files(self.lab.database), clock=lambda: world.time),
             authenticate=Authenticator(self.settings, world.grants, oidc),
         )
-        self.client = TestClient(create_app(services), raise_server_exceptions=False)
+        self.client = TestClient(create_app(self.services), raise_server_exceptions=False)
         return self.client
 
     def call(self, method, path, person="alice", token=None, **values):
@@ -73,10 +80,28 @@ class Api:
         assert found.json()["state"] == "completed", found.text
         return path
 
+    def submit_question(self, question, profile="company", person="alice", key=None, **values):
+        body = {"profile": profile, "question": question, **values}
+        headers = {"Idempotency-Key": key} if key else {}
+        return self.call("POST", "/v1/questions", person, json=body, headers=headers)
+
+    def ask(self, question, *arguments, person="alice", **values):
+        """Ask a question, let the worker answer it and return its path."""
+        answer = self.submit_question(question, *arguments, person=person, **values)
+        assert answer.status_code == 202, answer.text
+        assert self.lab.worker.run_once()
+        return f"/v1/questions/{answer.json()['id']}"
+
+    def look(self, tool, profile="company", person="alice", **lookup):
+        body = {"profile": profile, "lookup": {"tool": tool, **lookup}}
+        return self.call("POST", "/v1/lookups", person, json=body)
+
 
 @pytest.fixture
 def api(sim, tmp_path, database, artifacts):
-    return Api(sim, tmp_path, database, artifacts)
+    api = Api(sim, tmp_path, database, artifacts)
+    yield api
+    api.services.desks.close()
 
 
 def refused(answer, status, code):
@@ -114,13 +139,15 @@ def test_clients_learn_how_to_sign_in(api):
 
 
 def test_nothing_else_answers_without_a_person(api):
+    job = str(uuid4())
+    values = {"review": job, "question": job, "name": "orders", "evidence": "e1", "step": "1"}
     routes = [
-        (method, path.replace("{review}", str(uuid4())).replace("{name}", "orders"))
+        (method, path.format_map(values))
         for path, methods in create_app().openapi()["paths"].items()
         for method in methods
         if path not in ("/health", "/ready", "/v1/auth")
     ]
-    assert len(routes) == 15
+    assert len(routes) == 25
     for method, path in [*routes, ("get", "/openapi.json"), ("get", "/docs"), ("get", "/nope")]:
         answer = api.client.request(method, path)
         refused(answer, 401, "unauthenticated")
@@ -169,7 +196,10 @@ def test_profiles_name_the_accounts_that_are_still_missing(api):
     assert found["backend"]["reviewers"] == [
         {"name": "primary", "sdk": "anthropic", "model": "claude-sonnet-5"}
     ]
+    assert found["backend"]["model"]["name"] == "primary"
     assert found["operations"]["missing_accounts"] == ["personal"]
+    assert found["operations"]["model"]["name"] == "personal"
+    assert found["rules-only"]["model"] is None
     assert found["rules-only"]["verifier"] is None
     bob = {item["name"]: item for item in api.get("/v1/profiles", "bob").json()}
     assert bob["rules-only"]["missing_accounts"] == ["orders", "shipping", "storefront"]

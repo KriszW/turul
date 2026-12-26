@@ -7,6 +7,7 @@ read it, and a token of an earlier answer gets the one that the same value has n
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -73,6 +74,27 @@ def worth(turn: Turn, most: int) -> list[Shown]:
             placed |= _tokens([texts[other]])
     shown = {item.id: item for item in turn.shown}
     return [shown[name] for name in chosen]
+
+
+def reveal(lookup: Lookup, values: Mapping[str, str]) -> Lookup | None:
+    """A lookup that has tokens, with what they stand for. Nothing if one of them is unknown."""
+    known = True
+
+    def value(match: re.Match[str]) -> str:
+        nonlocal known
+        known = known and match[0] in values
+        return values.get(match[0], "")
+
+    def visit(part: Any) -> Any:
+        if isinstance(part, str):
+            return TOKEN.sub(value, part)
+        if isinstance(part, dict):
+            return {name: visit(item) for name, item in part.items()}
+        return [visit(item) for item in part] if isinstance(part, list) else part
+
+    raw = visit(lookup.model_dump())
+    # A name can be longer than its token.
+    return Lookup.model_validate(raw) if known else None
 
 
 def names(
@@ -161,4 +183,4 @@ def _tokens(texts: Iterable[str]) -> dict[str, None]:
     return dict.fromkeys(match[0] for text in texts for match in TOKEN.finditer(text))
 
 
-__all__ = ["Recall", "Turn", "names", "purpose", "said", "worth"]
+__all__ = ["Recall", "Turn", "names", "purpose", "reveal", "said", "worth"]

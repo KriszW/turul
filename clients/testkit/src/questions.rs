@@ -1,0 +1,268 @@
+//! The questions of the pretend Turul, their answers and what can be looked up.
+
+use serde_json::{Value, json};
+
+use crate::stub::{Answer, Request};
+use crate::turul::{HOSTILE, Outcome, World, page};
+
+/// The answered question that is in the history from the start.
+pub const ANSWERED: &str = "9c4f3085-9d6c-4d71-a082-3eb29c2f5d43";
+/// The question after it, in the same conversation.
+pub const FOLLOWED: &str = "ad504196-ae7d-4e82-b193-4fc3ad306e54";
+pub const UNANSWERED: &str = "be6152a7-bf8e-4f93-82a4-50d4be417f65";
+pub const HIDDEN: &str = "cf7263b8-c09f-40a4-93b5-61e5cf528076";
+
+pub(crate) fn api(world: &mut World, request: &Request, parts: &[&str]) -> Answer {
+    match (request.method.as_str(), parts) {
+        ("GET", ["v1", "profiles", _, "sources"]) => Answer::json(200, &sources()),
+        ("POST", ["v1", "lookups"]) => Answer::json(200, &found(&request.json()["lookup"])),
+        ("POST", ["v1", "questions"]) => {
+            let question = asked(&request.json(), &world.questions);
+            world.questions.insert(0, question.clone());
+            Answer::json(202, &question)
+        }
+        ("GET", ["v1", "questions"]) => {
+            let conversation = request.field("conversation");
+            let questions = world.questions.iter().filter(|question| {
+                conversation.is_none()
+                    || question["conversation"].as_str() == conversation.as_deref()
+            });
+            let details = ["request", "workspace_revision", "progress", "answer"];
+            page(request, "questions", questions, &details)
+        }
+        (_, ["v1", "questions", id, rest @ ..]) => {
+            let outcome = world.outcome;
+            let mut questions = world.questions.iter_mut();
+            questions
+                .find(|question| question["id"] == **id)
+                .and_then(|question| about(request, rest, question, outcome))
+                .unwrap_or_else(|| Answer::error(404, "not_found", "there is no such question"))
+        }
+        _ => Answer::error(404, "not_found", "there is no such address"),
+    }
+}
+
+fn about(
+    request: &Request,
+    rest: &[&str],
+    question: &mut Value,
+    outcome: Outcome,
+) -> Option<Answer> {
+    let finished = question["finished_at"].is_string();
+    Some(match (request.method.as_str(), rest) {
+        ("GET", []) => {
+            advance(question, outcome);
+            Answer::json(200, question)
+        }
+        ("POST", ["cancel"]) if finished => {
+            Answer::error(409, "conflict", "the question has already finished")
+        }
+        ("POST", ["cancel"]) => {
+            end(question, "cancelled");
+            Answer::text(204, "")
+        }
+        ("GET", _) if question["answer"].is_null() => {
+            Answer::error(409, "not_answered", "the question has no answer")
+        }
+        ("GET", ["evidence", evidence]) => {
+            let shown = shown();
+            let item = shown.iter().find(|item| item["id"] == **evidence)?;
+            Answer::json(200, &found(&item["open"]))
+        }
+        ("GET", ["names"]) => Answer::json(
+            200,
+            &json!({"names": {"<person:1>": format!("Ilona Varga {HOSTILE}"),
+                "<email:1>": "ilona@customer.example"},
+                "gaps": ["builds: the build server did not answer"]}),
+        ),
+        ("GET", ["shown"]) => Answer::json(
+            200,
+            &json!({"shown": shown(), "expires_at": "2026-04-04T05:06:07Z"}),
+        ),
+        ("GET", ["sent", step @ ("1" | "2")]) => Answer::json(
+            200,
+            &json!({"step": step.parse::<u64>().ok(), "steps": 2,
+                "text": format!("Question\nWho may cancel an order?\n{HOSTILE}"),
+                "expires_at": "2026-04-04T05:06:07Z"}),
+        ),
+        _ => return None,
+    })
+}
+
+fn end(question: &mut Value, state: &str) {
+    question["state"] = json!(state);
+    question["progress"] = json!("");
+    question["finished_at"] = json!("2026-03-04T05:07:00Z");
+}
+
+/// Moves a question one state further each time somebody looks.
+fn advance(question: &mut Value, outcome: Outcome) {
+    match (question["state"].as_str(), outcome) {
+        (Some("queued"), _) => {
+            question["state"] = json!("running");
+            question["progress"] = json!(format!("search: order cancel {HOSTILE}"));
+        }
+        (Some("running"), Outcome::Failure) => {
+            end(question, "failed");
+            question["failure"] = json!("the model service failed");
+        }
+        (Some("running"), Outcome::Clean) => {
+            end(question, "completed");
+            question["statements"] = json!(0);
+            question["answer"] = nothing();
+        }
+        (Some("running"), Outcome::Findings) => {
+            end(question, "completed");
+            question["statements"] = json!(3);
+            question["answer"] = answer();
+        }
+        _ => {}
+    }
+}
+
+// --- what is in it ---------------------------------------------------------------------
+
+pub(crate) fn history() -> Vec<Value> {
+    let mut follow_up = question(FOLLOWED, ANSWERED, "And who decided that?");
+    end(&mut follow_up, "completed");
+    follow_up["request"]["follows"] = json!(ANSWERED);
+    follow_up["statements"] = json!(0);
+    follow_up["answer"] = nothing();
+    let mut answered = question(ANSWERED, ANSWERED, "Who may cancel an order?");
+    end(&mut answered, "completed");
+    answered["statements"] = json!(3);
+    answered["answer"] = answer();
+    let title = format!("Hostile {HOSTILE} question");
+    let mut unanswered = question(UNANSWERED, UNANSWERED, &title);
+    end(&mut unanswered, "failed");
+    unanswered["failure"] = json!(format!("the model declined to answer {HOSTILE}"));
+    let mut hidden = question(HIDDEN, HIDDEN, "");
+    end(&mut hidden, "completed");
+    hidden["withheld"] = json!(true);
+    vec![follow_up, answered, unanswered, hidden]
+}
+
+fn question(id: &str, conversation: &str, text: &str) -> Value {
+    json!({
+        "id": id, "conversation": conversation, "profile": "backend", "title": text,
+        "state": "queued", "created_at": "2026-03-04T05:06:07Z", "finished_at": null,
+        "failure": null, "statements": null, "withheld": false,
+        "request": {"profile": "backend", "question": text, "follows": null, "lookups": []},
+        "workspace_revision": "r1", "progress": "", "answer": null,
+    })
+}
+
+fn asked(request: &Value, known: &[Value]) -> Value {
+    let id = format!("{:08x}-0000-4000-9000-000000000000", known.len());
+    let earlier = known.iter().find(|one| one["id"] == request["follows"]);
+    let conversation = earlier.map_or(json!(id), |one| one["conversation"].clone());
+    let mut question = question(&id, "", request["question"].as_str().unwrap_or_default());
+    question["conversation"] = conversation;
+    question["profile"] = request["profile"].clone();
+    question["request"] = request.clone();
+    question
+}
+
+fn answer() -> Value {
+    json!({
+        "statements": [
+            {"text": "Only staff may cancel an order.", "evidence": ["e1", "e2"]},
+            {"text": "<person:1> reported that a stranger cancelled hers.", "evidence": ["e1"]},
+            {"text": format!("Hostile {HOSTILE} statement"), "evidence": ["e3"]},
+        ],
+        "missing": "Nothing says since when.",
+        "citations": [
+            {"id": "e1", "kind": "ticket", "source": "tickets", "title": "A stranger cancelled",
+             "place": "SHOP-12", "at": "2026-03-01T08:00:00Z"},
+            {"id": "e2", "kind": "file", "source": "orders", "title": "docs/cancel.md",
+             "place": "docs/cancel.md:3-9", "at": null},
+            {"id": "e3", "kind": "rows", "source": "logs", "title": format!("requests {HOSTILE}"),
+             "place": "requests", "at": null},
+        ],
+        "gaps": ["builds: the build server did not answer"],
+        "dropped": 1, "steps": 2, "shown": 3, "model": "model-1", "usage_complete": true,
+        "asked": "Who may cancel an order?",
+    })
+}
+
+/// An answer that says only what is not known.
+fn nothing() -> Value {
+    json!({
+        "statements": [], "missing": "No source says who decided it.", "citations": [],
+        "gaps": [], "dropped": 0, "steps": 1, "shown": 0, "model": "model-1",
+        "usage_complete": true, "asked": "And who decided that?",
+    })
+}
+
+fn ticket() -> Value {
+    json!({"tool": "open", "reference": "SHOP-12", "sources": ["tickets"]})
+}
+
+fn document() -> Value {
+    json!({"tool": "open", "reference": "docs/cancel.md", "sources": ["orders"], "first": 3,
+        "last": 9})
+}
+
+fn logs() -> Value {
+    json!({"tool": "rows", "sources": ["logs"], "table": "requests",
+        "filters": [{"field": "Status", "op": "is", "value": "500"}]})
+}
+
+fn shown() -> [Value; 3] {
+    [
+        json!({"id": "e1", "kind": "ticket", "source": "tickets", "title": "A stranger cancelled",
+            "place": "SHOP-12", "at": "2026-03-01T08:00:00Z", "step": 1,
+            "text": "<person:1> writes from <email:1>.", "first": 1, "last": 1, "total": 1,
+            "cut": false, "details": [{"name": "state", "value": "Done"}], "open": ticket()}),
+        json!({"id": "e2", "kind": "file", "source": "orders", "title": "docs/cancel.md",
+            "place": "docs/cancel.md:3-9", "at": null, "step": 1,
+            "text": "Only staff may cancel.", "first": 3, "last": 9, "total": 40, "cut": true,
+            "open": document()}),
+        json!({"id": "e3", "kind": "rows", "source": "logs", "title": format!("requests {HOSTILE}"),
+            "place": "requests", "at": null, "step": 2, "columns": ["Caller", "Status"],
+            "rows": [["<person:1>", 500], [null, 500]], "open": logs()}),
+    ]
+}
+
+/// What a lookup finds, before the tokenizer. Only a few things are there.
+fn found(lookup: &Value) -> Value {
+    let ticket = json!({"kind": "ticket", "source": "tickets", "title": "A stranger cancelled",
+        "place": "SHOP-12", "text": format!("Ilona Varga writes. {HOSTILE}"), "first": 1,
+        "last": 1, "total": 1, "details": {"state": "Done", "points": 3},
+        "at": "2026-03-01T08:00:00Z", "url": "https://tickets.example/SHOP-12",
+        "open": ticket()});
+    let document = json!({"kind": "file", "source": "orders", "title": "docs/cancel.md",
+        "place": "docs/cancel.md:3-9", "text": "Only staff may cancel.", "first": 3, "last": 9,
+        "total": 40, "cut": true, "open": document()});
+    let rows = json!({"kind": "rows", "source": "logs", "title": "requests", "place": "requests",
+        "columns": ["Caller", "Status"], "rows": [["Ilona Varga", 500], [null, 500]],
+        "total": 2, "open": logs()});
+    let items = match (lookup["tool"].as_str(), lookup["reference"].as_str()) {
+        (Some("search"), _) => vec![ticket, document],
+        (Some("open"), Some("SHOP-12")) => vec![ticket],
+        (Some("open"), Some("docs/cancel.md")) => vec![document],
+        (Some("rows"), _) => vec![rows],
+        _ => vec![],
+    };
+    let gaps = match items.len() {
+        0 => json!(["there is no such thing here, or it is not visible to you"]),
+        _ => json!([]),
+    };
+    json!({"items": items, "gaps": gaps, "cut": false})
+}
+
+fn sources() -> Value {
+    json!({
+        "sources": [
+            {"name": "orders", "kind": "github", "description": "The order service",
+             "tools": ["search", "files", "open", "related", "history"], "tables": []},
+            {"name": "tickets", "kind": "jira", "description": format!("Tickets {HOSTILE}"),
+             "tools": ["search", "open"], "tables": []},
+            {"name": "logs", "kind": "kusto", "description": "Requests of all services",
+             "tools": ["rows"],
+             "tables": [{"name": "requests", "title": "Requests", "fields": ["Caller", "Status"],
+                 "timed": true}]},
+        ],
+        "gaps": ["builds: the build server did not answer"],
+    })
+}

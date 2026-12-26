@@ -338,7 +338,7 @@ impl UsageReport {
 }
 
 impl ProfileSummary {
-    /// What it reads and who reviews.
+    /// What it reads, who reviews and who answers questions.
     pub fn about(&self) -> String {
         let mut text = format!("Reviews {}", self.source.line());
         if !self.related.is_empty() {
@@ -356,6 +356,10 @@ impl ProfileSummary {
         if let Some(verifier) = &self.verifier {
             text += &format!("; {} checks what they say", verifier.name.line());
         }
+        text += &match &self.model {
+            Some(model) => format!("; {} answers questions", model.name.line()),
+            None => "; no model answers questions".to_owned(),
+        };
         text + "."
     }
 

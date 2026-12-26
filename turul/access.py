@@ -109,7 +109,7 @@ class Gate:
             raise error
 
     def authorize(self, principal: Principal, context: Context, profile: str) -> None:
-        """Whether a review with this profile may start at all."""
+        """Whether anything with this profile may start at all."""
         if profile not in context.profiles:
             raise Denied("this profile is not granted to you", "profile_denied")
         authorize(self._grants.access(principal), profile, context.profile_providers(profile))
@@ -165,7 +165,7 @@ class Gate:
             if name not in context.providers or context.binding(name) != binding:
                 # The name may point at something else now, so access to it proves nothing.
                 raise Denied(
-                    f"'{name}' was changed since this review ran. Submit it again",
+                    f"'{name}' was changed since this ran. Submit it again",
                     "context_changed",
                 )
 

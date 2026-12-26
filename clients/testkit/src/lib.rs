@@ -2,6 +2,7 @@
 
 pub mod lab;
 pub mod program;
+pub mod questions;
 mod repository;
 mod scratch;
 pub mod stub;

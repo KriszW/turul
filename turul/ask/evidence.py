@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from ..contracts import Cell, Citation, Found, Item, Lookup, Shown
+from ..contracts import Cell, Citation, Detail, Found, Item, Lookup, Shown
 from ..errors import Invalid, PrivacyViolation
 from ..privacy import Cleared, Person, Shield, Style
 from ..providers.sdk import iso
@@ -286,7 +286,10 @@ def _shown(view: Mapping[str, Any], spot: Lookup) -> Shown:
         place=_plain(view.get("place", "")),
         at=datetime.fromisoformat(at).astimezone(UTC) if at else None,
         step=view["step"],
-        details=[(_plain(item["name"]), _plain(item["value"])) for item in view.get("details", [])],
+        details=[
+            Detail(name=_plain(item["name"]), value=_plain(item["value"]))
+            for item in view.get("details", [])
+        ],
         text=_plain(view.get("text", "")),
         first=view.get("first", 0),
         last=view.get("last", 0),

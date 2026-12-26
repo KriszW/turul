@@ -139,6 +139,18 @@ values! {
         Unknown = "unknown",
     }
     AgentNotice { Withheld = "names_paths_and_source_withheld" }
+    /// How something is looked up. Models, coding agents and people use the same list.
+    Tool {
+        Search = "search",
+        Files = "files",
+        Open = "open",
+        Related = "related",
+        History = "history",
+        State = "state",
+        Rows = "rows",
+    }
+    /// How a column is compared.
+    Operator { Is = "is", Not = "not", Has = "has", Over = "over", Under = "under" }
 }
 
 impl ReviewState {
@@ -206,8 +218,206 @@ answers! {
         context: Vec<Text>,
         reviewers: Vec<ModelSummary>,
         verifier: Option<ModelSummary>,
+        /// Answers questions. Without one, things can only be looked up.
+        model: Option<ModelSummary>,
         missing_accounts: Vec<Text>,
     }
+
+    // --- looking things up ---
+
+    Condition { field: Text, op: Operator, value: Text }
+    Lookup {
+        tool: Tool,
+        #[serde(default)]
+        about: Text,
+        #[serde(default)]
+        reference: Text,
+        #[serde(default)]
+        sources: Vec<Text>,
+        #[serde(default)]
+        revision: Text,
+        #[serde(default)]
+        first: u64,
+        #[serde(default)]
+        last: u64,
+        #[serde(default)]
+        since: Text,
+        #[serde(default)]
+        until: Text,
+        #[serde(default)]
+        table: Text,
+        #[serde(default)]
+        filters: Vec<Condition>,
+        #[serde(default)]
+        group: Vec<Text>,
+    }
+    SourceTable { name: Text, title: Text, fields: Vec<Text>, timed: bool }
+    /// A system that can be asked, and how.
+    Source {
+        name: Text,
+        kind: Text,
+        description: Text,
+        tools: Vec<Tool>,
+        #[serde(default)]
+        tables: Vec<SourceTable>,
+    }
+    SourceReport { sources: Vec<Source>, gaps: Vec<Text> }
+    /// Something that was found, as the person who asked may see it.
+    Item {
+        kind: Text,
+        source: Text,
+        title: Text,
+        place: Text,
+        #[serde(default)]
+        text: Text,
+        #[serde(default)]
+        first: u64,
+        #[serde(default)]
+        last: u64,
+        #[serde(default)]
+        total: u64,
+        #[serde(default)]
+        cut: bool,
+        #[serde(default)]
+        details: BTreeMap<Text, Value>,
+        #[serde(default)]
+        columns: Vec<Text>,
+        #[serde(default)]
+        rows: Vec<Vec<Value>>,
+        #[serde(default)]
+        at: Option<Timestamp>,
+        #[serde(default)]
+        url: Option<Text>,
+        /// Finds the whole thing again.
+        open: Lookup,
+    }
+    Found {
+        #[serde(default)]
+        items: Vec<Item>,
+        #[serde(default)]
+        gaps: Vec<Text>,
+        #[serde(default)]
+        cut: bool,
+    }
+
+    // --- questions ---
+
+    QuestionRequest {
+        profile: Text,
+        question: Text,
+        #[serde(default)]
+        follows: Option<Uuid>,
+        #[serde(default)]
+        lookups: Vec<Lookup>,
+    }
+    /// One thing an answer says, and the evidence that says so.
+    Statement { text: Text, evidence: Vec<Text> }
+    /// Evidence that the model was given, without personal data.
+    Citation {
+        id: Text,
+        kind: Text,
+        source: Text,
+        title: Text,
+        place: Text,
+        #[serde(default)]
+        at: Option<Timestamp>,
+    }
+    Answer {
+        statements: Vec<Statement>,
+        /// What the evidence does not say.
+        #[serde(default)]
+        missing: Text,
+        citations: Vec<Citation>,
+        gaps: Vec<Text>,
+        /// Statements that were left out, because no evidence was given for them.
+        #[serde(default)]
+        dropped: u64,
+        steps: u64,
+        shown: u64,
+        model: Text,
+        usage_complete: bool,
+        /// The question as the model was asked it.
+        asked: Text,
+    }
+    QuestionSummary {
+        id: Uuid,
+        conversation: Uuid,
+        profile: Text,
+        title: Text,
+        state: ReviewState,
+        created_at: Timestamp,
+        #[serde(default)]
+        finished_at: Option<Timestamp>,
+        #[serde(default)]
+        failure: Option<Text>,
+        #[serde(default)]
+        statements: Option<u64>,
+        /// Access to the sources cannot be confirmed now, so details were left out.
+        #[serde(default)]
+        withheld: bool,
+    }
+    QuestionPage {
+        questions: Vec<QuestionSummary>,
+        #[serde(default)]
+        next: Option<Text>,
+    }
+    Question {
+        id: Uuid,
+        conversation: Uuid,
+        profile: Text,
+        title: Text,
+        state: ReviewState,
+        created_at: Timestamp,
+        #[serde(default)]
+        finished_at: Option<Timestamp>,
+        #[serde(default)]
+        failure: Option<Text>,
+        #[serde(default)]
+        statements: Option<u64>,
+        #[serde(default)]
+        withheld: bool,
+        request: QuestionRequest,
+        workspace_revision: Text,
+        /// What is being done right now.
+        #[serde(default)]
+        progress: Text,
+        #[serde(default)]
+        answer: Option<Answer>,
+    }
+    Detail { name: Text, value: Value }
+    /// Everything a model was told about one item, after the tokenizer.
+    Shown {
+        id: Text,
+        kind: Text,
+        source: Text,
+        title: Text,
+        place: Text,
+        #[serde(default)]
+        at: Option<Timestamp>,
+        step: u64,
+        #[serde(default)]
+        text: Text,
+        #[serde(default)]
+        first: u64,
+        #[serde(default)]
+        last: u64,
+        #[serde(default)]
+        total: u64,
+        #[serde(default)]
+        cut: bool,
+        #[serde(default)]
+        details: Vec<Detail>,
+        #[serde(default)]
+        columns: Vec<Text>,
+        #[serde(default)]
+        rows: Vec<Vec<Value>>,
+        open: Lookup,
+    }
+    ShownReport { shown: Vec<Shown>, expires_at: Timestamp }
+    /// The text of one request to a model, exactly as it was sent.
+    SentReport { step: u64, steps: u64, text: Text, expires_at: Timestamp }
+    /// What the tokens of an answer stand for, as far as the person can still read it.
+    NameReport { names: BTreeMap<Text, Text>, gaps: Vec<Text> }
 
     // --- reviews ---
 

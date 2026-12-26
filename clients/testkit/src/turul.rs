@@ -1,13 +1,14 @@
 //! A pretend Turul with a sign-in page, for journeys that need no lab.
 //!
-//! It keeps just enough state to be signed in to, linked and asked for reviews. Its
-//! text is hostile on purpose: whatever shows it must stay harmless.
+//! It keeps just enough state to be signed in to, linked, and asked questions and for
+//! reviews. Its text is hostile on purpose: whatever shows it must stay harmless.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 use serde_json::{Value, json};
 
+use crate::questions;
 use crate::stub::{Answer, Request, Stub};
 
 /// Clears a screen, changes a window title and reverses text when printed as it is.
@@ -28,10 +29,12 @@ pub enum Consent {
     Wait,
 }
 
-/// How a review that was asked for ends.
+/// How a review or a question that was asked for ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
+    /// With findings, or with an answer.
     Findings,
+    /// Without findings, or with an answer that nothing is known.
     Clean,
     Failure,
     /// Runs until it is cancelled.
@@ -49,6 +52,8 @@ pub struct World {
     pub profiles: Vec<Value>,
     /// Newest first.
     pub reviews: Vec<Value>,
+    /// Newest first.
+    pub questions: Vec<Value>,
     /// Answers that replace the usual ones, by method and path.
     pub instead: Vec<(String, Answer)>,
     access: BTreeSet<String>,
@@ -309,16 +314,8 @@ fn api(world: &mut World, request: &Request, call: &str) -> Answer {
             Answer::json(202, &review)
         }
         ("GET", ["v1", "reviews"]) => {
-            let limit = request.field("limit").and_then(|text| text.parse().ok());
-            let start = request.field("before").and_then(|text| text.parse().ok());
-            let (limit, start) = (limit.unwrap_or(20), start.unwrap_or(0));
-            let page: Vec<_> = world.reviews.iter().skip(start).take(limit).collect();
-            let more = world.reviews.len() > start + limit;
-            Answer::json(
-                200,
-                &json!({"reviews": page.into_iter().map(summary).collect::<Vec<_>>(),
-                    "next": more.then(|| (start + limit).to_string())}),
-            )
+            let details = ["request", "workspace_revision", "pins", "result"];
+            page(request, "reviews", world.reviews.iter(), &details)
         }
         ("GET", ["v1", "usage"]) => Answer::json(200, &usage()),
         (_, ["v1", "reviews", id, rest @ ..]) => {
@@ -330,8 +327,28 @@ fn api(world: &mut World, request: &Request, call: &str) -> Answer {
             about_review(request, rest, review, outcome)
                 .unwrap_or_else(|| Answer::error(404, "not_found", call))
         }
-        _ => Answer::error(404, "not_found", "there is no such address"),
+        _ => questions::api(world, request, &parts),
     }
+}
+
+/// The part of a list that was asked for, without what only one of them has.
+pub(crate) fn page<'a>(
+    request: &Request,
+    name: &str,
+    all: impl Iterator<Item = &'a Value>,
+    details: &[&str],
+) -> Answer {
+    let number = |field: &str| request.field(field).and_then(|text| text.parse().ok());
+    let (limit, start) = (number("limit").unwrap_or(20), number("before").unwrap_or(0));
+    let mut rest: Vec<_> = all.skip(start).cloned().collect();
+    let more = rest.len() > limit;
+    rest.truncate(limit);
+    for one in &mut rest {
+        let fields = one.as_object_mut().expect("everything listed is an object");
+        fields.retain(|field, _| !details.contains(&&**field));
+    }
+    let next = more.then(|| (start + limit).to_string());
+    Answer::json(200, &json!({name: rest, "next": next}))
 }
 
 fn about_review(
@@ -400,12 +417,13 @@ fn world() -> World {
         json!({"name": name, "kind": kind, "purpose": purpose, "accepts": accepts,
             "linked": false, "expires_at": null, "renewable": false, "sign_in": sign_in})
     };
+    let model = |name: &str| json!({"name": name, "sdk": "anthropic", "model": "model-1"});
     let profile = |name: &str, description: &str, reviewers: Value, verifier: Value| {
         json!({"name": name, "description": description, "source": "orders",
             "related": ["storefront"], "context": ["tickets", "builds"],
+            "model": if verifier.is_null() { Value::Null } else { model("primary") },
             "reviewers": reviewers, "verifier": verifier, "missing_accounts": []})
     };
-    let model = |name: &str| json!({"name": name, "sdk": "anthropic", "model": "model-1"});
     World {
         consent: Consent::Agree,
         outcome: Outcome::Findings,
@@ -432,6 +450,7 @@ fn world() -> World {
             ),
         ],
         reviews: vec![finished(), failed(), withheld()],
+        questions: questions::history(),
         instead: Vec::new(),
         access: BTreeSet::new(),
         refresh: BTreeMap::new(),
@@ -484,15 +503,6 @@ fn submitted(request: &Value, number: usize) -> Value {
     review["request"] = request.clone();
     review["finished_at"] = Value::Null;
     review
-}
-
-fn summary(review: &Value) -> Value {
-    let mut summary = review.clone();
-    let fields = summary.as_object_mut().expect("a review is an object");
-    for detail in ["request", "workspace_revision", "pins", "result"] {
-        fields.remove(detail);
-    }
-    summary
 }
 
 fn finding(fingerprint: &str, basis: &str, severity: &str, title: &str) -> Value {

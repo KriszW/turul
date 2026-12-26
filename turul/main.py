@@ -25,6 +25,7 @@ import uvicorn
 from .access import Gate
 from .accounts import Accounts
 from .api import Services, create_app
+from .ask.desks import Desks
 from .errors import Invalid, TurulError, Unavailable
 from .identity import Authenticator, Grants, Oidc, Principal
 from .inference import check_models, open_model
@@ -32,7 +33,7 @@ from .intelligence.isolated import hide_memory
 from .logs import configure, failure
 from .providers.sdk import ProviderEnv
 from .settings import Settings, is_loopback, need
-from .storage import Artifacts, Database, migrate
+from .storage import Artifacts, Database, Files, migrate
 from .vault import Vault, new_key
 from .web import connect, http_client, tls
 from .worker import Worker
@@ -154,6 +155,7 @@ def _api(options: argparse.Namespace) -> None:
     verify = tls(settings.ca_file)
     issuer = http_client(verify, 10, proxy=settings.proxy)
     oidc = Oidc(settings, verify, issuer) if settings.oidc_issuer else None
+    desks = Desks(parts.gate, parts.context, Files(parts.database))
     services = Services(
         settings=settings,
         context=parts.context,
@@ -162,6 +164,7 @@ def _api(options: argparse.Namespace) -> None:
         grants=parts.grants,
         accounts=parts.accounts,
         gate=parts.gate,
+        desks=desks,
         authenticate=Authenticator(settings, parts.grants, oidc),
     )
     server = uvicorn.Server(
@@ -186,6 +189,7 @@ def _api(options: argparse.Namespace) -> None:
                 signal.signal(name, signal.default_int_handler)
             server.run(sockets=[listener])
     finally:
+        desks.close()
         parts.close()
 
 
@@ -258,10 +262,10 @@ def _forget(options: argparse.Namespace) -> None:
     try:
         database.open()
         database.check()
-        accounts, reviews = database.forget(person.owner)
+        accounts, jobs = database.forget(person.owner)
     finally:
         database.close()
-    print(f"removed {accounts} linked accounts and {reviews} reviews")
+    print(f"removed {accounts} linked accounts and {jobs} questions and reviews")
 
 
 def _new_key(options: argparse.Namespace) -> None:
@@ -305,13 +309,15 @@ def parser() -> argparse.ArgumentParser:
         help="a TLS gateway is the only way to reach this port",
     )
     api.set_defaults(run=_api)
-    worker = commands.add_parser("worker", help="carry out queued reviews")
+    worker = commands.add_parser("worker", help="answer questions and carry out reviews")
     worker.set_defaults(run=_worker)
     prepare = commands.add_parser("migrate", help="prepare the databases, as an administrator")
     prepare.set_defaults(run=_migrate)
     check = commands.add_parser("check", help="check the configuration without using it")
     check.set_defaults(run=_check)
-    forget = commands.add_parser("forget", help="remove a person's linked accounts and reviews")
+    forget = commands.add_parser(
+        "forget", help="remove a person's linked accounts, questions and reviews"
+    )
     forget.add_argument("subject", help="the person's subject, as in the grants")
     forget.set_defaults(run=_forget)
     key = commands.add_parser("new-key", help="create or rotate the key for linked accounts")
