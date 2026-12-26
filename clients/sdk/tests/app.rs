@@ -306,6 +306,37 @@ fn accounts_are_checked_and_unlinked() {
     desk.until("nothing is linked", |app| {
         app.accounts.value.is_some() && app.linked().is_empty()
     });
+    assert!(!desk.app.checks.contains_key(&"code".into()));
+
+    let away = Answer::error(503, "unavailable", "away");
+    desk.turul.world().answer("DELETE /v1/accounts/cloud", away);
+    desk.app.ask_first(Confirm::Unlink("cloud".into()));
+    desk.app.confirm();
+    desk.until("the failure", |app| {
+        app.checks.contains_key(&"cloud".into())
+    });
+    assert!(desk.app.checks[&"cloud".into()].is_err() && complains(&desk.app));
+}
+
+/// Which questions may be seen depends on what a person can read.
+#[test]
+fn the_history_is_read_again_when_accounts_change() {
+    let mut desk = signed_in();
+    let nothing = Answer::json(200, &json!({"questions": [], "next": null}));
+    desk.turul.world().answer("GET /v1/questions", nothing);
+    desk.app.link(&names(&["code"]));
+    desk.until("the other history", |app| {
+        app.history.value.as_ref().is_some_and(Vec::is_empty)
+    });
+    desk.turul.world().instead.clear();
+    desk.app.ask_first(Confirm::Unlink("code".into()));
+    desk.app.confirm();
+    desk.until("the first history", |app| {
+        app.history
+            .value
+            .as_ref()
+            .is_some_and(|rows| !rows.is_empty())
+    });
 }
 
 // --- asking ----------------------------------------------------------------------------

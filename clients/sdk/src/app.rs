@@ -23,7 +23,7 @@ pub use self::open::{Open, Section};
 pub use self::questions::{Talk, talks, unfinished};
 pub use self::trail::Page;
 use crate::accounts::LinkPlan;
-use crate::describe::{Remedy, short};
+use crate::describe::Remedy;
 use crate::error::{Error, Kind, Result};
 use crate::models::{
     Account, CredentialKind, Me, ProfileSummary, QuestionSummary, SignInMethod, SourceReport,
@@ -78,7 +78,7 @@ impl std::fmt::Display for Confirm {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::SignOut => f.write_str("Sign out of this server?"),
-            Self::Cancel(id) => write!(f, "Stop question {}?", short(*id)),
+            Self::Cancel(_) => f.write_str("Stop this question?"),
             Self::Unlink(name) => write!(
                 f,
                 "Unlink {}? Nothing can be read with it until you link it again.",
@@ -493,8 +493,10 @@ impl App {
             Some(Confirm::Cancel(id)) => self.cancel(id),
             Some(Confirm::Unlink(name)) => {
                 self.with_accounts(vec![name.clone()], move |client| {
+                    // An account that is gone does not work, so there is nothing to tell.
                     let outcome = client.unlink(name.raw());
-                    vec![(name, outcome)]
+                    let failure = outcome.err().map(|error| (name, Err(error)));
+                    failure.into_iter().collect()
                 });
             }
         }
@@ -567,8 +569,9 @@ impl App {
         }
         self.refresh_accounts();
         self.refresh_profiles();
-        // Other systems can be asked now.
+        // Other systems can be asked now, and other questions may be seen.
         self.sources = Load::default();
+        self.refresh_history();
     }
 
     /// Links accounts, or every missing one. Those that need a typed credential are

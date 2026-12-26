@@ -136,7 +136,10 @@ impl Question {
             _ if self.withheld => WITHHELD.into(),
             JobState::Queued | JobState::Running => "There is no answer yet.".into(),
             JobState::Completed => "The answer is not available.".into(),
-            _ => format!("There is no answer. The question {}.", self.outcome()),
+            JobState::Failed => format!("There is no answer. The question {}.", self.outcome()),
+            JobState::Interrupted | JobState::Cancelled => {
+                format!("There is no answer. The question was {}.", self.outcome())
+            }
         })
     }
 
@@ -380,7 +383,12 @@ mod tests {
             (
                 json!({"state": "interrupted", "failure": " "}),
                 "interrupted",
-                "The question interrupted.",
+                "The question was interrupted.",
+            ),
+            (
+                json!({"state": "cancelled"}),
+                "cancelled",
+                "The question was cancelled.",
             ),
             (
                 json!({"state": "completed", "statements": 1, "withheld": true}),
