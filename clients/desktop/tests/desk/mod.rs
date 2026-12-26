@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{Event, Key, Modifiers, Vec2, accesskit::Role};
+use eframe::egui::{Event, Key, Modifiers, OutputCommand, Vec2, ViewportCommand, accesskit::Role};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use turul_desktop::{Choice, Desktop, Settings};
@@ -12,6 +12,12 @@ use turul_sdk::text::is_hostile;
 
 pub struct Desk {
     pub harness: Harness<'static, Desktop>,
+    /// What was copied last.
+    pub copied: String,
+    /// What the title bar says.
+    pub title: String,
+    /// Whether the window has asked for the attention of the person.
+    pub calls: bool,
 }
 
 /// Settings for a server that is known, with a token store of the test's choice.
@@ -30,19 +36,58 @@ pub fn settings(address: &str, ca_file: &str, store: Arc<dyn TokenStore>) -> Set
 impl Desk {
     pub fn open(settings: Settings) -> Self {
         let harness = Harness::builder()
-            .with_size([1000.0, 700.0])
+            .with_size([1280.0, 820.0])
             .build_eframe(|cc| Desktop::new(&cc.egui_ctx, settings));
-        Self { harness }
+        Self {
+            harness,
+            copied: String::new(),
+            title: String::new(),
+            calls: false,
+        }
+    }
+
+    /// Draws the window, and takes what it tells the system.
+    pub fn step(&mut self) {
+        self.harness.step();
+        let output = self.harness.output();
+        for command in &output.platform_output.commands {
+            if let OutputCommand::CopyText(text) = command {
+                self.copied.clone_from(text);
+            }
+        }
+        let views = output.viewport_output.values();
+        for command in views.flat_map(|view| &view.commands) {
+            match command {
+                ViewportCommand::Title(title) => self.title.clone_from(title),
+                ViewportCommand::RequestUserAttention(_) => self.calls = true,
+                _ => {}
+            }
+        }
+    }
+
+    fn steps(&mut self, count: usize) {
+        for _ in 0..count {
+            self.step();
+        }
     }
 
     pub fn resize(&mut self, width: f32, height: f32) {
         self.harness.set_size(Vec2::new(width, height));
-        self.harness.run_steps(3);
+        self.steps(3);
+    }
+
+    /// Tells the window whether the person is working in it or in another one.
+    pub fn has_focus(&mut self, has_focus: bool) {
+        let input = self.harness.input_mut();
+        let id = input.viewport_id;
+        input.viewports.entry(id).or_default().focused = Some(has_focus);
+        input.focused = has_focus;
+        self.steps(2);
     }
 
     /// Everything that is in the window, one piece of text per line.
     pub fn texts(&mut self) -> String {
-        self.harness.step();
+        self.step();
         let mut texts = String::new();
         for node in self.harness.root().children_recursive() {
             let node = node.accesskit_node();
@@ -102,7 +147,23 @@ impl Desk {
         } else {
             node.click_accesskit();
         }
-        self.harness.run_steps(2);
+        self.steps(2);
+    }
+
+    /// Clicks on the first control whose name has this in it.
+    #[track_caller]
+    pub fn click_about(&mut self, text: &str) {
+        self.until(text, |texts| texts.contains(text));
+        let nodes = self.harness.root().children_recursive();
+        let names = nodes.filter_map(|node| {
+            let node = node.accesskit_node();
+            let is_control = !matches!(node.role(), Role::Label | Role::TextRun);
+            node.label()
+                .filter(|name| is_control && name.contains(text))
+        });
+        let name = names.map(|name| name.to_string()).next();
+        let name = name.unwrap_or_else(|| panic!("nothing to click on is about {text}"));
+        self.click(&name);
     }
 
     /// Clicks on the row of a list that says this.
@@ -123,14 +184,51 @@ impl Desk {
     }
 
     pub fn press_with(&mut self, modifiers: Modifiers, key: Key) {
-        self.harness.key_press_modifiers(modifiers, key);
-        self.harness.run_steps(2);
+        // The harness draws once for each event that it is given, and only the last picture
+        // can be looked at.
+        self.harness.input_mut().modifiers = modifiers;
+        for pressed in [true, false] {
+            self.harness.input_mut().events.push(Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers,
+            });
+            self.step();
+        }
+        self.harness.input_mut().modifiers = Modifiers::NONE;
+        self.steps(2);
     }
 
     /// Types into whatever has the focus.
     pub fn types(&mut self, text: &str) {
         self.harness.event(Event::Text(text.into()));
-        self.harness.step();
+        self.steps(2);
+    }
+
+    /// Goes from control to control until one has a name that starts like this.
+    #[track_caller]
+    pub fn tab_to(&mut self, start: &str) {
+        let mut seen = Vec::new();
+        for _ in 0..80 {
+            self.press(Key::Tab);
+            let name = self.focused();
+            if name.starts_with(start) {
+                return;
+            }
+            seen.push(name);
+        }
+        panic!("{start} cannot be reached from {seen:#?}");
+    }
+
+    /// How far a text is from the top of the window, if it is in it.
+    pub fn top_of(&self, text: &str) -> Option<f32> {
+        let window = self.harness.ctx.content_rect();
+        let nodes = self.harness.query_all_by_label(text);
+        let rects = nodes.map(|node| node.rect());
+        let mut rects = rects.filter(|rect| window.contains(rect.center()));
+        Some(rects.next()?.top())
     }
 
     /// Puts the focus on the field with this name and types into it.
@@ -149,15 +247,14 @@ impl Desk {
             })
             .unwrap_or_else(|| panic!("no field is called {name}"));
         field.focus();
-        self.harness.run_steps(2);
-        self.harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
-        self.harness.run_steps(2);
+        self.steps(2);
+        self.press_with(Modifiers::COMMAND, Key::A);
         self.types(text);
     }
 
     /// The name of the control that has the focus.
     pub fn focused(&mut self) -> String {
-        self.harness.step();
+        self.step();
         let mut nodes = self.harness.root().children_recursive();
         let node = nodes.find(|node| node.is_focused());
         node.and_then(|node| node.accesskit_node().label())

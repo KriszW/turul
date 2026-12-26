@@ -55,8 +55,8 @@ fn first_visit(lab: &Lab, address: &str, user: &str) -> Desk {
 /// Chooses the profile that reads everything, and links what it needs.
 #[track_caller]
 fn prepare(lab: &Lab, desk: &mut Desk, user: &str) {
-    desk.click("Profile");
-    desk.click("company");
+    desk.click_about("Profile ");
+    desk.click_about("company");
     desk.click("Link them");
     lab.agree_until(user, || desk.texts(), |shown| shown.contains("Link aws"));
     for account in ["aws", "suppliers"] {
@@ -77,16 +77,6 @@ fn ask(desk: &mut Desk, question: &str) {
     desk.press(Key::Enter);
 }
 
-/// Opens the source that has this in its line.
-#[track_caller]
-fn opens(desk: &mut Desk, source: &str) {
-    let texts = desk.sees("Sources");
-    let sources = texts.lines().skip_while(|line| *line != "Sources");
-    let line = sources.skip(1).find(|line| line.contains(source));
-    let line = line.unwrap_or_else(|| panic!("no {source} in:\n{texts}"));
-    desk.click(line);
-}
-
 /// Nothing in the window may be a token. The ID of an access key is a name and may be seen.
 #[track_caller]
 fn tells_no_token(texts: &str) {
@@ -101,17 +91,21 @@ fn from_signing_in_to_signing_out_in_a_window() {
     prepare(&lab, &mut desk, "alice");
     ask(&mut desk, WHY);
     tells_no_token(&desk.sees(STAFF));
+    // How it got there can be read afterwards, too.
+    desk.click_about("Looked at ");
+    desk.sees("Searched for ");
     // The ticket names the customer, which the model never saw.
-    opens(&mut desk, "SHOP-12 in tickets");
+    desk.click_about("SHOP-12 in tickets");
     tells_no_token(&desk.sees("Ilona Varga"));
     desk.press(Key::Escape);
-    desk.sees(STAFF);
+    desk.loses("Ilona Varga");
+    desk.click(&format!("Details {WHY}"));
     for (part, text) in [
-        (Key::Num2, "Shown to the model"),
-        (Key::Num3, "as it was sent"),
-        (Key::Num4, "claude-"),
+        ("Shown", "with tokens for personal data"),
+        ("Sent", "as it was sent"),
+        ("Usage", "claude-"),
     ] {
-        desk.press(part);
+        desk.click(part);
         let texts = desk.sees(text);
         tells_no_token(&texts);
         assert!(!texts.contains("Varga"), "{texts}");
@@ -120,11 +114,10 @@ fn from_signing_in_to_signing_out_in_a_window() {
     // A question that goes on from another one.
     ask(&mut desk, DEADLINE);
     desk.sees("30 days");
-    desk.press(Key::F);
     desk.types("Why do we give them more than the law asks for?");
     desk.press(Key::Enter);
-    desk.sees("Question 2 of 2");
-    desk.sees("often come late");
+    let texts = desk.sees("often come late");
+    assert!(texts.contains(DEADLINE), "{texts}");
 
     // Looking something up without the model.
     desk.command(Key::Num2);
@@ -141,11 +134,12 @@ fn from_signing_in_to_signing_out_in_a_window() {
     ask(&mut desk, WHY);
     desk.sees("1 question running");
     desk.click("Stop");
-    desk.sees("Are you sure?");
-    desk.press(Key::Y);
-    desk.sees("cancelled");
+    desk.sees("The question was stopped");
+    desk.loses("1 question running");
 
-    desk.click("Sign out");
+    desk.command(Key::K);
+    desk.types("sign out");
+    desk.press(Key::Enter);
     desk.sees("Are you sure?");
     desk.press(Key::Y);
     let texts = desk.sees("You are not signed in");
@@ -181,9 +175,8 @@ fn people_only_get_what_they_may_see_in_a_window() {
     // What was visible a moment ago is gone with the next answer.
     desk.press(Key::F5);
     desk.loses(STAFF);
-    desk.press(Key::Escape);
-    let texts = desk.sees("(title withheld)");
-    assert!(!texts.contains(WHY), "{texts}");
+    desk.sees("(title withheld)");
+    desk.loses(WHY);
 }
 
 fn a_window_survives_an_outage() {
@@ -198,7 +191,7 @@ fn a_window_survives_an_outage() {
     desk.sees("Not up to date");
     // The window still answers while the server does not.
     desk.command(Key::Num2);
-    desk.sees("Look something up");
+    desk.sees("What this profile can look things up in");
     desk.command(Key::Num1);
     desk.sees("Stop");
     relay.mend();
