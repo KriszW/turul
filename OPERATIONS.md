@@ -217,6 +217,11 @@ reader's own accounts, whenever somebody opens them. What the tokens of an answe
 is not stored either, only fingerprints that need `vault.key` (D74). The tokenizer can miss
 a name, so what a model was told can have personal data in it.
 
+What coding agents were given is only in the memory of the API. It ends two hours after an
+agent last asked, when the API restarts, and when the person changes their accounts. The agent
+is told and starts again. Run one API process, as the Compose file does, because a second one
+would not know the sessions of the first.
+
 ## Limits
 
 | Limit | Value |
@@ -226,6 +231,8 @@ a name, so what a model was told can have personal data in it.
 | Requests to a model per question, and lookups per request | 8 and 6 |
 | Lookups that one person can run at once, and everybody together | 6 and 24 |
 | Time the API waits for a lookup before the client has to ask again | 25 seconds, the lookup goes on |
+| Text that a coding agent is given at once | 40,000 characters, or 1,000 to 400,000 if it asks for that |
+| Coding agents at work per person, and for everybody together | 20 and 500, then the one that was idle the longest ends |
 | Size of an analysed file | 1 MB |
 | Time to parse one file | 60 seconds |
 | Uncommitted files per review | 300 files, 5 million characters |

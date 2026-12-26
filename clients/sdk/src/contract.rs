@@ -316,19 +316,21 @@ macro_rules! answers {
 answers! {
     Account, AgentEvidence, AgentFinding, AgentSource, Answer, Assessment, ChangeStats, Citation,
     Condition, ContextReport, Coverage, Detail, DeviceSignIn, Diff, DiffFile, DiffRow, ErrorBody,
-    ErrorResponse, Evidence, Fact, Finding, Found, GraphEdge, GraphNode, GraphView, Health, Item,
+    ErrorResponse, Evidence, Fact, Finding, Found, GraphEdge, GraphNode, GraphView, Handed, Health, Item,
     Lookup, Me, ModelSummary, NameReport, PassReport, PendingFile, Pin, ProfileSummary, Question,
     QuestionPage, QuestionRequest, QuestionSummary, Review, ReviewPage, ReviewRequest,
     ReviewResult, ReviewState, ReviewSummary, Selection, SentReport, Shown, ShownReport, SignIn,
-    Source, SourceCoverage, SourceReport, SourceTable, Statement, UsageReport, UsageRow,
+    Source, SourceCoverage, SourceReport, SourceTable, Statement, Told, UsageReport, UsageRow,
     UsageTotal,
 }
 
 /// Components that only ever travel to the server.
 const ONLY_SENT: &[&str] = &[
+    "AgentLookup",
     "AwsCredential",
     "BasicCredential",
     "BearerCredential",
+    "ContextRequest",
     "LookupRequest",
 ];
 
@@ -502,6 +504,34 @@ fn questions_and_lookups_follow_the_contract() {
         lookup: &least,
     };
     complete("LookupRequest", &request);
+    let mut agent = AgentSession {
+        profile: text(),
+        id: "6f1c0d52-6a39-4a4e-9d5f-0b8f6f9c2a10".parse().unwrap(),
+        most: Some(MAX_ROOM),
+    };
+    let task = |agent: &AgentSession, least: bool| {
+        let (lookup, task) = (&lookup, "SHOP-12");
+        let looking = NewAgentLookup {
+            session: agent,
+            lookup,
+        };
+        let starting = NewContextRequest {
+            session: agent,
+            task,
+        };
+        agent.check().unwrap();
+        starting.check().unwrap();
+        if least {
+            assert_eq!(component_problems("AgentLookup", &looking), [""; 0]);
+            assert_eq!(component_problems("ContextRequest", &starting), [""; 0]);
+        } else {
+            complete("AgentLookup", &looking);
+            complete("ContextRequest", &starting);
+        }
+    };
+    task(&agent, false);
+    agent.most = None;
+    task(&agent, true);
     let small = NewQuestion::new("company", "Why?");
     assert_eq!(component_problems("QuestionRequest", &small), [""; 0]);
 }
@@ -554,6 +584,8 @@ fn the_limits_this_side_checks_are_the_contracts() {
         collect_limits(name, component(name), &mut limits);
     }
     let expected = [
+        format!("AgentLookup.most maximum {MAX_ROOM}"),
+        format!("AgentLookup.most minimum {MIN_ROOM}"),
         "AwsCredential.access_key_id maxLength 128".into(),
         "AwsCredential.access_key_id minLength 16".into(),
         "BasicCredential.username maxLength 256".into(),
@@ -571,6 +603,10 @@ fn the_limits_this_side_checks_are_the_contracts() {
         format!("Lookup.sources maxItems {MAX_SOURCES}"),
         format!("Lookup.table maxLength {MAX_TABLE}"),
         format!("Lookup.until maxLength {MAX_TIME}"),
+        format!("ContextRequest.most maximum {MAX_ROOM}"),
+        format!("ContextRequest.most minimum {MIN_ROOM}"),
+        format!("ContextRequest.task maxLength {MAX_TASK}"),
+        "ContextRequest.task minLength 1".into(),
         format!("PendingFile.path maxLength {MAX_PATH}"),
         "PendingFile.path minLength 1".into(),
         format!("PendingFile.text maxLength {MAX_PENDING_TEXT}"),

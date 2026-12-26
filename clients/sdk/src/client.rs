@@ -13,13 +13,13 @@ use crate::accounts::{LinkGroup, Linked};
 use crate::error::{Error, Kind, Result};
 use crate::http::{self, Call, SignInHttp, TurulHttp};
 use crate::models::{
-    Account, AgentEvidence, ContextReport, Diff, Found, GraphView, Health, Me, NameReport,
+    Account, AgentEvidence, ContextReport, Diff, Found, GraphView, Handed, Health, Me, NameReport,
     ProfileSummary, Question, QuestionPage, Review, ReviewPage, ReviewState, SentReport,
     ShownReport, SignIn, SourceReport, UsageReport,
 };
 use crate::requests::{
-    Credential, NewLookup, NewLookupRequest, NewQuestion, NewReview, check_name, is_evidence,
-    is_submission_key,
+    AgentSession, Credential, NewAgentLookup, NewContextRequest, NewLookup, NewLookupRequest,
+    NewQuestion, NewReview, check_name, is_evidence, is_submission_key,
 };
 use crate::server::Server;
 use crate::sign_in::{self, Prompt, Stop};
@@ -108,6 +108,9 @@ operations! {
     NAMES: NameReport = "GET" "/v1/questions/{question}/names" [] 200;
     SHOWN: ShownReport = "GET" "/v1/questions/{question}/shown" [] 200;
     SENT: SentReport = "GET" "/v1/questions/{question}/sent/{step}" [] 200;
+    AGENT_CONTEXT: Handed = "POST" "/v1/agents/context" [] 200 body;
+    AGENT_LOOK: Handed = "POST" "/v1/agents/lookups" [] 200 body;
+    AGENT_SOURCES: SourceReport = "GET" "/v1/agents/sources" ["profile", "session"] 200;
 }
 
 /// What one request adds to its operation.
@@ -729,6 +732,71 @@ impl Client {
                 ..Details::default()
             },
         )
+    }
+}
+
+/// What coding agents read. All of it went through the tokenizer.
+impl Client {
+    /// What has to be known before a task is started: the key of a ticket, or what has to
+    /// be done.
+    pub fn task_context(&self, agent: &AgentSession, task: &str, stop: &Stop) -> Result<Handed> {
+        let request = NewContextRequest {
+            session: agent,
+            task,
+        };
+        request.check()?;
+        self.hand(&AGENT_CONTEXT, &request, stop)
+    }
+
+    /// Looks one thing up. The lookup can use the IDs and tokens of the session.
+    pub fn look_for_agent(
+        &self,
+        agent: &AgentSession,
+        lookup: &NewLookup,
+        stop: &Stop,
+    ) -> Result<Handed> {
+        agent.check()?;
+        lookup.check()?;
+        let request = NewAgentLookup {
+            session: agent,
+            lookup,
+        };
+        self.hand(&AGENT_LOOK, &request, stop)
+    }
+
+    fn hand(
+        &self,
+        operation: &Operation<Handed>,
+        request: &impl Serialize,
+        stop: &Stop,
+    ) -> Result<Handed> {
+        let body = json(request)?;
+        patiently(stop, || {
+            self.call(
+                operation,
+                Details {
+                    body: Some(body.clone()),
+                    ..Details::default()
+                },
+            )
+        })
+    }
+
+    /// What a coding agent can look things up in.
+    pub fn agent_sources(&self, agent: &AgentSession, stop: &Stop) -> Result<SourceReport> {
+        agent.check()?;
+        patiently(stop, || {
+            self.call(
+                &AGENT_SOURCES,
+                Details {
+                    query: &[
+                        ("profile", Some(agent.profile.clone())),
+                        ("session", Some(agent.id.to_string())),
+                    ],
+                    ..Details::default()
+                },
+            )
+        })
     }
 }
 

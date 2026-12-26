@@ -27,6 +27,7 @@ from . import __version__
 from .access import Gate
 from .accounts import Accounts
 from .ask import record
+from .ask.agents import Agents
 from .ask.desk import Desk
 from .ask.desks import Desks
 from .ask.recall import Turn, names, purpose, reveal
@@ -34,13 +35,16 @@ from .boundary import Boundary, problem
 from .contracts import (
     Account,
     AgentEvidence,
+    AgentLookup,
     ContextReport,
+    ContextRequest,
     Credential,
     Diff,
     ErrorResponse,
     EvidenceId,
     Found,
     GraphView,
+    Handed,
     Health,
     LookupRequest,
     Me,
@@ -87,6 +91,7 @@ class Services:
     accounts: Accounts
     gate: Gate
     desks: Desks
+    agents: Agents
     authenticate: Authenticator
     contents: Contents = field(default_factory=Contents)
 
@@ -155,6 +160,7 @@ class Services:
         """Ask everything again after a person changed their accounts."""
         self.gate.forget(person.owner)
         self.desks.forget(person.owner)
+        self.agents.forget(person.owner)
 
     def collector(self, person: Principal) -> Collector:
         session = self.gate.session(person.owner, self.context)
@@ -391,6 +397,32 @@ def look_up(server: Server, person: Person, body: LookupRequest) -> Found:
     """Look one thing up as this person, without a model. What was found is not kept."""
     key = "lookup", body.lookup.model_dump_json()
     return server.look(person, body.profile, key, lambda desk: desk.alone(body.lookup))
+
+
+# --- coding agents --------------------------------------------------------------------
+
+
+@private.post("/agents/context", tags=["agents"])
+def get_task_context(server: Server, person: Person, body: ContextRequest) -> Handed:
+    """What a coding agent has to know before it starts a task, after the tokenizer."""
+    server.gate.authorize(person, server.context, body.profile)
+    return server.agents.context(person.owner, body)
+
+
+@private.post("/agents/lookups", tags=["agents"])
+def look_up_for_agent(server: Server, person: Person, body: AgentLookup) -> Handed:
+    """Look one thing up as this person, after the tokenizer."""
+    server.gate.authorize(person, server.context, body.profile)
+    return server.agents.look(person.owner, body)
+
+
+@private.get("/agents/sources", tags=["agents"])
+def list_agent_sources(
+    server: Server, person: Person, profile: Slug, session: UUID
+) -> SourceReport:
+    """Every system that a coding agent can look things up in, after the tokenizer."""
+    server.gate.authorize(person, server.context, profile)
+    return server.agents.sources(person.owner, profile, session)
 
 
 # --- questions ------------------------------------------------------------------------

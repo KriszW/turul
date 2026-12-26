@@ -414,6 +414,51 @@ answers! {
         open: Lookup,
     }
     ShownReport { shown: Vec<Shown>, expires_at: Timestamp }
+    /// Everything a coding agent is told about one item, after the tokenizer.
+    Told {
+        id: Text,
+        kind: Text,
+        source: Text,
+        title: Text,
+        place: Text,
+        #[serde(default)]
+        at: Option<Timestamp>,
+        step: u64,
+        #[serde(default)]
+        text: Text,
+        #[serde(default)]
+        first: u64,
+        #[serde(default)]
+        last: u64,
+        #[serde(default)]
+        total: u64,
+        #[serde(default)]
+        cut: bool,
+        #[serde(default)]
+        details: Vec<Detail>,
+        #[serde(default)]
+        columns: Vec<Text>,
+        #[serde(default)]
+        rows: Vec<Vec<Value>>,
+    }
+    /// Evidence for a coding agent. The best comes first.
+    Handed {
+        evidence: Vec<Told>,
+        /// What did not fit, by its title only.
+        #[serde(default)]
+        left_out: Vec<Citation>,
+        /// How many more things did not even fit with their title.
+        #[serde(default)]
+        omitted: u64,
+        #[serde(default)]
+        gaps: Vec<Text>,
+        /// The systems have more than they gave.
+        #[serde(default)]
+        more: bool,
+        /// The server knows nothing from before, so earlier IDs and tokens mean nothing.
+        #[serde(default)]
+        fresh: bool,
+    }
     /// The text of one request to a model, exactly as it was sent.
     SentReport { step: u64, steps: u64, text: Text, expires_at: Timestamp }
     /// What the tokens of an answer stand for, as far as the person can still read it.

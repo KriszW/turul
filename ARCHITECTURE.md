@@ -230,8 +230,8 @@ removed, send models only facts from a closed vocabulary (D38).
 
 ## Questions and context packs
 
-The worker answers questions as described here, and the API offers questions and single
-lookups. The clients and context packs do not offer them yet.
+The worker answers questions as described here, and the API offers questions, single lookups
+and context packs. The clients do not offer them yet.
 
 1. Authorize the person and the profile. Refresh the index with their account.
 2. Give the model the question, the conversation and the first evidence found.
@@ -253,15 +253,26 @@ model can ask for, and see the original text, because nothing leaves for a model
 answer keeps tokens only, so its names and its evidence are read again as the person who
 opens them (D75).
 
-A **context pack** is the same retrieval without an answer: ranked, cited evidence for a
-ticket or a description within a size that the caller chooses, plus what was left out.
-Size limits exist because models take a limited amount of text, never because of price.
+A **context pack** is the same retrieval without an answer and without a model: ranked, cited
+evidence for a ticket or a description within a size that the caller chooses, plus what was
+left out. Turul looks the task up, follows what its tickets, mails and documents talk about,
+and reads the history of the files it found. What several systems agree on comes first, and
+the best things get their full text. Size limits exist because models take a limited amount
+of text, never because of price.
+
+A coding agent works in a **session** (D76). It gets packs and makes the same lookups as a
+model, always after the tokenizer and never from systems with `models: false`. The server
+remembers in memory what the ids and tokens of a session mean, for as long as the agent
+works, and no agent ever learns it. An agent that uses an id from a session that ended is
+told so.
 
 People can open every citation and see exactly what a model was given. Measure retrieval
 on labelled questions, including ones that cannot be answered, and on finished tasks as
-they were before their solution. `python -m lab.questions` already does this for the
-lookups, without a model: 33 questions about the synthetic company, of which 7 cannot be
-answered. It reports the facts found at first, after lookups, never, and wrongly shown (D68).
+they were before their solution. Two commands already do this without a model, for the
+synthetic company. `python -m lab.questions` has 33 questions, of which 7 cannot be answered,
+and reports the facts found at first, after lookups, never, and wrongly shown (D68).
+`python -m lab.tasks` has 12 tasks and reports what of the 30 things that somebody has to
+know is in the pack, and what is missing. Finished tasks of a real team are still a target.
 
 ## Review lifecycle and measurement
 

@@ -31,6 +31,10 @@ pub const MAX_FILTERS: usize = 10;
 pub const MAX_GROUP: usize = 4;
 pub const MAX_FIELD: usize = 200;
 pub const MAX_FIELD_VALUE: usize = 500;
+pub const MAX_TASK: usize = 8000;
+/// How many characters a coding agent can be given at once.
+pub const MIN_ROOM: u64 = 1000;
+pub const MAX_ROOM: u64 = 400_000;
 
 /// A change number, a base and a head revision, or only a head revision.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -361,6 +365,55 @@ impl From<&Lookup> for NewLookup {
 pub(crate) struct NewLookupRequest<'a> {
     pub profile: &'a str,
     pub lookup: &'a NewLookup,
+}
+
+/// A coding agent at work. The server remembers what the IDs and tokens of a session mean.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AgentSession {
+    pub profile: String,
+    #[serde(rename = "session")]
+    pub id: Uuid,
+    /// How many characters it wants at once. Without it, the server decides.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub most: Option<u64>,
+}
+
+impl AgentSession {
+    pub fn check(&self) -> Result<()> {
+        check_name("profile", &self.profile)?;
+        match self.most {
+            Some(most) if !(MIN_ROOM..=MAX_ROOM).contains(&most) => Err(Error::invalid(format!(
+                "an agent can be given {MIN_ROOM} to {MAX_ROOM} characters at once"
+            ))),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Something that a coding agent looks up.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct NewAgentLookup<'a> {
+    #[serde(flatten)]
+    pub session: &'a AgentSession,
+    pub lookup: &'a NewLookup,
+}
+
+/// What a coding agent has to do.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct NewContextRequest<'a> {
+    #[serde(flatten)]
+    pub session: &'a AgentSession,
+    pub task: &'a str,
+}
+
+impl NewContextRequest<'_> {
+    pub fn check(&self) -> Result<()> {
+        self.session.check()?;
+        if self.task.trim().is_empty() {
+            return Err(Error::invalid("the task is empty"));
+        }
+        check_length("the task", self.task, MAX_TASK)
+    }
 }
 
 /// Anything a person wants to know.

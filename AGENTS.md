@@ -77,7 +77,8 @@ only a target. Check the implementation and tests before making claims.
   `TURUL_TEST_DEPLOY=1` the containers of `deploy`, `TURUL_TEST_P4D` a real Perforce
   server. `tests/Dockerfile` runs the suite on Linux, which alone covers the
   confinement of parsers. Run `python -m lab.replay` after changing rules, languages
-  or prompts, and `python -m lab.questions` after changing the index or the lookups.
+  or prompts, and `python -m lab.questions` and `python -m lab.tasks` after changing the
+  index, the lookups or how packs are ranked.
   A skipped check is not a passed one.
 - When the API changes, write the output of `turul-server openapi` to
   `clients/openapi.json` as UTF-8 and run the client tests.

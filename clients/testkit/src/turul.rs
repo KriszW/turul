@@ -54,6 +54,8 @@ pub struct World {
     pub reviews: Vec<Value>,
     /// Newest first.
     pub questions: Vec<Value>,
+    /// The coding agents that the server remembers.
+    pub agents: BTreeSet<String>,
     /// Answers that replace the usual ones, by method and path.
     pub instead: Vec<(String, Answer)>,
     access: BTreeSet<String>,
@@ -451,6 +453,7 @@ fn world() -> World {
         ],
         reviews: vec![finished(), failed(), withheld()],
         questions: questions::history(),
+        agents: BTreeSet::new(),
         instead: Vec::new(),
         access: BTreeSet::new(),
         refresh: BTreeMap::new(),

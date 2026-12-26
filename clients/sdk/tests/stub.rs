@@ -10,7 +10,8 @@ use serde_json::json;
 use turul_sdk::accounts::LinkPlan;
 use turul_sdk::models::{Operator, ReviewState, Tool};
 use turul_sdk::requests::{
-    Credential, NewCondition, NewLookup, NewPendingFile, NewQuestion, NewReview, NewSelection,
+    AgentSession, Credential, MAX_ROOM, MAX_TASK, MIN_ROOM, NewCondition, NewLookup,
+    NewPendingFile, NewQuestion, NewReview, NewSelection,
 };
 use turul_sdk::text::is_hostile;
 use turul_sdk::tokens::Session;
@@ -959,6 +960,92 @@ fn a_lookup_waits_while_the_server_still_reads() {
 }
 
 #[test]
+fn a_coding_agent_reads_what_the_server_prepared_for_it() {
+    let world = Turul::start();
+    let (client, _) = client(world.url(), None);
+    agreeing(&client).unwrap();
+    let stop = Stop::default();
+    let agent = AgentSession {
+        profile: "backend".into(),
+        id: FINISHED.parse().unwrap(),
+        most: Some(9000),
+    };
+    let context = client.task_context(&agent, "SHOP-12", &stop).unwrap();
+    assert!(context.fresh && context.more);
+    assert_eq!((context.evidence.len(), context.left_out.len()), (2, 1));
+    assert_eq!(context.omitted, 2);
+    let sent = &world.stub.asked("/v1/agents/context")[0];
+    assert_eq!(
+        sent.json(),
+        json!({"profile": "backend", "session": FINISHED, "most": 9000, "task": "SHOP-12"})
+    );
+
+    let id = context.evidence[0].id.raw();
+    let found = client.look_for_agent(&agent, &NewLookup::open(id), &stop);
+    let found = found.unwrap();
+    assert_eq!(found.evidence, context.evidence[..1]);
+    assert!(!found.fresh);
+    let sent = &world.stub.asked("/v1/agents/lookups")[0];
+    assert_eq!(
+        sent.json(),
+        json!({"profile": "backend", "session": FINISHED, "most": 9000,
+            "lookup": {"tool": "open", "reference": "e1"}})
+    );
+    let nothing = client.look_for_agent(&agent, &NewLookup::open("SHOP-1"), &stop);
+    let nothing = nothing.unwrap();
+    assert!(nothing.evidence.is_empty() && !nothing.gaps.is_empty());
+
+    let sources = client.agent_sources(&agent, &stop).unwrap();
+    assert_eq!(sources.sources.len(), 3);
+    let sent = &world.stub.asked("/v1/agents/sources")[0];
+    assert_eq!(sent.field("session").unwrap(), FINISHED);
+}
+
+#[test]
+fn a_coding_agent_waits_like_everybody_else_and_asks_nothing_impossible() {
+    let world = Turul::start();
+    let (client, _) = client(world.url(), None);
+    agreeing(&client).unwrap();
+    let stop = Stop::default();
+    let mut agent = AgentSession {
+        profile: "backend".into(),
+        id: FINISHED.parse().unwrap(),
+        most: None,
+    };
+    let wait = Answer::error(503, "still_reading", "ask again in a moment");
+    world.world().answer("POST /v1/agents/context", wait);
+    std::thread::scope(|scope| {
+        let reading = scope.spawn(|| client.task_context(&agent, "SHOP-12", &stop));
+        std::thread::sleep(Duration::from_millis(700));
+        world.world().instead.clear();
+        assert_eq!(reading.join().unwrap().unwrap().evidence.len(), 2);
+    });
+
+    let before = world.stub.requests().len();
+    let long = "a".repeat(MAX_TASK + 1);
+    for task in ["", " \n", "a\0b", &long] {
+        let error = client.task_context(&agent, task, &stop).unwrap_err();
+        assert_eq!(error.kind, Kind::Invalid, "{task:?}");
+    }
+    let lookup = NewLookup::search("orders");
+    for (profile, most) in [
+        ("../me", None),
+        ("backend", Some(MIN_ROOM - 1)),
+        ("backend", Some(MAX_ROOM + 1)),
+    ] {
+        agent.profile = profile.into();
+        agent.most = most;
+        let errors = [
+            client.task_context(&agent, "SHOP-12", &stop).unwrap_err(),
+            client.look_for_agent(&agent, &lookup, &stop).unwrap_err(),
+            client.agent_sources(&agent, &stop).unwrap_err(),
+        ];
+        assert!(errors.iter().all(|error| error.kind == Kind::Invalid));
+    }
+    assert_eq!(world.stub.requests().len(), before);
+}
+
+#[test]
 fn names_in_an_answer_cannot_change_the_address() {
     let world = Turul::start();
     let (client, _) = client(world.url(), None);
@@ -989,7 +1076,15 @@ fn text_from_the_server_is_harmless_everywhere() {
     let id = FINISHED.parse().unwrap();
     let (question, stop) = (ANSWERED.parse().unwrap(), Stop::default());
     let lookup = NewLookup::search("orders");
+    let agent = AgentSession {
+        profile: "backend".into(),
+        id,
+        most: None,
+    };
     let everything = [
+        serde_json::to_string_pretty(&client.task_context(&agent, "SHOP-12", &stop).unwrap())
+            .unwrap(),
+        serde_json::to_string_pretty(&client.agent_sources(&agent, &stop).unwrap()).unwrap(),
         serde_json::to_string_pretty(&client.reviews(100, None).unwrap()).unwrap(),
         serde_json::to_string_pretty(&client.review(id).unwrap()).unwrap(),
         serde_json::to_string_pretty(&client.context(id).unwrap()).unwrap(),

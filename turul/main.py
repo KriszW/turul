@@ -25,6 +25,7 @@ import uvicorn
 from .access import Gate
 from .accounts import Accounts
 from .api import Services, create_app
+from .ask.agents import Agents
 from .ask.desks import Desks
 from .errors import Invalid, TurulError, Unavailable
 from .identity import Authenticator, Grants, Oidc, Principal
@@ -165,6 +166,7 @@ def _api(options: argparse.Namespace) -> None:
         accounts=parts.accounts,
         gate=parts.gate,
         desks=desks,
+        agents=Agents(desks, parts.context.names, parts.context.providers),
         authenticate=Authenticator(settings, parts.grants, oidc),
     )
     server = uvicorn.Server(

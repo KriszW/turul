@@ -12,10 +12,21 @@ pub const FOLLOWED: &str = "ad504196-ae7d-4e82-b193-4fc3ad306e54";
 pub const UNANSWERED: &str = "be6152a7-bf8e-4f93-82a4-50d4be417f65";
 pub const HIDDEN: &str = "cf7263b8-c09f-40a4-93b5-61e5cf528076";
 
+const NOTHING: &str = "there is no such thing here, or it is not visible to you";
+
 pub(crate) fn api(world: &mut World, request: &Request, parts: &[&str]) -> Answer {
     match (request.method.as_str(), parts) {
         ("GET", ["v1", "profiles", _, "sources"]) => Answer::json(200, &sources()),
         ("POST", ["v1", "lookups"]) => Answer::json(200, &found(&request.json()["lookup"])),
+        ("POST", ["v1", "agents", "context"]) => {
+            let [ticket, document, rows] = told();
+            hand(world, request, &[ticket, document], &[rows])
+        }
+        ("POST", ["v1", "agents", "lookups"]) => {
+            let found = told_about(&request.json()["lookup"]);
+            hand(world, request, &found, &[])
+        }
+        ("GET", ["v1", "agents", "sources"]) => Answer::json(200, &sources()),
         ("POST", ["v1", "questions"]) => {
             let request = request.json();
             let mut known = world.questions.iter();
@@ -93,6 +104,23 @@ fn about(
         ),
         _ => return None,
     })
+}
+
+/// What a coding agent gets. The first time, the server remembers nothing of it.
+fn hand(world: &mut World, request: &Request, evidence: &[Value], left_out: &[Value]) -> Answer {
+    let session = request.json()["session"].to_string();
+    let fresh = world.agents.insert(session);
+    let gaps = match evidence {
+        [] => json!([NOTHING]),
+        _ => json!([]),
+    };
+    let left_out: Vec<_> = left_out.iter().map(cited).collect();
+    let omitted = left_out.len() * 2;
+    Answer::json(
+        200,
+        &json!({"evidence": evidence, "left_out": left_out, "omitted": omitted, "gaps": gaps,
+            "more": evidence.len() == 2, "fresh": fresh}),
+    )
 }
 
 fn end(question: &mut Value, state: &str) {
@@ -230,6 +258,31 @@ fn shown() -> [Value; 3] {
     ]
 }
 
+/// The same things as an agent gets them.
+fn told() -> [Value; 3] {
+    shown().map(|mut item| {
+        item.as_object_mut().map(|fields| fields.remove("open"));
+        item
+    })
+}
+
+fn cited(item: &Value) -> Value {
+    let fields = ["id", "kind", "source", "title", "place", "at"];
+    let fields = fields.map(|field| (field.to_owned(), item[field].clone()));
+    Value::Object(fields.into_iter().collect())
+}
+
+fn told_about(lookup: &Value) -> Vec<Value> {
+    let [ticket, document, rows] = told();
+    match (lookup["tool"].as_str(), lookup["reference"].as_str()) {
+        (Some("search"), _) => vec![ticket, document],
+        (Some("open"), Some("SHOP-12" | "e1")) => vec![ticket],
+        (Some("open"), Some("docs/cancel.md" | "e2")) => vec![document],
+        (Some("rows"), _) => vec![rows],
+        _ => vec![],
+    }
+}
+
 /// What a lookup finds, before the tokenizer. Only a few things are there.
 fn found(lookup: &Value) -> Value {
     let ticket = json!({"kind": "ticket", "source": "tickets", "title": "A stranger cancelled",
@@ -251,7 +304,7 @@ fn found(lookup: &Value) -> Value {
         _ => vec![],
     };
     let gaps = match items.len() {
-        0 => json!(["there is no such thing here, or it is not visible to you"]),
+        0 => json!([NOTHING]),
         _ => json!([]),
     };
     json!({"items": items, "gaps": gaps, "cut": false})

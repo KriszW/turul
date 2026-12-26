@@ -14,6 +14,7 @@ from tests.conftest import BASE, needs_databases
 from tests.models import settings
 from tests.world import Lab
 from turul.api import Services, create_app
+from turul.ask.agents import Agents
 from turul.ask.desks import Desks
 from turul.contracts import BearerCredential
 from turul.identity import Authenticator, Oidc
@@ -53,6 +54,9 @@ class Api:
             accounts=world.accounts,
             gate=gate,
             desks=desks,
+            agents=Agents(
+                desks, world.context.names, world.context.providers, clock=lambda: world.time
+            ),
             authenticate=Authenticator(self.settings, world.grants, oidc),
         )
         self.client = TestClient(create_app(self.services), raise_server_exceptions=False)
@@ -148,7 +152,7 @@ def test_nothing_else_answers_without_a_person(api):
         for method in methods
         if path not in ("/health", "/ready", "/v1/auth")
     ]
-    assert len(routes) == 25
+    assert len(routes) == 28
     for method, path in [*routes, ("get", "/openapi.json"), ("get", "/docs"), ("get", "/nope")]:
         answer = api.client.request(method, path)
         refused(answer, 401, "unauthenticated")

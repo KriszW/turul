@@ -226,6 +226,39 @@
         "title": "AgentFinding",
         "type": "object"
       },
+      "AgentLookup": {
+        "additionalProperties": false,
+        "description": "One lookup of a coding agent. It can use the tokens and ids of its session.",
+        "properties": {
+          "lookup": {
+            "$ref": "#/components/schemas/Lookup"
+          },
+          "most": {
+            "default": 40000,
+            "maximum": 400000.0,
+            "minimum": 1000.0,
+            "title": "Most",
+            "type": "integer"
+          },
+          "profile": {
+            "pattern": "^[a-z][a-z0-9-]{0,47}$",
+            "title": "Profile",
+            "type": "string"
+          },
+          "session": {
+            "format": "uuid",
+            "title": "Session",
+            "type": "string"
+          }
+        },
+        "required": [
+          "profile",
+          "session",
+          "lookup"
+        ],
+        "title": "AgentLookup",
+        "type": "object"
+      },
       "AgentSource": {
         "additionalProperties": false,
         "properties": {
@@ -641,6 +674,42 @@
           "gaps"
         ],
         "title": "ContextReport",
+        "type": "object"
+      },
+      "ContextRequest": {
+        "additionalProperties": false,
+        "description": "A task to prepare for: the key of a ticket, or what has to be done.",
+        "properties": {
+          "most": {
+            "default": 40000,
+            "maximum": 400000.0,
+            "minimum": 1000.0,
+            "title": "Most",
+            "type": "integer"
+          },
+          "profile": {
+            "pattern": "^[a-z][a-z0-9-]{0,47}$",
+            "title": "Profile",
+            "type": "string"
+          },
+          "session": {
+            "format": "uuid",
+            "title": "Session",
+            "type": "string"
+          },
+          "task": {
+            "maxLength": 8000,
+            "minLength": 1,
+            "title": "Task",
+            "type": "string"
+          }
+        },
+        "required": [
+          "profile",
+          "session",
+          "task"
+        ],
+        "title": "ContextRequest",
         "type": "object"
       },
       "Coverage": {
@@ -1452,6 +1521,53 @@
           "expires_at"
         ],
         "title": "GraphView",
+        "type": "object"
+      },
+      "Handed": {
+        "additionalProperties": false,
+        "description": "Evidence for a coding agent, after the tokenizer. The best comes first.",
+        "properties": {
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/Told"
+            },
+            "title": "Evidence",
+            "type": "array"
+          },
+          "fresh": {
+            "default": false,
+            "title": "Fresh",
+            "type": "boolean"
+          },
+          "gaps": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Gaps",
+            "type": "array"
+          },
+          "left_out": {
+            "items": {
+              "$ref": "#/components/schemas/Citation"
+            },
+            "title": "Left Out",
+            "type": "array"
+          },
+          "more": {
+            "default": false,
+            "title": "More",
+            "type": "boolean"
+          },
+          "omitted": {
+            "default": 0,
+            "title": "Omitted",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "evidence"
+        ],
+        "title": "Handed",
         "type": "object"
       },
       "Health": {
@@ -2673,7 +2789,7 @@
       },
       "Shown": {
         "additionalProperties": false,
-        "description": "Everything a model was told about one item, after the tokenizer.",
+        "description": "What is kept of it, for the person.",
         "properties": {
           "at": {
             "anyOf": [
@@ -3051,6 +3167,125 @@
           "evidence"
         ],
         "title": "Statement",
+        "type": "object"
+      },
+      "Told": {
+        "additionalProperties": false,
+        "description": "Everything a model or a coding agent was told about one item, after the tokenizer.",
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "columns": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Columns",
+            "type": "array"
+          },
+          "cut": {
+            "default": false,
+            "title": "Cut",
+            "type": "boolean"
+          },
+          "details": {
+            "items": {
+              "$ref": "#/components/schemas/Detail"
+            },
+            "title": "Details",
+            "type": "array"
+          },
+          "first": {
+            "default": 0,
+            "title": "First",
+            "type": "integer"
+          },
+          "id": {
+            "pattern": "^e[1-9]\\d{0,4}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "last": {
+            "default": 0,
+            "title": "Last",
+            "type": "integer"
+          },
+          "place": {
+            "title": "Place",
+            "type": "string"
+          },
+          "rows": {
+            "items": {
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            "title": "Rows",
+            "type": "array"
+          },
+          "source": {
+            "pattern": "^[a-z][a-z0-9-]{0,47}$",
+            "title": "Source",
+            "type": "string"
+          },
+          "step": {
+            "title": "Step",
+            "type": "integer"
+          },
+          "text": {
+            "default": "",
+            "title": "Text",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "total": {
+            "default": 0,
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "source",
+          "title",
+          "place",
+          "step"
+        ],
+        "title": "Told",
         "type": "object"
       },
       "UsageReport": {
@@ -3552,6 +3787,159 @@
         "summary": "Check Account",
         "tags": [
           "accounts"
+        ]
+      }
+    },
+    "/v1/agents/context": {
+      "post": {
+        "description": "What a coding agent has to know before it starts a task, after the tokenizer.",
+        "operationId": "get_task_context",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContextRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Handed"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request failed"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Task Context",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
+    "/v1/agents/lookups": {
+      "post": {
+        "description": "Look one thing up as this person, after the tokenizer.",
+        "operationId": "look_up_for_agent",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentLookup"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Handed"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request failed"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Look Up For Agent",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
+    "/v1/agents/sources": {
+      "get": {
+        "description": "Every system that a coding agent can look things up in, after the tokenizer.",
+        "operationId": "list_agent_sources",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "profile",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z][a-z0-9-]{0,47}$",
+              "title": "Profile",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "session",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The request failed"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Agent Sources",
+        "tags": [
+          "agents"
         ]
       }
     },
