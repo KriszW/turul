@@ -5180,6 +5180,7 @@ dependencies = [
  "clap",
  "eframe",
  "egui_kittest",
+ "jiff",
  "serde",
  "serde_json",
  "turul-sdk",

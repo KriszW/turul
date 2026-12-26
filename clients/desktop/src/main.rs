@@ -4,7 +4,6 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Parser;
-use eframe::egui::ViewportBuilder;
 use turul_desktop::{Desktop, Settings};
 use turul_sdk::server::{CA_VARIABLE, SERVER_VARIABLE};
 
@@ -24,10 +23,7 @@ fn main() -> ExitCode {
     let args = Args::parse();
     let settings = Settings::new(args.server, args.ca_file);
     let options = eframe::NativeOptions {
-        viewport: ViewportBuilder::default()
-            .with_app_id("turul")
-            .with_inner_size([1000.0, 700.0])
-            .with_min_inner_size([400.0, 300.0]),
+        viewport: turul_desktop::viewport(&settings),
         ..Default::default()
     };
     let run = eframe::run_native(

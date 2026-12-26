@@ -16,6 +16,7 @@ macro_rules! icons {
 icons! {
     BIRD = '\u{e3c5}';
     PLUS = '\u{e13d}';
+    MINUS = '\u{e11c}';
     SEARCH = '\u{e151}';
     SIDEBAR = '\u{e12a}';
     PANEL = '\u{e431}';
@@ -60,29 +61,22 @@ icons! {
     UNKNOWN = '\u{e082}';
     DONE = '\u{e226}';
     FAILED = '\u{e084}';
-    CLOCK = '\u{e087}';
     HISTORY = '\u{e1f5}';
     NETWORK = '\u{e125}';
     ZAP = '\u{e1b4}';
-    SPARKLES = '\u{e412}';
     BOOK = '\u{e05f}';
     HAMMER = '\u{e0ec}';
     ROCKET = '\u{e286}';
     REPLY = '\u{e22a}';
-    FOLLOWS = '\u{e0a2}';
     SUN = '\u{e178}';
     MOON = '\u{e11e}';
     MONITOR = '\u{e11d}';
     KEYBOARD = '\u{e284}';
-    STEPS = '\u{e408}';
-    SHIELD = '\u{e1ff}';
     LOCK = '\u{e10b}';
     GAUGE = '\u{e1bf}';
-    MORE = '\u{e0b6}';
     LAYERS = '\u{e529}';
     BROWSER = '\u{e0b9}';
     LOOK = '\u{e621}';
-    BRAIN = '\u{e3c6}';
 }
 
 pub fn tool(tool: Tool) -> char {

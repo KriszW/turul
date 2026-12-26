@@ -4,20 +4,23 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use eframe::egui;
-use egui::{TextEdit, Ui};
+use egui::{Key, Ui};
 use serde::{Deserialize, Serialize};
 use turul_sdk::error::Result;
 use turul_sdk::text::clean_line;
 use turul_sdk::{Client, Error, KeyringStore, Server, TokenStore};
 
-use crate::look::{self, Tone};
+use crate::icons;
+use crate::kit::{self, Kind, Press, callout, first, input, link};
+use crate::theme::Tone;
 
 /// What the program was started with, and where it keeps things.
 pub struct Settings {
     /// The server from the command line or the environment. An empty address stands for
     /// the one that was typed in last.
     pub server: Option<Choice>,
-    /// The file that remembers the server that was typed in.
+    /// The file that remembers the server that was typed in. How the window looks is kept
+    /// beside it.
     pub memory: Option<PathBuf>,
     pub open_store: Box<dyn Fn() -> Result<Arc<dyn TokenStore>>>,
 }
@@ -36,6 +39,11 @@ impl Settings {
             open_store: Box::new(|| Ok(Arc::new(KeyringStore::open()?))),
         }
     }
+
+    /// The file that remembers how the window looks.
+    pub(crate) fn looks(&self) -> Option<PathBuf> {
+        Some(self.memory.as_ref()?.with_file_name("window.json"))
+    }
 }
 
 /// A server and the certificates that vouch for it. Neither is secret.
@@ -50,6 +58,8 @@ pub struct Choice {
 pub struct Connect {
     settings: Settings,
     choice: Choice,
+    /// The server that was used last, to go back to.
+    last: Option<Choice>,
     error: Option<Error>,
     /// True until the form has given the focus to its first field.
     fresh: bool,
@@ -68,6 +78,7 @@ impl Connect {
         Self {
             settings,
             choice,
+            last: None,
             error: None,
             fresh: true,
         }
@@ -84,6 +95,9 @@ impl Connect {
     fn connect(&mut self) -> Option<Client> {
         let client = self.client();
         self.error = client.as_ref().err().cloned();
+        if client.is_ok() {
+            self.last = Some(self.choice.clone());
+        }
         client.ok()
     }
 
@@ -100,8 +114,16 @@ impl Connect {
 
     /// Asks for a server, and returns a client when one has been chosen.
     pub fn show(&mut self, ui: &mut Ui) -> Option<Client> {
-        ui.heading("Which Turul server do you use?");
-        ui.add_space(8.0);
+        kit::middle(ui, "connect", 420.0, true, |ui| {
+            kit::logo(ui, 44.0);
+            ui.add_space(12.0);
+            kit::heading(ui, "Which Turul server do you use?");
+            ui.add_space(12.0);
+            self.form(ui)
+        })
+    }
+
+    fn form(&mut self, ui: &mut Ui) -> Option<Client> {
         let mut enter = false;
         for (name, hint, value) in [
             (
@@ -115,18 +137,29 @@ impl Connect {
                 &mut self.choice.ca_file,
             ),
         ] {
-            let name = ui.label(name);
-            let width = ui.available_width().min(480.0);
-            let field = TextEdit::singleline(value)
-                .hint_text(hint)
-                .desired_width(width);
-            let field = ui.add(field).labelled_by(name.id);
-            look::first(&mut self.fresh, &field);
-            enter |= field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            let name = kit::label(ui, name);
+            let field = link(ui.add(input(value).hint_text(hint))).labelled_by(name.id);
+            first(&mut self.fresh, &field);
+            enter |= field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
+            ui.add_space(6.0);
         }
-        ui.add_space(8.0);
+        ui.add_space(6.0);
+        let connect = Press::new("Connect").with(icons::SERVER);
         let mut client = None;
-        if ui.button("Connect").clicked() || enter {
+        let (is_chosen, is_left) = ui
+            .horizontal(|ui| {
+                let is_chosen = connect.kind(Kind::Primary).clicked(ui);
+                let back = Press::new("Back").with(icons::ARROW_LEFT);
+                let is_left =
+                    self.last.is_some() && (back.clicked(ui) || kit::pressed(ui, Key::Escape));
+                (is_chosen, is_left)
+            })
+            .inner;
+        if is_left && let Some(last) = self.last.clone() {
+            self.choice = last;
+            client = self.connect();
+            self.fresh = true;
+        } else if is_chosen || enter {
             client = self.connect();
             // The next time that this form is shown, it starts over.
             self.fresh = true;
@@ -135,7 +168,10 @@ impl Connect {
             }
         }
         if let Some(error) = &self.error {
-            Tone::Bad.show(ui, error.sentence());
+            ui.add_space(6.0);
+            callout(ui, Tone::Bad, icons::ALERT, |ui| {
+                Tone::Plain.show(ui, error.sentence());
+            });
         }
         client
     }

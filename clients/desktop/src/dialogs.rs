@@ -1,15 +1,17 @@
 //! What is asked on top of everything else.
 
 use eframe::egui;
-use egui::{Id, Key, Modal, RichText, TextEdit, Ui};
+use egui::{Id, Key, RichText, Ui, UiBuilder, Vec2, vec2};
 use turul_sdk::app::App;
 use turul_sdk::text::clean_line;
 
-use crate::look::Tone;
+use crate::kit::{self, Kind, Press, callout, from_right, input, spinner};
+use crate::theme::Tone;
+use crate::{Act, icons};
 
 /// What a person did in a dialog.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Act {
+enum Did {
     Nothing,
     Go,
     Stop,
@@ -30,63 +32,52 @@ pub fn name(app: &App) -> Option<String> {
 }
 
 /// Shows the dialog that is open, if any. `fresh` is true when it has just opened.
-pub fn show(app: &mut App, ctx: &egui::Context, fresh: bool) {
-    let modal = |name: &str| Modal::new(Id::new(("dialog", name)));
+pub fn show(app: &mut App, ctx: &egui::Context, fresh: bool, acts: &mut Vec<Act>) {
+    let modal = |name: &str| kit::dialog(ctx, Id::new(("dialog", name)));
     if let Some(confirm) = app.confirming.as_ref().map(ToString::to_string) {
         let shown = modal("confirm").show(ctx, |ui| {
             narrow(ui, ctx);
-            ui.heading("Are you sure?");
-            ui.label(confirm);
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                let yes = ui.button("Yes").clicked() || key(ui, Key::Y);
-                let no = ui.button("No");
-                if fresh {
-                    no.request_focus();
-                }
-                choose(yes, no.clicked() || key(ui, Key::N))
-            })
-            .inner
+            sure(ui, &confirm, fresh)
         });
-        match act(shown.inner, ctx) {
-            Act::Go => app.confirm(),
-            Act::Stop => app.confirming = None,
-            Act::Nothing => {}
+        match unless_escaped(shown.inner, ctx) {
+            Did::Go => app.confirm(),
+            Did::Stop => app.confirming = None,
+            Did::Nothing => {}
         }
     } else if app.typing.is_some() {
         let shown = modal("typing").show(ctx, |ui| {
             narrow(ui, ctx);
             credential(app, ui, fresh)
         });
-        match act(shown.inner, ctx) {
-            Act::Go => app.send_credential(),
-            Act::Stop => app.typing = None,
-            Act::Nothing => {}
+        match unless_escaped(shown.inner, ctx) {
+            Did::Go => app.send_credential(),
+            Did::Stop => app.typing = None,
+            Did::Nothing => {}
         }
     } else if app.agreement.is_some() {
         let shown = modal("agreement").show(ctx, |ui| {
             narrow(ui, ctx);
-            agreement(app, ui, fresh)
+            agreement(app, ui, fresh, acts)
         });
-        if act(shown.inner, ctx) == Act::Stop {
+        if unless_escaped(shown.inner, ctx) == Did::Stop {
             app.stop_signing_in();
         }
     }
 }
 
-fn choose(go: bool, stop: bool) -> Act {
+fn choose(go: bool, stop: bool) -> Did {
     match (go, stop) {
-        (_, true) => Act::Stop,
-        (true, false) => Act::Go,
-        (false, false) => Act::Nothing,
+        (_, true) => Did::Stop,
+        (true, false) => Did::Go,
+        (false, false) => Did::Nothing,
     }
 }
 
 /// Escape always stops. A click beside the dialog does not, because it would throw away
 /// what has been typed.
-fn act(act: Act, ctx: &egui::Context) -> Act {
+fn unless_escaped(did: Did, ctx: &egui::Context) -> Did {
     let escape = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
-    if escape { Act::Stop } else { act }
+    if escape { Did::Stop } else { did }
 }
 
 fn key(ui: &Ui, key: Key) -> bool {
@@ -95,26 +86,44 @@ fn key(ui: &Ui, key: Key) -> bool {
 
 /// Dialogs fit into small windows.
 fn narrow(ui: &mut Ui, ctx: &egui::Context) {
-    ui.set_width((ctx.content_rect().width() - 40.0).clamp(200.0, 460.0));
+    ui.set_width((ctx.content_rect().width() - 80.0).clamp(200.0, 440.0));
+    ui.spacing_mut().item_spacing.y = 8.0;
 }
 
-fn credential(app: &mut App, ui: &mut Ui, fresh: bool) -> Act {
+fn sure(ui: &mut Ui, what: &str, fresh: bool) -> Did {
+    kit::heading(ui, "Are you sure?");
+    Tone::Soft.show(ui, what);
+    ui.add_space(8.0);
+    // The first one that is drawn is the last one on the line.
+    from_right(ui, |ui| {
+        let yes = Press::new("Yes").kind(Kind::Danger).clicked(ui) || key(ui, Key::Y);
+        let no = Press::new("No").kind(Kind::Outline).show(ui);
+        if fresh {
+            no.request_focus();
+        }
+        choose(yes, no.clicked() || key(ui, Key::N))
+    })
+}
+
+fn credential(app: &mut App, ui: &mut Ui, fresh: bool) -> Did {
     let Some(typing) = &mut app.typing else {
-        return Act::Nothing;
+        return Did::Nothing;
     };
     let name = typing.account.name.line();
-    ui.heading(format!("Link {name}"));
-    ui.label(format!(
+    kit::heading(ui, format!("Link {name}"));
+    let about = format!(
         "Turul will use this {} credential as you. It goes to the server, which keeps it \
          encrypted.",
         typing.kind
-    ));
+    );
+    Tone::Soft.show(ui, about);
     let mut enter = false;
     ui.add_enabled_ui(!typing.sending, |ui| {
         if typing.account.accepts.len() > 1 {
             ui.horizontal_wrapped(|ui| {
                 for kind in typing.account.accepts.clone() {
-                    if ui.radio(typing.kind == kind, kind.as_str()).clicked() {
+                    let choice = Press::new(kind.as_str()).kind(Kind::Outline).small();
+                    if choice.chosen(typing.kind == kind).clicked(ui) {
                         typing.choose(kind);
                     }
                 }
@@ -125,14 +134,11 @@ fn credential(app: &mut App, ui: &mut Ui, fresh: bool) -> Act {
         for (index, ((title, is_secret), value)) in
             fields.iter().zip(&mut typing.values).enumerate()
         {
-            let title = ui.label(*title);
+            let title = kit::label(ui, *title);
             // Its own ID keeps undo from bringing back what was typed for another one.
             let id = Id::new(("credential", &name, typing.kind.as_str(), index));
-            let field = TextEdit::singleline(value)
-                .id(id)
-                .password(*is_secret)
-                .desired_width(f32::INFINITY);
-            let field = ui.add(field).labelled_by(title.id);
+            let field = ui.add(input(value).id(id).password(*is_secret));
+            let field = field.labelled_by(title.id);
             if fresh && !typing.sending && index == empty.unwrap_or(0) {
                 field.request_focus();
             }
@@ -146,64 +152,89 @@ fn credential(app: &mut App, ui: &mut Ui, fresh: bool) -> Act {
             }
         }
     });
-    if typing.sending {
-        Tone::Busy.show(ui, "Asking the provider\u{2026}");
-    }
     if let Some(error) = &typing.error {
-        Tone::Bad.show(ui, error.sentence());
+        callout(ui, Tone::Bad, icons::ALERT, |ui| {
+            Tone::Plain.show(ui, error.sentence());
+        });
     }
-    ui.add_space(8.0);
+    ui.add_space(4.0);
     let sending = typing.sending;
     ui.horizontal(|ui| {
-        let go = ui.add_enabled(!sending, egui::Button::new("Link"));
-        choose(go.clicked() || enter, ui.button("Cancel").clicked())
+        let go = Press::new("Link").kind(Kind::Primary).enabled(!sending);
+        let go = go.clicked(ui) || enter;
+        let stop = Press::new("Cancel").kind(Kind::Outline).clicked(ui);
+        if sending {
+            spinner(ui, 16.0);
+            Tone::Busy.show(ui, "Asking the provider\u{2026}");
+        }
+        choose(go, stop)
     })
     .inner
 }
 
-fn agreement(app: &mut App, ui: &mut Ui, fresh: bool) -> Act {
+fn agreement(app: &mut App, ui: &mut Ui, fresh: bool, acts: &mut Vec<Act>) -> Did {
     let Some(agreement) = &app.agreement else {
-        return Act::Nothing;
+        return Did::Nothing;
     };
-    ui.heading(&agreement.purpose);
+    kit::heading(ui, &agreement.purpose);
     let mut open = false;
     if let Some(prompt) = &agreement.prompt {
         let page = clean_line(&prompt.page);
         let code = prompt.code.as_ref().map(|code| clean_line(code));
-        ui.label(match code {
+        let device = match code {
             Some(_) => "Open this page on any device:",
             None => "Open this page on this computer:",
-        });
-        ui.label(RichText::new(&page).monospace());
-        ui.add_space(4.0);
-        if let Some(code) = &code {
-            ui.label("and enter this code:");
-            ui.label(RichText::new(code).monospace().size(24.0).strong());
-            ui.add_space(4.0);
+        };
+        Tone::Soft.show(ui, device);
+        let text = RichText::new(&page).monospace();
+        if to_copy(ui, text, 20.0, "Copy the address") {
+            acts.push(Act::Copy(page, "The address"));
         }
+        if let Some(code) = code {
+            Tone::Soft.show(ui, "and enter this code:");
+            let text = RichText::new(&code).monospace().size(24.0);
+            let text = text.color(Tone::Accent.colour(ui));
+            if to_copy(ui, text, 32.0, "Copy the code") {
+                acts.push(Act::Copy(code, "The code"));
+            }
+        }
+        ui.add_space(4.0);
+        let button = Press::new("Open the page here").with(icons::BROWSER);
+        let button = button.kind(Kind::Primary).show(ui);
+        if fresh {
+            button.request_focus();
+        }
+        open = button.clicked();
         ui.horizontal_wrapped(|ui| {
-            let button = ui.button("Open the page here");
-            if fresh {
-                button.request_focus();
-            }
-            open = button.clicked();
-            if ui.button("Copy the address").clicked() {
-                ui.copy_text(page);
-            }
-            if let Some(code) = code
-                && ui.button("Copy the code").clicked()
-            {
-                ui.copy_text(code);
-            }
+            spinner(ui, 14.0);
+            Tone::Weak.small(ui, format!("Waiting for you. {}", prompt.deadline()));
         });
-        Tone::Weak.show(ui, format!("Waiting for you. {}", prompt.deadline()));
     } else {
-        ui.label("Starting the sign-in\u{2026}");
+        ui.horizontal(|ui| {
+            spinner(ui, 16.0);
+            Tone::Soft.show(ui, "Starting the sign-in\u{2026}");
+        });
     }
-    ui.add_space(8.0);
-    let stop = ui.button("Cancel").clicked();
+    let stop = Press::new("Cancel").kind(Kind::Outline).clicked(ui);
     if open {
         app.open_page();
     }
     choose(false, stop)
+}
+
+/// Shows something that has to get to another program or device.
+fn to_copy(ui: &mut Ui, text: RichText, height: f32, name: &str) -> bool {
+    kit::quoted(ui, |ui| {
+        // Its button keeps its place, however long the text is.
+        let size = vec2(ui.available_width(), height);
+        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        let text_at = rect.with_max_x(rect.right() - 34.0);
+        ui.scope_builder(UiBuilder::new().max_rect(text_at), |ui| {
+            ui.centered_and_justified(|ui| ui.add(egui::Label::new(text).truncate()));
+        });
+        let button =
+            egui::Rect::from_center_size(rect.right_center() - vec2(13.0, 0.0), Vec2::splat(26.0));
+        ui.put(button, Press::icon(icons::COPY, name).small())
+            .clicked()
+    })
 }

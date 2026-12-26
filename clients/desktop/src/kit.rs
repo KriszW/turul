@@ -7,16 +7,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui;
-use egui::accesskit::Role;
 use egui::style::ScrollAnimation;
 use egui::{
     Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Galley, Id, Key, Label,
-    Layout, Margin, Modifiers, Pos2, Rect, Response, RichText, ScrollArea, Sense, Shape, Stroke,
-    StrokeKind, TextStyle, Ui, UiBuilder, Widget, WidgetInfo, WidgetType, pos2, vec2,
+    Layout, Margin, Modal, Modifiers, Pos2, Rect, Response, RichText, ScrollArea, Sense, Shape,
+    Stroke, StrokeKind, TextEdit, TextStyle, Ui, UiBuilder, Widget, WidgetInfo, WidgetType, pos2,
+    vec2,
 };
 
 use crate::icons;
 use crate::theme::{Tone, medium, palette, semibold};
+
+/// The height of the line at the top of a part of the window.
+pub const BAR: f32 = 52.0;
 
 // --- focus and keys --------------------------------------------------------------------
 
@@ -51,6 +54,16 @@ pub fn ring(ui: &Ui, response: &Response, radius: u8) {
         ui.painter()
             .rect_stroke(response.rect, radius, line, StrokeKind::Outside);
     }
+}
+
+/// How a key together with the one for commands is written on this computer.
+pub fn keys(key: &str) -> String {
+    let command = if cfg!(target_os = "macos") {
+        "Cmd"
+    } else {
+        "Ctrl"
+    };
+    format!("{command}+{key}")
 }
 
 /// Takes a key that is not meant for a text field.
@@ -95,12 +108,6 @@ pub fn name(ui: &Ui, response: &Response, name: &str) {
     ctx.accesskit_node_builder(response.id, |node| node.set_label(name));
 }
 
-/// Tells a screen reader what something is, when egui does not know it.
-pub fn role(ui: &Ui, id: Id, role: Role) {
-    ui.ctx()
-        .accesskit_node_builder(id, |node| node.set_role(role));
-}
-
 // --- buttons ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -122,7 +129,6 @@ pub struct Press<'a> {
     tip: Option<String>,
     kind: Kind,
     tone: Tone,
-    id: Option<Id>,
     is_chosen: bool,
     is_enabled: bool,
     is_wide: bool,
@@ -139,7 +145,6 @@ impl<'a> Press<'a> {
             tip: None,
             kind: Kind::Ghost,
             tone: Tone::Soft,
-            id: None,
             is_chosen: false,
             is_enabled: true,
             is_wide: false,
@@ -192,11 +197,6 @@ impl<'a> Press<'a> {
 
     pub fn tone(mut self, tone: Tone) -> Self {
         self.tone = tone;
-        self
-    }
-
-    pub fn id(mut self, id: Id) -> Self {
-        self.id = Some(id);
         self
     }
 
@@ -307,13 +307,7 @@ impl Widget for Press<'_> {
             around + text.size().x
         };
         let size_of = vec2(width.round(), height);
-        let response = match self.id {
-            Some(id) => {
-                let (_, rect) = ui.allocate_space(size_of);
-                ui.interact(rect, id, Sense::click())
-            }
-            None => ui.allocate_response(size_of, Sense::click()),
-        };
+        let response = ui.allocate_response(size_of, Sense::click());
         let (is_enabled, is_chosen) = (ui.is_enabled(), self.is_chosen);
         response.widget_info(|| {
             if is_chosen {
@@ -388,11 +382,16 @@ pub fn is_still(ui: &Ui) -> bool {
 /// Turns while something is being waited for.
 pub fn spinner(ui: &mut Ui, size: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+    paint_spinner(ui, rect);
+}
+
+/// The same in a place that is already there.
+pub fn paint_spinner(ui: &Ui, rect: Rect) {
     if !ui.is_rect_visible(rect) {
         return;
     }
     let palette = palette(ui);
-    let radius = size / 2.0 - 1.5;
+    let radius = rect.width() / 2.0 - 1.5;
     let line = Stroke::new(1.75, palette.line);
     ui.painter().circle_stroke(rect.center(), radius, line);
     let start = if is_still(ui) {
@@ -420,6 +419,21 @@ pub fn block<R>(ui: &mut Ui, id: impl Hash + Debug, add: impl FnOnce(&mut Ui) ->
     ui.scope_builder(UiBuilder::new().id(id), add).inner
 }
 
+/// Controls that end where the line ends, in their usual order.
+pub fn at_the_end(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) {
+    let id = ui.id().with(name);
+    let last = ui.data(|data| data.get_temp::<f32>(id));
+    // Without a width, they get all the room there is, so that nothing is cut. The pixel
+    // makes up for rounding.
+    let room = last.map_or(0.0, |last| ui.available_width() - last - 1.0);
+    ui.add_space(room.max(0.0));
+    let width = ui.horizontal(add).response.rect.width();
+    if last.is_none_or(|last| (last - width).abs() > 0.5) {
+        ui.data_mut(|data| data.insert_temp(id, width));
+        ui.ctx().request_discard("the width is known now");
+    }
+}
+
 /// Controls on one line, from the right.
 pub fn from_right<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.with_layout(Layout::right_to_left(Align::Center), add)
@@ -441,6 +455,48 @@ pub fn caption(ui: &mut Ui, text: impl Into<String>) -> Response {
     let font = FontId::new(12.0, medium());
     let colour = palette(ui).weak;
     ui.add(Label::new(RichText::new(text).font(font).color(colour)).selectable(false))
+}
+
+/// The same above rows, where their text begins.
+pub fn list_caption(ui: &mut Ui, text: impl Into<String>) {
+    ui.horizontal(|ui| {
+        ui.add_space(10.0);
+        caption(ui, text);
+    });
+}
+
+/// The name of a field or of one thing among others.
+pub fn label(ui: &mut Ui, text: impl Into<String>) -> Response {
+    let font = FontId::new(13.5, medium());
+    ui.add(Label::new(RichText::new(text).font(font)))
+}
+
+/// A field with one line.
+pub fn input(text: &mut String) -> TextEdit<'_> {
+    TextEdit::singleline(text)
+        .margin(Margin::symmetric(10, 7))
+        .desired_width(f32::INFINITY)
+}
+
+/// Something that has to be dealt with before anything else.
+pub fn dialog(ctx: &egui::Context, id: Id) -> Modal {
+    let frame = egui::Frame::popup(&ctx.global_style());
+    Modal::new(id).frame(frame.corner_radius(14).inner_margin(Margin::same(20)))
+}
+
+/// The line at the top of a part of the window.
+pub fn bar<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let size = vec2(ui.available_width(), BAR);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let builder = UiBuilder::new()
+        .id_salt("bar")
+        .max_rect(rect.shrink2(vec2(10.0, 0.0)))
+        .layout(Layout::left_to_right(Align::Center));
+    ui.scope_builder(builder, |ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        add(ui)
+    })
+    .inner
 }
 
 pub fn card() -> Frame {
@@ -546,7 +602,8 @@ pub fn area(ui: &mut Ui, id: Id, rect: Rect, name: &str) -> Response {
 /// Adds up what the keys scroll. Keys that also do something else count only while nothing
 /// has the focus, or while no text is being written.
 fn scrolled(ui: &Ui, keys: &[(Key, f32, Needs)]) -> f32 {
-    if ui.memory(|memory| memory.top_modal_layer().is_some()) {
+    let on_top = ui.memory(egui::Memory::top_modal_layer);
+    if on_top.is_some_and(|layer| layer != ui.layer_id()) {
         return 0.0;
     }
     let is_writing = ui.ctx().text_edit_focused();
@@ -652,6 +709,31 @@ pub fn column<R>(ui: &mut Ui, most: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
         add(ui)
     })
     .inner
+}
+
+/// Something in the middle of the window, as long as it fits there.
+pub fn middle<R>(
+    ui: &mut Ui,
+    id: &str,
+    most: f32,
+    has_keys: bool,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    pane(ui, id, has_keys, |ui| {
+        let room = ui.clip_rect().height();
+        let id = ui.id().with("height");
+        let last = ui.data(|data| data.get_temp::<f32>(id));
+        // Before its height is known, nothing can be in the middle.
+        ui.add_space(((room - last.unwrap_or(420.0)) * 0.42).max(16.0));
+        let top = ui.cursor().top();
+        let shown = column(ui, most, add);
+        let height = ui.cursor().top() - top;
+        if last.is_none_or(|last| (last - height).abs() > 1.0) {
+            ui.data_mut(|data| data.insert_temp(id, height));
+            ui.ctx().request_discard("the height is known now");
+        }
+        shown
+    })
 }
 
 /// A page of its own, such as the settings: a heading and what comes below it.

@@ -10,7 +10,6 @@ use egui::{
     Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, FontTweak, Label, Margin,
     Response, RichText, Stroke, TextStyle, Theme, Ui, Visuals, vec2,
 };
-use turul_sdk::models::JobState;
 
 const INTER: &[u8] = include_bytes!("../assets/InterVariable.ttf");
 const MONO: &[u8] = include_bytes!("../assets/JetBrainsMono.ttf");
@@ -59,7 +58,7 @@ pub struct Palette {
 
 pub const DARK: Palette = Palette {
     base: hex(0x1a_1a_1c),
-    side: hex(0x14_14_16),
+    side: hex(0x0014_1416),
     raised: hex(0x24_24_27),
     hover: hex(0x2c_2c_30),
     line: hex(0x30_30_35),
@@ -158,16 +157,6 @@ impl Tone {
     pub fn small(self, ui: &mut Ui, text: impl Into<String>) -> Response {
         let text = RichText::new(text).small().color(self.colour(ui));
         ui.add(Label::new(text).wrap())
-    }
-}
-
-/// How a question is going. Only an answer looks good: finding nothing does not.
-pub fn tone_of(state: JobState, statements: Option<u64>) -> Tone {
-    match (state, statements) {
-        (JobState::Queued | JobState::Running, _) => Tone::Busy,
-        (JobState::Completed, None | Some(0)) => Tone::Careful,
-        (JobState::Completed, _) => Tone::Good,
-        (JobState::Failed | JobState::Interrupted | JobState::Cancelled, _) => Tone::Bad,
     }
 }
 
@@ -331,22 +320,6 @@ fn system_font() -> Option<Vec<u8>> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn only_an_answer_looks_good() {
-        for (state, statements, tone) in [
-            (JobState::Completed, Some(2), Tone::Good),
-            (JobState::Completed, Some(0), Tone::Careful),
-            (JobState::Completed, None, Tone::Careful),
-            (JobState::Running, Some(2), Tone::Busy),
-            (JobState::Queued, None, Tone::Busy),
-            (JobState::Failed, Some(2), Tone::Bad),
-            (JobState::Interrupted, None, Tone::Bad),
-            (JobState::Cancelled, None, Tone::Bad),
-        ] {
-            assert_eq!(tone_of(state, statements), tone, "{state:?} {statements:?}");
-        }
-    }
-
     /// The contrast of WCAG, from 1 to 21.
     fn contrast(one: Color32, other: Color32) -> f32 {
         let light = |colour: Color32| {
@@ -411,7 +384,7 @@ mod tests {
 
     /// Not every computer has a font with everything.
     #[test]
-    fn the_built_in_fonts_have_every_sign_of_the_window() {
+    fn every_sign_of_the_window_is_there_and_every_icon_in_its_middle() {
         let ctx = egui::Context::default();
         set(&ctx);
         let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
@@ -428,6 +401,15 @@ mod tests {
         }
         for icon in crate::icons::ALL {
             assert!(has(icons(), *icon), "{:x}", u32::from(*icon));
+            let font = FontId::new(32.0, icons());
+            let text = icon.to_string();
+            let sign = ctx.fonts_mut(|fonts| fonts.layout_no_wrap(text, font, Color32::BLACK));
+            let off = sign.mesh_bounds.center() - sign.rect.center();
+            assert!(
+                off.length() < 4.0,
+                "{:x} is off by {off:?}",
+                u32::from(*icon)
+            );
         }
     }
 }
