@@ -13,7 +13,7 @@ use crate::theme::{Tone, medium, palette};
 use crate::{Act, icons};
 
 /// What the keyboard does. The first word of a combination can be another key on a Mac.
-const SHORTCUTS: [(&str, bool, &str); 18] = [
+const SHORTCUTS: [(&str, bool, &str); 20] = [
     ("Enter", false, "Send the question"),
     ("Shift+Enter", false, "Start a new line"),
     ("/", false, "Look something up from the field of a question"),
@@ -33,9 +33,11 @@ const SHORTCUTS: [(&str, bool, &str); 18] = [
     ),
     ("Alt+Up / Down", false, "The question before or after"),
     ("Page up / Page down", false, "Scroll, also while writing"),
+    ("Shift+C", true, "Copy the last answer"),
     ("F5", false, "Read what is shown again"),
     ("Plus / Minus / 0", true, "Larger, smaller, usual size"),
     ("Escape", false, "One step back, or stop a question"),
+    ("Q", true, "Quit"),
 ];
 
 pub fn show(
