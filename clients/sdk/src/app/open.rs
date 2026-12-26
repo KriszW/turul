@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use super::{App, Ends, Load, WATCH, is_passing};
 use crate::Client;
-use crate::describe::{has_tokens, short};
+use crate::describe::has_tokens;
 use crate::error::Error;
 use crate::models::{
     Answer, NameReport, Question, QuestionSummary, SentReport, ShownReport, UsageReport,
@@ -362,7 +362,7 @@ impl App {
             move |client| client.cancel_question(id),
             move |app, result: Result<(), Error>| {
                 match result {
-                    Ok(()) => app.tell(format!("Question {} has been stopped.", short(id))),
+                    Ok(()) => app.tell("The question has been stopped."),
                     Err(error) => app.complain(&error),
                 }
                 app.refresh_opened(id);
@@ -421,6 +421,7 @@ impl App {
         self.refresh_thread();
         for id in self.others.keys().copied().collect::<Vec<_>>() {
             self.refresh_opened(id);
+            self.refresh_part(id, Section::Answer);
         }
         if let Some(id) = self.open.as_ref().map(|open| open.id) {
             self.refresh_part(id, section);

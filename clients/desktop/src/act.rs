@@ -2,7 +2,7 @@
 
 use eframe::egui;
 use egui::Ui;
-use turul_sdk::app::{Confirm, Field};
+use turul_sdk::app::{Confirm, Field, Section};
 use turul_sdk::text::clean_line;
 
 use crate::composer::{self, field_of, put_cursor_at_end};
@@ -41,7 +41,7 @@ impl Window {
             }
             Act::Older => self.app.more_history(),
             Act::Refresh => {
-                self.app.refresh_question();
+                self.app.refresh_with(Section::Answer);
                 self.app.refresh_history();
             }
             Act::RefreshHistory => {

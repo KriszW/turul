@@ -2,7 +2,7 @@
 
 use eframe::egui;
 use egui::{Event, Key, Modifiers, Popup, Ui, ViewportCommand};
-use turul_sdk::app::{Confirm, talks};
+use turul_sdk::app::{Confirm, Section, talks};
 use uuid::Uuid;
 
 use crate::composer::{self, last_question};
@@ -176,7 +176,7 @@ impl Window {
                     self.refresh_panel();
                 }
                 if self.app.open.is_some() {
-                    self.app.refresh_question();
+                    self.app.refresh_with(Section::Answer);
                 } else {
                     self.app.refresh_profiles();
                 }

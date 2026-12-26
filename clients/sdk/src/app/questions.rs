@@ -6,7 +6,7 @@ use std::time::Instant;
 use uuid::Uuid;
 
 use super::{App, Form, PAGE, is_end, is_passing};
-use crate::describe::{count, short};
+use crate::describe::count;
 use crate::models::{JobState, Question, QuestionSummary};
 use crate::requests::{MAX_LOOKUPS, NewLookup};
 
@@ -237,7 +237,7 @@ impl App {
             }
             self.take_question(question.id);
         } else {
-            self.tell(format!("Question {} has been asked.", short(question.id)));
+            self.tell("The question has been asked. It is in the list.");
         }
         self.refresh_history();
     }
