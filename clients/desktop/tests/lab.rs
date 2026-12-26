@@ -121,7 +121,7 @@ fn from_signing_in_to_signing_out_in_a_window() {
 
     // Looking something up without the model.
     desk.command(Key::Num2);
-    desk.sees("(github)");
+    desk.sees("Order intake service");
     let before = lab.requests("^/anthropic").len();
     desk.types("SHOP-15");
     desk.press(Key::Enter);
@@ -134,7 +134,7 @@ fn from_signing_in_to_signing_out_in_a_window() {
     ask(&mut desk, WHY);
     desk.sees("1 question running");
     desk.click("Stop");
-    desk.sees("The question was stopped");
+    desk.sees("The question was cancelled");
     desk.loses("1 question running");
 
     desk.command(Key::K);
@@ -161,7 +161,7 @@ fn people_only_get_what_they_may_see_in_a_window() {
     assert!(!texts.contains("30 days"), "{texts}");
     // Nor may he read this repository.
     desk.command(Key::Num2);
-    desk.sees("(github)");
+    desk.sees("Order intake service");
     desk.types("api.ts");
     desk.press(Key::Enter);
     desk.sees("search api.ts");
