@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 
 use crate::stub::{Answer, Request};
-use crate::turul::{HOSTILE, Outcome, World, page};
+use crate::turul::{HOSTILE, Outcome, World};
 
 /// The answered question that is in the history from the start.
 pub const ANSWERED: &str = "9c4f3085-9d6c-4d71-a082-3eb29c2f5d43";
@@ -44,8 +44,7 @@ pub(crate) fn api(world: &mut World, request: &Request, parts: &[&str]) -> Answe
                 conversation.is_none()
                     || question["conversation"].as_str() == conversation.as_deref()
             });
-            let details = ["request", "workspace_revision", "progress", "answer"];
-            page(request, "questions", questions, &details)
+            page(request, questions)
         }
         (_, ["v1", "questions", id, rest @ ..]) => {
             let outcome = world.outcome;
@@ -57,6 +56,22 @@ pub(crate) fn api(world: &mut World, request: &Request, parts: &[&str]) -> Answe
         }
         _ => Answer::error(404, "not_found", "there is no such address"),
     }
+}
+
+/// The part of the list that was asked for, without what only one question has.
+fn page<'a>(request: &Request, all: impl Iterator<Item = &'a Value>) -> Answer {
+    let number = |field: &str| request.field(field).and_then(|text| text.parse().ok());
+    let (limit, start) = (number("limit").unwrap_or(20), number("before").unwrap_or(0));
+    let mut rest: Vec<_> = all.skip(start).cloned().collect();
+    let more = rest.len() > limit;
+    rest.truncate(limit);
+    let details = ["request", "workspace_revision", "progress", "answer"];
+    for question in &mut rest {
+        let fields = question.as_object_mut().expect("a question is an object");
+        fields.retain(|field, _| !details.contains(&&**field));
+    }
+    let next = more.then(|| (start + limit).to_string());
+    Answer::json(200, &json!({"questions": rest, "next": next}))
 }
 
 fn about(
@@ -140,12 +155,12 @@ fn advance(question: &mut Value, outcome: Outcome) {
             end(question, "failed");
             question["failure"] = json!("the model service failed");
         }
-        (Some("running"), Outcome::Clean) => {
+        (Some("running"), Outcome::Unknown) => {
             end(question, "completed");
             question["statements"] = json!(0);
             question["answer"] = nothing();
         }
-        (Some("running"), Outcome::Findings) => {
+        (Some("running"), Outcome::Answered) => {
             end(question, "completed");
             question["statements"] = json!(3);
             question["answer"] = answer();

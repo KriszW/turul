@@ -19,7 +19,7 @@ def operator_key(settings: Settings, name: str) -> str:
 def open_model(
     settings: Settings, name: str, model: ModelFile, credential: Credential | None = None
 ) -> ModelAdapter:
-    """``credential`` is the review owner's own account, for models that use one."""
+    """``credential`` is the own account of who asked, for models that use one."""
     if model.credential == "user":
         if not isinstance(credential, BearerCredential):
             raise Denied(f"link an account for '{name}' first", "account_not_linked")
@@ -32,7 +32,7 @@ def open_model(
 
 
 def check_models(settings: Settings, context: Context) -> None:
-    """Fail at startup rather than in the middle of a review."""
+    """Fail at startup rather than in the middle of an answer."""
     for name, model in context.models.items():
         if model.credential == "operator":
             operator_key(settings, name)

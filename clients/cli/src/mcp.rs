@@ -586,7 +586,7 @@ impl Work {
         wanted: &NewLookup,
         with: &[String],
     ) -> Result<(NewLookup, Uncommitted), Error> {
-        let work = Uncommitted::read(&self.directory, None)?;
+        let work = Uncommitted::read(&self.directory)?;
         let mut lookup = work.impact()?.together_with(with);
         lookup.revision.clone_from(&wanted.revision);
         lookup.sources.clone_from(&wanted.sources);

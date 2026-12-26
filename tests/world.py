@@ -6,7 +6,7 @@ from datetime import timedelta
 
 from lab.world import SERVICES, Shelf, World, copy_context
 from tests.models import KEY, claude
-from turul.contracts import QuestionRequest, ReviewRequest
+from turul.contracts import QuestionRequest
 from turul.storage.artifacts import KINDS
 from turul.worker import Worker
 
@@ -56,25 +56,6 @@ class Lab:
         adapter.complete = complete
         return adapter
 
-    def submit(self, profile="backend", change=101, person=None, **values):
-        person = person or self.alice
-        body = {"profile": profile, "selection": {"change": change}, **values}
-        return self.database.submit(
-            person.owner,
-            person.model_dump(mode="json"),
-            ReviewRequest.model_validate(body),
-            "",
-            self.world.context.revision,
-        )
-
-    def review(self, *arguments, **values):
-        review = self.submit(*arguments, **values)
-        assert self.worker.run_once()
-        return self.get(review)
-
-    def get(self, review):
-        return self.database.get(self.alice.owner, review)
-
     def submit_question(self, question, profile="company", person=None, **values):
         person = person or self.alice
         follows = values.get("follows")
@@ -83,7 +64,6 @@ class Lab:
             person.owner,
             person.model_dump(mode="json"),
             QuestionRequest(profile=profile, question=question, **values),
-            question,
             self.world.context.revision,
             conversation=earlier.conversation if earlier else None,
         )
@@ -97,7 +77,7 @@ class Lab:
     def kept(self, question, kind, person=None):
         """What is stored with an answer."""
         owner = (person or self.alice).owner
-        artifact = self.database.artifact(owner, question, "question")
+        artifact = self.database.artifact(owner, question)
         return self.artifacts.read(owner, artifact, kind)[0]
 
     def model_requests(self):

@@ -5,14 +5,11 @@ import json
 import pytest
 
 from lab.replay import Case, load_cases, main, replay, score, totals
-from turul.review.engine import Engine
-
-from .models import claude, gateway
-from .test_engine import CANARIES
+from turul.intelligence.rules import Candidate
 
 
 def test_the_rules_find_every_labelled_problem_and_invent_none():
-    scores = replay(load_cases(), Engine(None, [], None))
+    scores = replay(load_cases())
     summary = totals(scores)
     assert summary["cases"] >= 25 and summary["clean_cases"] >= 8
     assert (summary["missed"], summary["false_alarms"]) == (0, 0), [
@@ -20,30 +17,18 @@ def test_the_rules_find_every_labelled_problem_and_invent_none():
     ]
 
 
-def test_models_confirm_what_the_rules_only_suspect(sim):
-    models, _ = gateway({"a": claude(sim), "b": claude(sim)})
-    scores = replay(load_cases(), Engine(models, ["a"], "b"))
-    summary = totals(scores)
-    assert summary["only_signalled"] == summary["missed"] == 0
-    # The scripted model names every changed function without a test, and most have none.
-    # Whether a real model should is what a replay with one measures; nothing else may appear.
-    assert {alarm for item in scores for alarm in item.alarms} <= {"change_untested"}
-    assert summary["found"] == summary["expected"]
-    sent = "".join(request.body.decode() for request in sim.requests)
-    assert not [name for name, canary in CANARIES.items() if canary in sent]
-
-
 def test_scoring_tells_missed_weak_and_invented_apart():
     case = next(case for case in load_cases() if case.change == {"orders": 102})
-    outcome = Engine(None, [], None).review(case.comparison())
-    found = outcome.findings
-    assert score(case, found, []).found == case.expect
-    assert score(case, [], found).weak == case.expect
-    assert score(case, [], []).missed == case.expect
+    found = case.comparison().candidates()
+    suspected = [Candidate(item.rule, "indicated", item.atoms, item.params) for item in found]
+    assert score(case, found).found == case.expect
+    assert score(case, suspected).weak == case.expect
+    assert score(case, []).missed == case.expect
     clean = Case("clean", change={"orders": 103})
-    assert score(clean, found, []).alarms == ["authorization_removed"]
+    assert score(clean, found).alarms == ["authorization_removed"]
+    assert not score(clean, suspected).alarms
     wrong = Case("wrong", change={"orders": 102}, expect=["authorization_removed orders:x.cs"])
-    assert score(wrong, found, []).missed == wrong.expect
+    assert score(wrong, found).missed == wrong.expect
 
 
 @pytest.mark.parametrize(

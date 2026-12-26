@@ -53,5 +53,5 @@ def test_equal_values_share_a_token_and_secrets_reveal_nothing():
     assert tokenizer("Ada@Example.com and bob@example.com")[0] == "<email:1> and <email:2>"
     assert tokenizer("again ada@example.com")[0] == "again <email:1>"
     assert tokenizer("password=one1 password=two2")[0] == "password=<secret> password=<secret>"
-    # Another review starts from nothing, so tokens cannot be joined across reviews.
+    # Another question starts from nothing, so tokens cannot be joined across questions.
     assert Tokenizer()("bob@example.com")[0] == "<email:1>"

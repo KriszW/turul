@@ -11,7 +11,7 @@ use egui::{
     Align2, Color32, FontData, FontId, Id, Key, Label, Modifiers, Response, RichText, ScrollArea,
     Sense, StrokeKind, TextStyle, Theme, Ui, UiBuilder, WidgetInfo, WidgetText, WidgetType, vec2,
 };
-use turul_sdk::models::ReviewState;
+use turul_sdk::models::JobState;
 
 /// What a colour says. The words say it too, so nobody has to see the colours.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,12 +49,12 @@ impl Tone {
 }
 
 /// How a question is going. Only an answer looks good: finding nothing does not.
-pub fn tone_of(state: ReviewState, statements: Option<u64>) -> Tone {
+pub fn tone_of(state: JobState, statements: Option<u64>) -> Tone {
     match (state, statements) {
-        (ReviewState::Queued | ReviewState::Running, _) => Tone::Busy,
-        (ReviewState::Completed, None | Some(0)) => Tone::Careful,
-        (ReviewState::Completed, _) => Tone::Good,
-        (ReviewState::Failed | ReviewState::Interrupted | ReviewState::Cancelled, _) => Tone::Bad,
+        (JobState::Queued | JobState::Running, _) => Tone::Busy,
+        (JobState::Completed, None | Some(0)) => Tone::Careful,
+        (JobState::Completed, _) => Tone::Good,
+        (JobState::Failed | JobState::Interrupted | JobState::Cancelled, _) => Tone::Bad,
     }
 }
 
@@ -331,14 +331,14 @@ mod tests {
     #[test]
     fn only_an_answer_looks_good() {
         for (state, statements, tone) in [
-            (ReviewState::Completed, Some(2), Tone::Good),
-            (ReviewState::Completed, Some(0), Tone::Careful),
-            (ReviewState::Completed, None, Tone::Careful),
-            (ReviewState::Running, Some(2), Tone::Busy),
-            (ReviewState::Queued, None, Tone::Busy),
-            (ReviewState::Failed, Some(2), Tone::Bad),
-            (ReviewState::Interrupted, None, Tone::Bad),
-            (ReviewState::Cancelled, None, Tone::Bad),
+            (JobState::Completed, Some(2), Tone::Good),
+            (JobState::Completed, Some(0), Tone::Careful),
+            (JobState::Completed, None, Tone::Careful),
+            (JobState::Running, Some(2), Tone::Busy),
+            (JobState::Queued, None, Tone::Busy),
+            (JobState::Failed, Some(2), Tone::Bad),
+            (JobState::Interrupted, None, Tone::Bad),
+            (JobState::Cancelled, None, Tone::Bad),
         ] {
             assert_eq!(tone_of(state, statements), tone, "{state:?} {statements:?}");
         }

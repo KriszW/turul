@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from .graph import SourceGraph
-from .model import Entity, Expr, Text
+from .model import Entity, Expr
 
 ChangeKind = Literal["added", "removed", "changed"]
 Aspect = Literal[
@@ -56,12 +56,6 @@ def renamed(expr: Expr | None, names: dict[str, str]) -> Expr | None:
         case (("member" | "result" | "parameter" | "box") as kind, inner, *rest):
             return (kind, renamed(inner, names), *rest)
     return expr
-
-
-def renamed_text(text: Text | None, names: dict[str, str]) -> Text | None:
-    if text is None:
-        return None
-    return tuple(part if isinstance(part, str) else renamed(part, names) for part in text)
 
 
 class Delta:
@@ -202,15 +196,6 @@ class Delta:
             self.by_base[change.before.key] = change
         if change.after:
             self.by_head[change.after.key] = change
-
-    def head_of(self, base_key: str) -> Entity | None:
-        """Where a base entity lives now: unchanged, moved or renamed."""
-        if self.base is self.head:
-            return self.head.entities.get(base_key)
-        if base_key in self.survivors:
-            return self.survivors[base_key]
-        change = self.by_base.get(base_key)
-        return change.counterpart if change else None
 
     def names(self, old: Entity, new: Entity) -> dict[str, str]:
         """Old name -> new name of what a function can see and only got another name."""

@@ -8,10 +8,10 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use jiff::Timestamp;
 use turul_sdk::error::Result;
 use turul_sdk::models::{CredentialKind, Severity, Tool};
-use turul_sdk::requests::{NewCondition, NewLookup, NewSelection, is_evidence, related};
+use turul_sdk::requests::{NewCondition, NewLookup, is_evidence};
 use turul_sdk::server::{CA_VARIABLE, SERVER_VARIABLE};
 use turul_sdk::typed::{condition, lines, moment};
-use turul_sdk::{Error, ReviewName};
+use turul_sdk::{Error, QuestionName};
 
 const CODES: &str = "\
 Exit codes:
@@ -21,8 +21,8 @@ Exit codes:
   3  you are not signed in
   4  you may not do this, or an account is not linked
   5  the server cannot be reached, or waiting took too long
-  6  the question or the review failed, was interrupted or was cancelled
-  7  the change breaks something, or the review has findings (only with --fail-on)";
+  6  the question failed, was interrupted or was cancelled
+  7  the change breaks something (only with --fail-on)";
 
 /// Answers questions about the company from its systems, and gives coding agents what they
 /// have to know.
@@ -86,8 +86,8 @@ pub enum Command {
     /// Print what a model was sent for a question, exactly as it was sent.
     Sent {
         /// The question: its ID, the first characters of it or "latest".
-        #[arg(default_value = "latest", value_parser = ReviewName::parse)]
-        question: ReviewName,
+        #[arg(default_value = "latest", value_parser = QuestionName::parse)]
+        question: QuestionName,
         /// The number of the request. Without it, the last one, which has everything.
         #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
         step: Option<u64>,
@@ -106,67 +106,17 @@ pub enum Command {
     },
     /// Print what a coding agent has to know for a task. Personal data stays hidden.
     Context(ContextArguments),
-    /// Ask for a review and wait for its result.
-    Review(ReviewArguments),
-    /// List your reviews, newest first.
-    Reviews {
-        /// How many to list, at most 100.
-        #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u16).range(1..=100))]
-        limit: u16,
-        /// Continue an earlier list from its cursor.
-        #[arg(long, value_name = "CURSOR")]
-        before: Option<String>,
-    },
-    /// Show a review with its findings and what was not covered.
-    Show {
-        #[command(flatten)]
-        review: Which,
-        /// Also show claims that were refuted.
-        #[arg(long)]
-        all: bool,
-        /// Wait until the review has finished.
-        #[arg(long)]
-        wait: bool,
-        #[command(flatten)]
-        judging: Judging,
-    },
-    /// Stop a question or a review.
+    /// Stop a question.
     Cancel {
-        /// The ID, its first characters or "latest".
-        #[arg(value_parser = ReviewName::parse)]
-        job: ReviewName,
-    },
-    /// Show the compared files.
-    Diff {
-        #[command(flatten)]
-        review: Which,
-        /// The file. Without it, the server picks one with findings.
-        path: Option<String>,
-        /// The repository, by its name in Turul. Without it, the primary one.
-        #[arg(long)]
-        source: Option<String>,
-    },
-    /// Show what the change is related to.
-    Graph {
-        #[command(flatten)]
-        review: Which,
-        /// Show what surrounds this node ID instead.
-        #[arg(long, value_name = "NODE")]
-        focus: Option<String>,
-        /// How many steps to follow.
-        #[arg(long, value_parser = clap::value_parser!(u8).range(1..=6))]
-        depth: Option<u8>,
-    },
-    /// Print the evidence of a review that coding agents may see. It is always JSON.
-    Evidence {
-        #[command(flatten)]
-        review: Which,
+        /// The question: its ID, the first characters of it or "latest".
+        #[arg(value_parser = QuestionName::parse)]
+        question: QuestionName,
     },
     /// Show which models were used. Costs are estimates for information.
     Usage {
-        /// Only for this question or review.
-        #[arg(value_parser = ReviewName::parse)]
-        job: Option<ReviewName>,
+        /// Only for this question.
+        #[arg(value_parser = QuestionName::parse)]
+        question: Option<QuestionName>,
         /// How many calls to list.
         #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(u16).range(1..=1000))]
         limit: u16,
@@ -183,13 +133,6 @@ pub enum Command {
 }
 
 #[derive(Debug, Args)]
-pub struct Which {
-    /// The ID, its first characters or "latest".
-    #[arg(default_value = "latest", value_parser = ReviewName::parse)]
-    pub review: ReviewName,
-}
-
-#[derive(Debug, Args)]
 #[command(after_help = "\
 Examples:
   turul ask Why are orders timing out since yesterday?
@@ -203,8 +146,8 @@ pub struct AskArguments {
     #[arg(long, short)]
     pub profile: Option<String>,
     /// Go on from this answer: its ID, the first characters of it or "latest".
-    #[arg(long, short, value_name = "QUESTION", value_parser = ReviewName::parse)]
-    pub follow: Option<ReviewName>,
+    #[arg(long, short, value_name = "QUESTION", value_parser = QuestionName::parse)]
+    pub follow: Option<QuestionName>,
     /// Look at this first, such as a ticket or a file. Can be repeated.
     #[arg(long, short, value_name = "REFERENCE")]
     pub with: Vec<String>,
@@ -225,8 +168,8 @@ pub struct AskArguments {
 #[derive(Debug, Args)]
 pub struct AnswerArguments {
     /// The question: its ID, the first characters of it or "latest".
-    #[arg(default_value = "latest", value_parser = ReviewName::parse)]
-    pub question: ReviewName,
+    #[arg(default_value = "latest", value_parser = QuestionName::parse)]
+    pub question: QuestionName,
     /// Wait until there is an answer.
     #[arg(long)]
     pub wait: bool,
@@ -412,22 +355,22 @@ pub struct OpenArguments {
     #[arg(long, value_name = "REVISION")]
     pub revision: Option<String>,
     /// The question whose answer has this source. Something like e3 means the latest one.
-    #[arg(long, value_name = "QUESTION", value_parser = ReviewName::parse,
+    #[arg(long, value_name = "QUESTION", value_parser = QuestionName::parse,
         conflicts_with_all = ["lines", "about", "revision", "profile", "sources"])]
-    pub of: Option<ReviewName>,
+    pub of: Option<QuestionName>,
     #[command(flatten)]
     pub place: Place,
 }
 
 impl OpenArguments {
     /// The question whose source is meant, if it is one.
-    pub fn answer(&self, reference: &str) -> Option<ReviewName> {
+    pub fn answer(&self, reference: &str) -> Option<QuestionName> {
         let alone = self.lines.is_none()
             && self.about.is_none()
             && self.revision.is_none()
             && self.place.profile.is_none()
             && self.place.sources.is_empty();
-        let latest = || (alone && is_evidence(reference)).then_some(ReviewName::Latest);
+        let latest = || (alone && is_evidence(reference)).then_some(QuestionName::Latest);
         self.of.clone().or_else(latest)
     }
 
@@ -554,57 +497,6 @@ impl From<Kind> for CredentialKind {
     }
 }
 
-#[derive(Debug, Args)]
-#[command(after_help = "\
-Examples:
-  turul review 102 --profile backend
-  turul review --base main --head my-branch --ticket PAY-12
-  turul review --uncommitted")]
-pub struct ReviewArguments {
-    /// A change number, or two revisions as BASE..HEAD.
-    #[arg(value_name = "CHANGE", value_parser = NewSelection::parse, conflicts_with_all = ["base", "head"])]
-    pub change: Option<NewSelection>,
-    /// The profile. It can be left out when there is only one.
-    #[arg(long, short)]
-    pub profile: Option<String>,
-    /// The revision to compare with.
-    #[arg(long, value_name = "REVISION")]
-    pub base: Option<String>,
-    /// The revision to review.
-    #[arg(long, value_name = "REVISION")]
-    pub head: Option<String>,
-    /// Add the uncommitted and unpushed work of the local Git repository.
-    #[arg(long, short, visible_alias = "pending")]
-    pub uncommitted: bool,
-    /// The local repository, when it is not the current directory.
-    #[arg(long, value_name = "DIRECTORY", requires = "uncommitted")]
-    pub repo: Option<PathBuf>,
-    /// A ticket the change belongs to. Can be repeated.
-    #[arg(long = "ticket", short, value_name = "KEY")]
-    pub tickets: Vec<String>,
-    /// Compare a related repository at NAME=CHANGE, NAME=REVISION or NAME=BASE..HEAD.
-    #[arg(long, value_name = "NAME=REVISION", value_parser = related)]
-    pub related: Vec<(String, NewSelection)>,
-    /// Return as soon as the review has been accepted.
-    #[arg(long, conflicts_with_all = ["fail_on", "timeout"])]
-    pub no_wait: bool,
-    #[command(flatten)]
-    pub judging: Judging,
-    /// Name this request, so that repeating it does not start a second review.
-    #[arg(long, value_name = "KEY")]
-    pub submission_key: Option<String>,
-}
-
-#[derive(Debug, Args)]
-pub struct Judging {
-    /// Exit with 7 when there is a finding of this severity or worse.
-    #[arg(long, value_enum, value_name = "SEVERITY")]
-    pub fail_on: Option<Level>,
-    /// Stop waiting after this time, such as 90s, 10m or 1h. The review goes on.
-    #[arg(long, value_name = "TIME", value_parser = duration)]
-    pub timeout: Option<Duration>,
-}
-
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub enum Level {
     Low,
@@ -674,10 +566,10 @@ mod tests {
             };
             arguments.answer(&arguments.reference.join(" "))
         };
-        assert_eq!(read("open e7"), Some(ReviewName::Latest));
+        assert_eq!(read("open e7"), Some(QuestionName::Latest));
         assert_eq!(
             read("open e7 --of 9c4f"),
-            Some(ReviewName::Prefix("9c4f".into()))
+            Some(QuestionName::Prefix("9c4f".into()))
         );
         for other in [
             "open e7 --source orders",
@@ -710,18 +602,14 @@ mod tests {
             "impact 102 --uncommitted",
             "impact 102 --repo .",
             "impact 102 --fail-on worst",
-            "review 102 --base main",
-            "review 102 --no-wait --fail-on low",
-            "review 0",
-            "review --repo . 102",
-            "review 102 --related storefront",
             "accounts link --kind aws",
             "accounts unlink",
             "cancel",
+            "cancel ../me",
+            "questions --limit 101",
+            "usage --limit 0",
             "tui",
-            "reviews --limit 101",
-            "graph latest --depth 7",
-            "show ../me",
+            "review 102",
         ] {
             let words = std::iter::once("turul").chain(wrong.split(' '));
             assert!(Arguments::try_parse_from(words).is_err(), "{wrong}");

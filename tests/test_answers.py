@@ -212,7 +212,7 @@ def test_an_answer_that_expired_is_a_gap(lab, gone):
     question = lab.submit_question(MORE, follows=first.id)
     owner = lab.alice.owner
     if gone == "details":
-        lab.artifacts.discard(owner, lab.database.artifact(owner, first.id, "question"))
+        lab.artifacts.discard(owner, lab.database.artifact(owner, first.id))
     else:
         with lab.database.connection() as connection:
             connection.execute("update jobs set expires_at = now() where id = %s", (first.id,))
@@ -378,7 +378,7 @@ def test_cancelling_a_running_question_ends_it(lab):
 
     def cancel():
         with suppress(Conflict):
-            lab.database.cancel(lab.alice.owner, question, "question")
+            lab.database.cancel(lab.alice.owner, question)
         time.sleep(LEASE / 2)
 
     lab.hook = cancel
@@ -405,7 +405,9 @@ def test_an_unexpected_failure_says_nothing_about_the_question(lab, caplog, monk
     with caplog.at_level(logging.INFO, "turul"):
         done = lab.ask(WHY)
     assert (done.state, done.failure) == ("failed", UNEXPECTED)
-    assert "hunter2" not in caplog.text and WHY not in caplog.text
+    record = next(r for r in caplog.records if r.levelname == "ERROR")
+    assert record.kind == "RuntimeError" and record.where.startswith("test_answers.py:")
+    assert "hunter2" not in caplog.text and WHY not in caplog.text and not record.exc_info
 
 
 def test_a_process_answers_several_questions_at_once(lab):

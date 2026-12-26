@@ -62,10 +62,10 @@ def test_controlling_a_lab_that_does_not_run_says_how_to_start_it(monkeypatch, t
 
 def test_a_refusal_of_the_server_is_told_in_one_line(monkeypatch, tmp_path, capsys):
     def refused(_):
-        request = httpx.Request("POST", "https://127.0.0.1:9444/v1/reviews")
+        request = httpx.Request("POST", "https://127.0.0.1:9444/v1/questions")
         httpx.Response(403, text="link an account first", request=request).raise_for_status()
 
     monkeypatch.setattr(command, "_check", refused)
     monkeypatch.setattr(sys, "argv", ["lab", "--state", str(tmp_path), "check"])
     assert command.main() == 1
-    assert capsys.readouterr().err == "lab: /v1/reviews answered 403: link an account first\n"
+    assert capsys.readouterr().err == "lab: /v1/questions answered 403: link an account first\n"

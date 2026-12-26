@@ -19,8 +19,6 @@ from pydantic import (
 
 Slug = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9-]{0,47}$")]
 REF = r"^[A-Za-z0-9@][A-Za-z0-9._/@=+-]{0,199}$"
-Ref = Annotated[str, StringConstraints(pattern=REF)]
-TicketKey = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")]
 RepoPath = Annotated[str, StringConstraints(min_length=1, max_length=1024)]
 
 
@@ -146,50 +144,10 @@ class PendingFile(Contract):
         return self
 
 
-# --- reviews --------------------------------------------------------------
+# --- jobs and changes -----------------------------------------------------
 
 
-class Selection(Contract):
-    """One side of a comparison: a change number, a base/head pair or a single ref."""
-
-    change: int | None = Field(default=None, ge=1)
-    base: Ref | None = None
-    head: Ref | None = None
-
-    @model_validator(mode="after")
-    def _one_shape(self) -> Selection:
-        if self.change is not None and (self.base or self.head):
-            raise ValueError("use either a change number or base/head, not both")
-        if self.change is None and not self.head:
-            raise ValueError("a change number or a head revision is required")
-        return self
-
-
-class ReviewRequest(Contract):
-    profile: Slug
-    selection: Selection
-    related: dict[Slug, Selection] = Field(default_factory=dict, max_length=20)
-    tickets: list[TicketKey] = Field(default_factory=list, max_length=10)
-    pending: list[PendingFile] = Field(
-        default_factory=list,
-        max_length=300,
-        description=f"At most {MAX_PENDING:,} characters in total.",
-        json_schema_extra={"x-maxTotalLength": MAX_PENDING},
-    )
-
-    @model_validator(mode="after")
-    def _checks(self) -> ReviewRequest:
-        if self.selection.change is None and not self.selection.base:
-            raise ValueError("the primary selection needs a change number or base and head")
-        paths = [item.path for item in self.pending]
-        if len(paths) != len(set(paths)):
-            raise ValueError("pending paths must be unique")
-        if sum(len(item.text or "") for item in self.pending) > MAX_PENDING:
-            raise ValueError(f"pending files exceed {MAX_PENDING:,} characters")
-        return self
-
-
-class ReviewState(StrEnum):
+class JobState(StrEnum):
     queued = "queued"
     running = "running"
     completed = "completed"
@@ -199,11 +157,10 @@ class ReviewState(StrEnum):
 
     @property
     def final(self) -> bool:
-        return self not in (ReviewState.queued, ReviewState.running)
+        return self not in (JobState.queued, JobState.running)
 
 
 Severity = Literal["low", "medium", "high", "critical"]
-Confidence = Literal["low", "medium", "high"]
 Rollout = Literal["primary-first", "related-first", "combined"]
 Category = Literal[
     "compatibility",
@@ -217,117 +174,7 @@ Category = Literal[
 ]
 
 
-class Evidence(Contract):
-    role: Literal["change", "dependent", "counterpart", "context"]
-    side: Literal["base", "head"]
-    source: Slug
-    revision: str
-    path: str
-    line: int = Field(ge=1)
-    end_line: int = Field(ge=1)
-    symbol: str
-    entity: str
-    note: str
-
-
-class Assessment(Contract):
-    model: str
-    phase: Literal["review", "verify"]
-    verdict: Literal["supported", "unsupported", "uncertain", "stands", "refuted", "undetermined"]
-    reason: str
-
-
-class Finding(Contract):
-    fingerprint: str
-    rule: str
-    category: Category
-    severity: Severity
-    confidence: Confidence
-    basis: Literal["deterministic", "model"]
-    disputed: bool = False
-    title: str
-    explanation: str
-    how_to_verify: str
-    rollout: list[Rollout]
-    evidence: list[Evidence] = Field(min_length=1)
-    assessments: list[Assessment] = Field(default_factory=list)
-
-
-class Pin(Contract):
-    source: Slug
-    base: str
-    head: str
-    role: Literal["primary", "related"]
-
-
-class PassReport(Contract):
-    phase: Literal["review", "verify"]
-    name: Category
-    model: str
-    status: Literal["completed", "skipped", "failed"]
-    detail: str
-
-
-class SourceCoverage(Contract):
-    source: Slug
-    side: Literal["base", "head"]
-    analyzed: int
-    unsupported: int
-    unparsed: list[str]
-    oversized: list[str]
-
-
-class Coverage(Contract):
-    sources: list[SourceCoverage]
-    passes: list[PassReport]
-    unresolved_calls: int
-    context_gaps: list[str]
-    limitations: list[str]
-
-
-class ChangeStats(Contract):
-    files: int
-    entities_added: int
-    entities_removed: int
-    entities_changed: int
-    links_checked: int
-
-
-class ReviewResult(Contract):
-    findings: list[Finding]
-    dismissed: list[Finding]
-    signals: list[Finding]
-    coverage: Coverage
-    stats: ChangeStats
-    usage_complete: bool
-
-
-class ReviewSummary(Contract):
-    id: UUID
-    profile: Slug
-    title: str
-    state: ReviewState
-    created_at: datetime
-    finished_at: datetime | None = None
-    failure: str | None = None
-    findings: int | None = None
-    # True when access to the sources cannot be confirmed now, so details are left out.
-    withheld: bool = False
-
-
-class Review(ReviewSummary):
-    request: ReviewRequest
-    workspace_revision: str
-    pins: list[Pin] = Field(default_factory=list)
-    result: ReviewResult | None = None
-
-
-class ReviewPage(Contract):
-    reviews: list[ReviewSummary]
-    next: str | None = None
-
-
-# --- human-only detail ----------------------------------------------------
+# --- facts ----------------------------------------------------------------
 
 
 Signal = Literal[
@@ -606,7 +453,7 @@ class QuestionSummary(Contract):
     conversation: UUID
     profile: Slug
     title: str
-    state: ReviewState
+    state: JobState
     created_at: datetime
     finished_at: datetime | None = None
     failure: str | None = None
@@ -652,71 +499,12 @@ class NameReport(Contract):
     gaps: list[str]
 
 
-class ContextReport(Contract):
-    facts: list[Fact]
-    gaps: list[str]
-
-
-class DiffFile(Contract):
-    path: str
-    # Unchanged files are listed when a finding points at them.
-    status: Literal["added", "removed", "modified", "unchanged"]
-    findings: int
-
-
-class DiffRow(Contract):
-    kind: Literal["same", "changed", "added", "removed", "gap"]
-    base_line: int | None = None
-    base_text: str | None = None
-    head_line: int | None = None
-    head_text: str | None = None
-    findings: list[str] = Field(default_factory=list)
-
-
-class Diff(Contract):
-    source: Slug
-    files: list[DiffFile]
-    selected: int | None
-    rows: list[DiffRow]
-    truncated: bool = False
-    # Why there is less to see than expected, for example for a binary file.
-    note: str | None = None
-
-
-class GraphNode(Contract):
-    id: str
-    source: Slug
-    side: Literal["base", "head"]
-    kind: str
-    name: str
-    language: str
-    path: str
-    line: int
-    change: Literal["added", "removed", "changed", "unchanged"]
-
-
-class GraphEdge(Contract):
-    kind: str
-    origin: str
-    target: str
-    resolution: Literal["exact", "declared", "inferred"]
-    path: str
-    line: int
-
-
-class GraphView(Contract):
-    nodes: list[GraphNode]
-    edges: list[GraphEdge]
-    truncated: bool = False
-    expires_at: datetime
-
-
 # --- usage ----------------------------------------------------------------
 
 
 class UsageRow(Contract):
     call_id: UUID
-    review_id: UUID
+    question_id: UUID
     phase: str
     sdk: str
     model: str
@@ -789,34 +577,7 @@ class Handed(Contract):
     fresh: bool = False
 
 
-# --- agent-safe output ----------------------------------------------------
-
-
-class AgentFinding(Contract):
-    finding: Annotated[str, StringConstraints(pattern=r"^n\d{1,4}$")]
-    rule: str
-    category: Category
-    severity: Severity
-    confidence: Confidence
-    basis: Literal["deterministic", "model"]
-    disputed: bool
-    rollout: list[Rollout]
-    facts: list[Annotated[str, StringConstraints(pattern=r"^f\d{1,5}$")]]
-
-
-class AgentSource(Contract):
-    id: Annotated[str, StringConstraints(pattern=r"^s\d{1,3}$")]
-    role: Literal["primary", "related"]
-    changed: bool = False
-
-
-class AgentEvidence(Contract):
-    """Closed-vocabulary evidence. It contains no names, paths, text or identifiers."""
-
-    notice: Literal["names_paths_and_source_withheld"] = "names_paths_and_source_withheld"
-    sources: list[AgentSource]
-    findings: list[AgentFinding]
-    facts: list[dict[str, str | int | bool | list[str]]]
+# --- the service ----------------------------------------------------------
 
 
 class Health(Contract):

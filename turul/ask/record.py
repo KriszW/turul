@@ -31,7 +31,7 @@ def turn(database: Database, store: Artifacts, owner: str, question: Question) -
     answer: Answer | None = question.answer
     if answer is None:
         raise Conflict("this question has no result to look at", "no_result")
-    artifact = database.artifact(owner, question.id, "question")
+    artifact = database.artifact(owner, question.id)
     shown, _ = store.read(owner, artifact, "shown")
     marks, _ = store.read(owner, artifact, "marks")
     return Turn(

@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 
 use jiff::Timestamp;
 
-use super::{WITHHELD, count, heading, lasted, outcome, short, when};
+use super::{count, lasted, short, when};
 use crate::models::{
-    Answer, Citation, Item, NameReport, Question, QuestionSummary, ReviewState, Shown,
+    Answer, Citation, Item, JobState, NameReport, Question, QuestionSummary, Shown,
 };
 use crate::text::Text;
 
@@ -14,6 +14,7 @@ pub const GAPS: &str = "Gaps: what could not be read or found";
 pub const NOT_KNOWN: &str = "Not known";
 pub const NOTHING: &str = "Nothing was found.";
 pub const MORE: &str = "There is more than this. Ask for something narrower to see it.";
+const WITHHELD: &str = "The details are withheld, because your access cannot be confirmed now.";
 
 /// Whether something like `<person:1>` is in the text.
 pub fn has_tokens(text: &str) -> bool {
@@ -68,27 +69,32 @@ fn cited(what: String, title: &Text, place: &Text, at: Option<Timestamp>) -> Str
     format!("{what}{title}{at}")
 }
 
-fn answered(
-    state: ReviewState,
-    statements: Option<u64>,
-    failure: Option<&Text>,
-    withheld: bool,
-) -> String {
-    let done = statements.map(|statements| match statements {
-        0 => "not found".to_owned(),
-        _ => "answered".to_owned(),
-    });
-    outcome(state, done, failure, withheld, "the answer is")
+fn heading(title: &Text, withheld: bool) -> String {
+    match title.line() {
+        title if !title.trim().is_empty() => title,
+        _ if withheld => "(title withheld)".into(),
+        _ => "(no title)".into(),
+    }
 }
 
 impl QuestionSummary {
+    /// What became of it, in a few words.
     pub fn outcome(&self) -> String {
-        answered(
-            self.state,
-            self.statements,
-            self.failure.as_ref(),
-            self.withheld,
-        )
+        let state = self.state;
+        match (state, self.statements, &self.failure) {
+            _ if self.withheld => {
+                format!("{state}; details withheld, because your access cannot be confirmed now")
+            }
+            (JobState::Queued, ..) => "waiting to start".into(),
+            (JobState::Running, ..) => "running".into(),
+            (JobState::Completed, Some(0), _) => "not found".into(),
+            (JobState::Completed, Some(_), _) => "answered".into(),
+            (JobState::Completed, None, _) => "completed; the answer is not available".into(),
+            (_, _, Some(reason)) if !reason.trim().is_empty() => {
+                format!("{state}: {}", reason.line())
+            }
+            _ => state.to_string(),
+        }
     }
 
     pub fn heading(&self) -> String {
@@ -100,7 +106,7 @@ impl Question {
     /// What became of it, or what is being done.
     pub fn outcome(&self) -> String {
         let outcome = self.summary().outcome();
-        if self.state == ReviewState::Running && !self.progress.trim().is_empty() {
+        if self.state == JobState::Running && !self.progress.trim().is_empty() {
             return format!("{outcome}: {}", self.progress.line());
         }
         match self.answer.as_ref().map_or(0, |answer| answer.gaps.len()) {
@@ -128,8 +134,8 @@ impl Question {
         }
         Some(match self.state {
             _ if self.withheld => WITHHELD.into(),
-            ReviewState::Queued | ReviewState::Running => "There is no answer yet.".into(),
-            ReviewState::Completed => "The answer is not available.".into(),
+            JobState::Queued | JobState::Running => "There is no answer yet.".into(),
+            JobState::Completed => "The answer is not available.".into(),
             _ => format!("There is no answer. The question {}.", self.outcome()),
         })
     }
@@ -367,9 +373,19 @@ mod tests {
             ),
             (json!({"state": "running"}), "running", "yet"),
             (
-                json!({"state": "failed", "failure": "the model declined"}),
+                json!({"state": "failed", "failure": "the model\ndeclined"}),
                 "failed: the model declined",
                 "The question failed: the model declined.",
+            ),
+            (
+                json!({"state": "interrupted", "failure": " "}),
+                "interrupted",
+                "The question interrupted.",
+            ),
+            (
+                json!({"state": "completed", "statements": 1, "withheld": true}),
+                "withheld",
+                "cannot be confirmed",
             ),
         ] {
             let question = question(changes);

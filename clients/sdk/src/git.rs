@@ -12,9 +12,7 @@ use std::process::{Command, Stdio};
 use serde::Serialize;
 
 use crate::error::{Error, Result};
-use crate::requests::{
-    MAX_PENDING_TEXT, NewLookup, NewPendingFile, NewReview, is_repository_path, is_revision,
-};
+use crate::requests::{MAX_PENDING_TEXT, NewLookup, NewPendingFile, is_repository_path};
 use crate::text::Text;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -73,9 +71,9 @@ pub struct Uncommitted {
 }
 
 impl Uncommitted {
-    /// Reads the checkout that holds `directory`. Without `head`, the files are compared
-    /// with the newest commit of this branch that a remote has.
-    pub fn read(directory: &Path, head: Option<&str>) -> Result<Self> {
+    /// Reads the checkout that holds `directory`. The files are compared with the newest
+    /// commit of this branch that a remote has.
+    pub fn read(directory: &Path) -> Result<Self> {
         let root = Git(directory).text(["rev-parse", "--show-toplevel"], |error| {
             if error.contains("work tree") {
                 "a bare Git repository has no uncommitted work".to_owned()
@@ -87,10 +85,7 @@ impl Uncommitted {
         })?;
         let root = PathBuf::from(root);
         let git = Git(&root);
-        let (start, unpushed) = match head {
-            Some(head) => (git.commit(head)?, 0),
-            None => git.newest_shared()?,
-        };
+        let (start, unpushed) = git.newest_shared()?;
         git.no_conflicts()?;
         let mut found = Found::new(git);
         found.compare(&start)?;
@@ -137,24 +132,6 @@ impl Uncommitted {
             }));
         }
         Ok(NewLookup::impact(format!("commit {}", self.start)))
-    }
-
-    /// Adds the files to a review. A review that selects nothing yet covers only them.
-    pub fn add_to(&self, review: &mut NewReview) -> Result<()> {
-        if self.is_empty() {
-            return Err(Error::invalid(if self.skipped.is_empty() {
-                "there is no uncommitted work to review"
-            } else {
-                "none of the uncommitted files can be sent"
-            }));
-        }
-        let selection = &mut review.selection;
-        if selection.change.is_none() {
-            let head = selection.head.get_or_insert_with(|| self.start.clone());
-            selection.base.get_or_insert_with(|| head.clone());
-        }
-        review.pending = self.pending();
-        review.check()
     }
 }
 
@@ -208,24 +185,6 @@ impl Git<'_> {
         Ok(output.trim_end_matches(['\r', '\n']).to_owned())
     }
 
-    fn commit(&self, revision: &str) -> Result<String> {
-        if !is_revision(revision) {
-            return Err(Error::invalid(format!(
-                "\"{revision}\" is not a revision Turul accepts"
-            )));
-        }
-        let wanted = format!("{revision}^{{commit}}");
-        self.text(
-            ["rev-parse", "--verify", "--end-of-options", &wanted],
-            |_| {
-                format!(
-                    "this repository has no commit {revision}, so local files cannot be compared \
-                     with it; fetch it first"
-                )
-            },
-        )
-    }
-
     /// The newest commit of this branch that a remote has, and how many came after it.
     /// Without remotes it is the last commit.
     fn newest_shared(&self) -> Result<(String, usize)> {
@@ -255,7 +214,7 @@ impl Git<'_> {
             Some(parent) => Ok((parent.to_owned(), unpushed.lines().count())),
             None => Err(Error::invalid(
                 "no commit of this branch is on a remote, so the server cannot know any of it; \
-                 name a pushed commit with a head revision",
+                 push the commit that it starts from",
             )),
         }
     }

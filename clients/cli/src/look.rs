@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use turul_sdk::describe::{GAPS, MORE, NOTHING, short};
 use turul_sdk::error::Result;
 use turul_sdk::models::{Found, Item, Tool};
-use turul_sdk::requests::{AgentSession, NewLookup, is_evidence, is_name, is_revision};
+use turul_sdk::requests::{AgentSession, NewLookup, is_evidence, is_name};
 use turul_sdk::{Client, Stop, Text};
 use uuid::Uuid;
 
@@ -156,7 +156,7 @@ fn command(item: &Item, profile: Option<&str>) -> Option<String> {
         && reference.split(' ').all(word)
         && !is_evidence(reference)
         && open.sources.iter().all(|source| is_name(source.raw()))
-        && (revision.is_empty() || is_revision(revision) && word(revision))
+        && (revision.is_empty() || word(revision))
         && profile.is_none_or(is_name);
     if !harmless {
         return None;

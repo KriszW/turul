@@ -34,7 +34,7 @@ pub fn impact(client: &Client, arguments: ImpactArguments, json: bool) -> Result
     let work = match arguments.uncommitted {
         true => {
             let directory = arguments.repo.unwrap_or_else(|| PathBuf::from("."));
-            Some(Uncommitted::read(&directory, None)?)
+            Some(Uncommitted::read(&directory)?)
         }
         false => None,
     };

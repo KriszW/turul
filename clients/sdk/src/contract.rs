@@ -90,7 +90,7 @@ fn examples(schema: &Value) -> Vec<Value> {
                     let rule = schema.get("pattern").and_then(Value::as_str);
                     rule.is_none_or(|rule| pattern(rule)(text))
                 };
-                json!(["text", "e1", "f1", "n1", "s1"].iter().find(fits).unwrap())
+                json!(["text", "e1"].iter().find(fits).unwrap())
             }
         }],
         "array" => {
@@ -180,19 +180,9 @@ fn completed(schema: &Value, value: &Value) -> Value {
 
 type Check = fn(&str) -> bool;
 
-fn is_id(text: &str, letter: char, most: usize) -> bool {
-    let digits = text.strip_prefix(letter).unwrap_or_default();
-    (1..=most).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
-}
-
-/// Every pattern in the contract. Those that requests need are part of the crate.
+/// Every pattern in the contract.
 const PATTERNS: &[(&str, Check)] = &[
-    (r"^f\d{1,5}$", |text| is_id(text, 'f', 5)),
-    (r"^n\d{1,4}$", |text| is_id(text, 'n', 4)),
-    (r"^s\d{1,3}$", |text| is_id(text, 's', 3)),
     ("^[a-z][a-z0-9-]{0,47}$", is_name),
-    ("^[A-Za-z0-9@][A-Za-z0-9._/@=+-]{0,199}$", is_revision),
-    ("^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$", is_ticket),
     ("^[A-Za-z0-9_-]{8,100}$", is_submission_key),
     (r"^e[1-9]\d{0,4}$", is_evidence),
 ];
@@ -314,14 +304,10 @@ macro_rules! answers {
 }
 
 answers! {
-    Account, AccountSignIn, AgentEvidence, AgentFinding, AgentSource, Answer, Assessment, ChangeStats, Citation,
-    Condition, ContextReport, Coverage, Detail, Diff, DiffFile, DiffRow, ErrorBody,
-    ErrorResponse, Evidence, Fact, Finding, Found, GraphEdge, GraphNode, GraphView, Handed, Health, Item,
-    Lookup, Me, ModelSummary, NameReport, PassReport, PendingFile, Pin, ProfileSummary, Question,
-    QuestionPage, QuestionRequest, QuestionSummary, Review, ReviewPage, ReviewRequest,
-    ReviewResult, ReviewState, ReviewSummary, Selection, SentReport, Shown, ShownReport, SignIn,
-    Source, SourceCoverage, SourceReport, SourceTable, Statement, Told, UsageReport, UsageRow,
-    UsageTotal,
+    Account, AccountSignIn, Answer, Citation, Condition, Detail, ErrorBody, ErrorResponse, Found,
+    Handed, Health, Item, JobState, Lookup, Me, ModelSummary, NameReport, ProfileSummary, Question,
+    QuestionPage, QuestionRequest, QuestionSummary, SentReport, Shown, ShownReport, SignIn, Source,
+    SourceReport, SourceTable, Statement, Told, UsageReport, UsageRow, UsageTotal,
 }
 
 /// Components that only ever travel to the server.
@@ -332,6 +318,7 @@ const ONLY_SENT: &[&str] = &[
     "BearerCredential",
     "ContextRequest",
     "LookupRequest",
+    "PendingFile",
 ];
 
 macro_rules! known_values {
@@ -343,10 +330,8 @@ macro_rules! known_values {
 }
 
 known_values! {
-    AccountPurpose, AgentNotice, Basis, CallStatus, Category, Confidence, CredentialKind,
-    EvidenceRole, FileStatus, HealthStatus, ModelSdk, NodeChange, Operator, PassStatus, Phase,
-    Resolution, ReviewState, Rollout, RowKind, Severity, Side, Signal, SignInMethod, SourceRole,
-    Tool, Verdict,
+    AccountPurpose, CallStatus, CredentialKind, HealthStatus, JobState, ModelSdk, Operator,
+    SignInMethod, Tool,
 }
 
 #[test]
@@ -441,38 +426,6 @@ fn only_text_rules(schema: &Value, value: &Value) -> bool {
 }
 
 // --- requests ----------------------------------------------------------------------------
-
-fn full_review() -> NewReview {
-    NewReview {
-        related: [("storefront".to_owned(), NewSelection::change(7))].into(),
-        tickets: vec!["SHOP-12".into()],
-        pending: vec![
-            NewPendingFile {
-                path: "src/a.cs".into(),
-                text: Some("class A {}\n".into()),
-            },
-            NewPendingFile {
-                path: "src/b.cs".into(),
-                text: None,
-            },
-        ],
-        ..NewReview::new("backend", NewSelection::between("main", "topic/x"))
-    }
-}
-
-#[test]
-fn requests_follow_the_contract() {
-    let full = full_review();
-    full.check().unwrap();
-    assert_eq!(component_problems("ReviewRequest", &full), [""; 0]);
-    let sent = serde_json::to_value(&full).unwrap();
-    let known = component("ReviewRequest")["properties"]
-        .as_object()
-        .unwrap();
-    assert!(known.keys().all(|name| sent.get(name).is_some()), "{sent}");
-    let small = NewReview::new("backend", NewSelection::change(1));
-    assert_eq!(component_problems("ReviewRequest", &small), [""; 0]);
-}
 
 /// `value` has every property that the contract knows.
 fn complete(name: &str, value: &impl Serialize) {
@@ -600,14 +553,7 @@ fn credentials_follow_the_contract() {
 #[test]
 fn the_limits_this_side_checks_are_the_contracts() {
     let mut limits = BTreeSet::new();
-    let both_ways = [
-        "Condition",
-        "Lookup",
-        "PendingFile",
-        "QuestionRequest",
-        "ReviewRequest",
-        "Selection",
-    ];
+    let both_ways = ["Condition", "Lookup", "QuestionRequest"];
     for name in both_ways.iter().chain(ONLY_SENT) {
         collect_limits(name, component(name), &mut limits);
     }
@@ -645,11 +591,6 @@ fn the_limits_this_side_checks_are_the_contracts() {
         format!("QuestionRequest.lookups maxItems {MAX_LOOKUPS}"),
         format!("QuestionRequest.question maxLength {MAX_QUESTION}"),
         "QuestionRequest.question minLength 1".into(),
-        format!("ReviewRequest.pending maxItems {MAX_PENDING_FILES}"),
-        format!("ReviewRequest.pending x-maxTotalLength {MAX_PENDING_TOTAL}"),
-        format!("ReviewRequest.related maxProperties {MAX_RELATED}"),
-        format!("ReviewRequest.tickets maxItems {MAX_TICKETS}"),
-        "Selection.change minimum 1".into(),
     ];
     assert_eq!(limits, BTreeSet::from(expected));
 }
@@ -692,22 +633,6 @@ fn hand_written_patterns_agree_with_the_contract() {
                 "é".into(),
                 long(49),
             ],
-        ),
-        (
-            is_revision,
-            vec!["@".into(), "v1.2/x@=+-_".into(), long(200)],
-            vec![
-                "".into(),
-                "-a".into(),
-                "a b".into(),
-                "a:b".into(),
-                long(201),
-            ],
-        ),
-        (
-            is_ticket,
-            vec!["A-1_b".into(), "9".into(), long(64)],
-            vec!["".into(), "-A".into(), "A.1".into(), long(65)],
         ),
         (
             is_submission_key,
@@ -805,5 +730,5 @@ fn the_submission_key_is_the_only_header_and_only_where_something_starts() {
         .filter(|parameter| parameter["in"] == "header")
         .map(|parameter| parameter["name"].as_str().unwrap().to_lowercase())
         .collect();
-    assert_eq!(headers, ["idempotency-key"; 2]);
+    assert_eq!(headers, ["idempotency-key"]);
 }

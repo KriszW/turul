@@ -84,7 +84,7 @@ def test_a_source_that_keeps_stopping_the_parser_is_refused(weak):
         weak([(f"crash{number}.py", b"") for number in range(MAX_LOST + 1)], {})
 
 
-def test_a_cancelled_review_stops_parsing():
+def test_cancelled_work_stops_parsing():
     class Cancelled(Exception):
         pass
 

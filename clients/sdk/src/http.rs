@@ -17,7 +17,7 @@ use crate::server::{Server, check_scheme};
 use crate::text::{Secret, Text, clean_line};
 
 const CONNECT: Duration = Duration::from_secs(10);
-/// Reviews can hold a lot of text, and the server may have to ask slow systems first.
+/// Answers can hold a lot of text, and the server may have to ask slow systems first.
 const TURUL_TIME: Duration = Duration::from_secs(180);
 const TURUL_SIZE: u64 = 64 * 1024 * 1024;
 const SIGN_IN_TIME: Duration = Duration::from_secs(30);

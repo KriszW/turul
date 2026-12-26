@@ -7,9 +7,8 @@ mod impact;
 mod look;
 mod mcp;
 mod output;
-mod reviews;
-mod text;
 mod tui;
+mod usage;
 
 use std::io::IsTerminal;
 use std::process::ExitCode;
@@ -34,7 +33,7 @@ fn main() -> ExitCode {
     }
 }
 
-/// The documented exit codes. The verdicts are in `ask`, `impact` and `reviews`.
+/// The documented exit codes. The verdicts are in `ask` and `impact`.
 fn code(error: &Error) -> u8 {
     match error.kind {
         Kind::Invalid => 2,
@@ -96,39 +95,9 @@ fn run(arguments: Arguments) -> Result<u8> {
         Command::Open(arguments) => look::open(client, arguments, json)?,
         Command::Sources { profile } => look::sources(client, profile, json)?,
         Command::Context(arguments) => look::context(client, arguments, json)?,
-        Command::Review(arguments) => return reviews::review(client, arguments, json),
-        Command::Reviews { limit, before } => {
-            reviews::list(client, limit, before.as_deref(), json)?;
-        }
-        Command::Show {
-            review,
-            all,
-            wait,
-            judging,
-        } => return reviews::show(client, &review.review, (all, wait), &judging, json),
-        Command::Cancel { job } => ask::cancel(client, &job, json)?,
-        Command::Diff {
-            review,
-            path,
-            source,
-        } => reviews::diff(
-            client,
-            &review.review,
-            source.as_deref(),
-            path.as_deref(),
-            json,
-        )?,
-        Command::Graph {
-            review,
-            focus,
-            depth,
-        } => reviews::graph(client, &review.review, focus.as_deref(), depth, json)?,
-        Command::Evidence { review } => {
-            output::print_json(&client.evidence(client.find(&review.review)?)?)?;
-        }
-        Command::Usage { job, limit } => {
-            let job = job.map(|name| ask::Job::find(client, &name)).transpose()?;
-            reviews::usage(client, job.map(ask::Job::id), limit, json)?;
+        Command::Cancel { question } => ask::cancel(client, &question, json)?,
+        Command::Usage { question, limit } => {
+            usage::usage(client, question.as_ref(), limit, json)?;
         }
         Command::Mcp { profile, repo } => {
             if std::io::stdin().is_terminal() {

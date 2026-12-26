@@ -28,7 +28,7 @@ pub fn is_hostile(c: char) -> bool {
 
 /// `text` without anything that could control a terminal or hide what it says.
 ///
-/// Hostile characters are replaced, not dropped, so that hidden characters in reviewed
+/// Hostile characters are replaced, not dropped, so that hidden characters in shown
 /// code stay noticeable. Line feeds and tabs are kept.
 pub fn clean(text: &str) -> Cow<'_, str> {
     if !text.chars().any(is_hostile) {

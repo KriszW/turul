@@ -3,23 +3,24 @@ import json
 import httpx2
 import pytest
 
-from tests.models import KEY, Recorder, claude, copilot, gateway, model, settings
-from tests.test_rules import shop
+from tests.models import KEY, Recorder, claude, copilot, gateway, model, settings, told
+from turul.ask.step import Step
 from turul.contracts import BearerCredential
 from turul.errors import Denied, Invalid, PrivacyViolation
 from turul.inference import Completion, Malformed, ModelError, Rejected, Usage, open_model
 from turul.inference.claude import ClaudeAdapter
 from turul.inference.copilot import approve
 from turul.inference.ledger import estimate
-from turul.privacy import ReviewAnswer
-from turul.review.evidence import Notebook
 from turul.workspace import Pricing
 
 
 @pytest.fixture(scope="module")
 def sealed():
-    compared = shop("orders", orders=102)
-    return Notebook(compared).plan(compared.candidates([]))["security"][0]
+    return told()
+
+
+def ask(asked, sealed, name="m"):
+    return asked.step(name, "ask:1", "Answer from the evidence.", sealed, Step)
 
 
 class Scripted:
@@ -43,22 +44,13 @@ class Scripted:
         pass
 
 
-EMPTY = {"assessments": [], "hypotheses": []}
-
-
-def assessment(**changes):
-    return {
-        "candidate": "c1",
-        "verdict": "supported",
-        "reason": "consequence_follows",
-        "facts": ["f1"],
-    } | changes
+EMPTY = {"lookups": [], "answer": [], "missing": ""}
 
 
 # --- the outbound request -------------------------------------------------------
 
 
-def test_claude_receives_only_instructions_and_the_dossier(sim, sealed, monkeypatch):
+def test_claude_receives_only_instructions_and_the_payload(sim, sealed, monkeypatch):
     monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "somebody-elses-token")
     monkeypatch.setenv(
         "ANTHROPIC_CUSTOM_HEADERS",
@@ -67,19 +59,20 @@ def test_claude_receives_only_instructions_and_the_dossier(sim, sealed, monkeypa
     monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://elsewhere.example")
     recorder = Recorder()
     asked, ledger = gateway({"primary": claude(sim, effort="high")}, recorder)
-    answer = asked.ask("primary", sealed)
+    answer = ask(asked, sealed, "primary")
 
-    assert [item.verdict for item in answer.value.assessments] == ["supported"]
+    assert [item.evidence for item in answer.answer] == [["e1"]] and not answer.missing
     [request] = sim.requests
     body = json.loads(request.body)
     assert set(body) == {"model", "max_tokens", "system", "messages", "output_config"}
+    assert body["system"] == "Answer from the evidence."
     assert body["messages"] == [{"role": "user", "content": sealed.text}]
     assert body["output_config"]["effort"] == "high"
     assert request.headers["authorization"] == f"Bearer {KEY}"
     assert not [name for name in request.headers if name.startswith("x-")]
     assert "theirs" not in str(request.headers)
     [row] = recorder.rows
-    assert row["phase"] == "review:security"
+    assert row["phase"] == "ask:1"
     assert row["status"] == "completed"
     assert row["input_tokens"] > 0
     assert row["estimated_usd"] > 0
@@ -89,9 +82,9 @@ def test_claude_receives_only_instructions_and_the_dossier(sim, sealed, monkeypa
 def test_only_sealed_payloads_are_accepted(sealed):
     scripted = Scripted(EMPTY)
     asked, _ = gateway({"m": scripted})
-    for payload in (sealed.text, sealed.dossier, object()):
+    for payload in (sealed.text, json.loads(sealed.text), object()):
         with pytest.raises(PrivacyViolation):
-            asked.ask("m", payload)
+            ask(asked, payload)
     assert scripted.seen == []
 
 
@@ -116,7 +109,7 @@ def test_only_clear_temporary_rejections_are_retried(sim, sealed, status, calls,
     recorder = Recorder()
     asked, _ = gateway({"m": claude(sim)}, recorder)
     with pytest.raises(ModelError) as caught:
-        asked.ask("m", sealed)
+        ask(asked, sealed)
     assert wanted in caught.value.message
     assert "private" not in str(caught.value)
     assert len(sim.requests) == calls
@@ -127,7 +120,7 @@ def test_a_busy_model_is_asked_again_and_each_attempt_is_recorded(sim, sealed):
     sim.failures.append({"path": "/v1/messages", "status": 529, "times": 1})
     recorder, waits = Recorder(), []
     asked, _ = gateway({"m": claude(sim)}, recorder, sleep=waits.append)
-    assert asked.ask("m", sealed).value.assessments
+    assert ask(asked, sealed).answer
     assert [row["status"] for row in recorder.rows] == ["failed", "completed"]
     assert waits == [2.0]
 
@@ -141,7 +134,7 @@ def test_unusable_answers_fail_without_a_second_paid_call(sim, sealed, mode, wan
     recorder = Recorder()
     asked, ledger = gateway({"m": claude(sim)}, recorder)
     with pytest.raises(ModelError, match=wanted):
-        asked.ask("m", sealed)
+        ask(asked, sealed)
     [row] = recorder.rows
     assert row["status"] == "completed"
     assert row["output_tokens"]
@@ -154,7 +147,7 @@ def test_only_an_answer_in_the_wrong_form_is_called_malformed(sim, sealed):
         sim.model["mode"] = mode
         asked, _ = gateway({"m": claude(sim)})
         with pytest.raises(ModelError) as caught:
-            asked.ask("m", sealed)
+            ask(asked, sealed)
         assert isinstance(caught.value, Malformed) is malformed
 
 
@@ -171,7 +164,7 @@ def test_lost_connections_are_not_retried_but_refused_ones_are(sealed):
         recorder = Recorder()
         asked, ledger = gateway({"m": broken(error)}, recorder)
         with pytest.raises(ModelError) as caught:
-            asked.ask("m", sealed)
+            ask(asked, sealed)
         assert "secret" not in str(caught.value)
         assert len(seen) == calls
         assert ledger.complete == (calls == 3)
@@ -187,7 +180,7 @@ def test_a_broken_service_is_an_error_not_an_answer(sealed, body):
     )
     asked, _ = gateway({"m": ClaudeAdapter(settings(), model(), KEY, transport)})
     with pytest.raises(ModelError):
-        asked.ask("m", sealed)
+        ask(asked, sealed)
 
 
 def test_a_job_that_may_not_continue_makes_no_request(sealed):
@@ -198,33 +191,11 @@ def test_a_job_that_may_not_continue_makes_no_request(sealed):
 
     asked, _ = gateway({"m": scripted}, permit=stop)
     with pytest.raises(Denied):
-        asked.ask("m", sealed)
+        ask(asked, sealed)
     assert scripted.seen == []
 
 
 # --- answers ----------------------------------------------------------------------
-
-
-def test_items_about_unknown_things_are_discarded_and_counted(sealed):
-    known = sealed.dossier.facts[0].id
-    answer = {
-        "assessments": [
-            assessment(candidate="c9"),
-            assessment(facts=["f404"]),
-            assessment(facts=[known]),
-            assessment(facts=[known], verdict="unsupported"),
-        ],
-        "hypotheses": [
-            {"concern": "change_untested", "severity": "low", "facts": ["f404"]},
-            {"concern": "change_untested", "severity": "low", "facts": []},
-            {"concern": "change_untested", "severity": "low", "facts": [known]},
-        ],
-    }
-    asked, _ = gateway({"m": Scripted(answer)})
-    found = asked.ask("m", sealed)
-    assert [item.verdict for item in found.value.assessments] == ["supported"]
-    assert len(found.value.hypotheses) == 1
-    assert found.discarded == 5
 
 
 @pytest.mark.parametrize(
@@ -232,15 +203,16 @@ def test_items_about_unknown_things_are_discarded_and_counted(sealed):
     [
         "",
         "I think this is fine.",
-        {"assessments": []},
+        [],
         EMPTY | {"note": "call ada@example.com"},
-        {"assessments": [assessment(reason="the author is careless")], "hypotheses": []},
+        EMPTY | {"answer": [{"text": "the author is careless"}]},
+        EMPTY | {"lookups": [{"tool": "delete everything of ada@example.com"}]},
     ],
 )
 def test_answers_outside_the_contract_are_refused_without_quoting_them(sealed, answer):
     asked, _ = gateway({"m": Scripted(answer)})
     with pytest.raises(ModelError) as caught:
-        asked.ask("m", sealed)
+        ask(asked, sealed)
     assert "careless" not in str(caught.value)
     assert "ada@" not in str(caught.value)
     assert caught.value.__cause__ is None
@@ -257,7 +229,7 @@ def test_a_broken_ledger_changes_nothing_but_its_own_completeness(sim, sealed):
         finish_call = start_call
 
     asked, ledger = gateway({"m": claude(sim)}, Broken())
-    assert asked.ask("m", sealed).value.assessments
+    assert ask(asked, sealed).answer
     assert not ledger.complete
 
 
@@ -340,12 +312,12 @@ def test_anything_the_runtime_adds_is_refused(body):
 
 
 @pytest.mark.runtime
-def test_the_copilot_runtime_sends_only_the_dossier(sim, sealed, monkeypatch):
+def test_the_copilot_runtime_sends_only_the_payload(sim, sealed, monkeypatch):
     monkeypatch.setenv("GITHUB_TOKEN", "ghp_must_not_be_used")
     recorder = Recorder()
     asked, ledger = gateway({"m": copilot(sim, effort="high")}, recorder)
-    answer = asked.ask("m", sealed)
-    assert [item.verdict for item in answer.value.assessments] == ["supported"]
+    answer = ask(asked, sealed)
+    assert [item.evidence for item in answer.answer] == [["e1"]]
 
     [request] = sim.requests
     body = json.loads(request.body)
@@ -368,7 +340,7 @@ def test_the_copilot_runtime_cannot_retry_on_its_own(sim, sealed, status, kind):
     sim.failures.append({"path": "/v1/messages", "status": status, "body": "private detail"})
     asked, _ = gateway({"m": copilot(sim)}, Recorder())
     with pytest.raises(kind) as caught:
-        asked.ask("m", sealed)
+        ask(asked, sealed)
     assert "private" not in str(caught.value)
     assert len(sim.requests) == 1
 
@@ -378,11 +350,11 @@ def test_a_malformed_copilot_answer_is_one_failed_call(sim, sealed):
     sim.model = {"mode": "malformed"}
     asked, _ = gateway({"m": copilot(sim)}, Recorder())
     with pytest.raises(ModelError):
-        asked.ask("m", sealed)
+        ask(asked, sealed)
     assert len(sim.requests) == 1
 
 
 def test_the_schema_offered_to_a_model_is_closed():
-    schema = json.dumps(ReviewAnswer.model_json_schema())
+    schema = json.dumps(Step.model_json_schema())
     assert '"additionalProperties": false' in schema
     assert '"additionalProperties": true' not in schema

@@ -20,14 +20,13 @@ fn main() {
         a_question_is_answered_from_the_systems_of_the_company,
         people_find_only_what_they_may_see,
         questions_end_in_different_ways,
-        from_signing_in_to_reading_every_part_of_a_review,
+        everything_can_be_linked_after_signing_in,
         people_learn_what_a_change_breaks_before_it_is_merged,
         uncommitted_work_is_compared_before_anybody_else_sees_it,
-        people_only_get_what_they_may_see,
+        people_without_access_are_told_so,
         a_sign_in_can_be_refused,
-        losing_access_closes_old_reviews,
-        failed_and_stopped_reviews_end_differently,
-        an_outage_is_not_a_failed_review,
+        losing_access_closes_old_answers,
+        an_outage_is_not_a_failed_question,
         sign_ins_are_renewed_by_many_programs_at_once,
         a_coding_agent_learns_what_its_person_may_know,
     ));
@@ -47,13 +46,14 @@ fn tells_no_token(ran: &Ran) {
     }
 }
 
-/// The newest review, for programs.
+/// The newest question, for programs.
 fn latest(program: &Program) -> Value {
-    program.run(&["show", "--json"]).ends(0).json()
+    program.run(&["answer", "--json"]).ends(0).json()
 }
 
-fn id(review: &Value) -> String {
-    review["id"].as_str().expect("reviews have IDs").to_owned()
+fn id(question: &Value) -> String {
+    let id = question["id"].as_str();
+    id.expect("questions have IDs").to_owned()
 }
 
 const WHY: &str = "Why may only staff cancel an order?";
@@ -77,7 +77,7 @@ fn a_question_is_answered_from_the_systems_of_the_company() {
     has(&ran.err, &["has been accepted"]);
     has(&ran.out, &[WHY, STAFF, "Sources", "SHOP-12 in tickets"]);
     // The answer leads to the ticket, which names the customer. The model saw a token.
-    let answer = alice.run(&["answer", "--json"]).ends(0).json();
+    let answer = latest(&alice);
     let cited = answer["answer"]["citations"].as_array().expect("a list");
     let ticket = cited.iter().find(|one| one["source"] == "tickets");
     let ticket = ticket.expect("the ticket is cited")["id"].as_str();
@@ -128,7 +128,7 @@ fn people_find_only_what_they_may_see() {
     let decided = "30 days after the delivery";
     let ask = ["ask", DEADLINE];
     has(&look(&alice, &ask), &["30 days"]);
-    let mine = id(&alice.run(&["answer", "--json"]).ends(0).json());
+    let mine = id(&latest(&alice));
     let theirs = look(&bob, &ask);
     has(&theirs, &["not decided yet"]);
     assert!(!theirs.contains("30 days"), "{theirs}");
@@ -246,22 +246,19 @@ fn questions_end_in_different_ways() {
     assert_eq!(again.error()["code"], "conflict");
 }
 
-fn from_signing_in_to_reading_every_part_of_a_review() {
+fn everything_can_be_linked_after_signing_in() {
     let lab = Lab::start();
     let nobody = lab.program(TURUL);
     has(
         &nobody.run(&["status"]).ends(0).out,
         &["is ready", "Not signed in"],
     );
-    has(&nobody.run(&["reviews"]).ends(3).err, &["turul login"]);
-    let error = nobody.run(&["reviews", "--json"]).ends(3).error();
+    has(&nobody.run(&["questions"]).ends(3).err, &["turul login"]);
+    let error = nobody.run(&["questions", "--json"]).ends(3).error();
     assert_eq!(error["code"], "unauthenticated");
 
     let alice = lab.signed_in(TURUL, "alice");
     has(&alice.run(&["whoami"]).ends(0).out, &["alice", "backend"]);
-    let refused = alice.run(&["review", "102", "-p", "backend"]).ends(4);
-    has(&refused.err, &["orders", "turul accounts link"]);
-
     // Without names every missing account is linked, and those of one provider together.
     let mut link = alice.start(&["accounts", "link"]);
     let sign_ins = lab.agree_to_all(&mut link, "alice");
@@ -280,53 +277,12 @@ fn from_signing_in_to_reading_every_part_of_a_review() {
     let accounts = alice.run(&["accounts", "--json"]).ends(0).json();
     let accounts = accounts.as_array().expect("a list");
     assert!(accounts.iter().all(|account| account["linked"] == true));
-
-    let ran = alice
-        .run(&[
-            "review",
-            "102",
-            "--profile",
-            "backend",
-            "--ticket",
-            "SHOP-12",
-            "--fail-on",
-            "high",
-        ])
-        .ends(7);
-    has(&ran.err, &["has been accepted"]);
-    has(
-        &ran.out,
-        &[
-            "authorization_removed",
-            "CRITICAL",
-            "src/OrdersController.cs:33",
-            "Limits",
-            "not reviewed for",
-        ],
-    );
-    let review = latest(&alice);
-    assert_eq!(review["state"], "completed");
-    has(&alice.run(&["reviews"]).ends(0).out, &[&id(&review)[..8]]);
-    let diff = alice.run(&["diff"]).ends(0);
-    has(&diff.out, &["src/OrdersController.cs", "[Authorize]"]);
-    let graph = alice.run(&["graph"]).ends(0);
-    has(&graph.out, &["OrdersController.Cancel calls OrderService"]);
-    let nodes = alice.run(&["graph", "--json"]).ends(0).json();
-    let focus = nodes["nodes"][0]["id"].as_str().expect("a node");
-    let near = alice.run(&["graph", "--focus", focus, "--depth", "1", "--json"]);
-    let near = near.ends(0).json();
-    let size = |graph: &Value| graph["nodes"].as_array().map_or(0, Vec::len);
-    assert!((1..size(&nodes)).contains(&size(&near)));
-    has(
-        &alice.run(&["usage", "latest"]).ends(0).out,
-        &["claude-", "not an invoice"],
-    );
-    for command in ["diff", "evidence", "usage", "reviews", "profiles"] {
+    for command in ["accounts", "profiles", "questions", "status", "usage"] {
         tells_no_token(&alice.run(&[command, "--json"]).ends(0));
     }
 
     has(&alice.run(&["logout"]).ends(0).out, &["Signed out"]);
-    alice.run(&["reviews"]).ends(3);
+    alice.run(&["questions"]).ends(3);
 }
 
 fn people_learn_what_a_change_breaks_before_it_is_merged() {
@@ -438,27 +394,13 @@ fn uncommitted_work_is_compared_before_anybody_else_sees_it() {
     assert!(lab.requests("^/anthropic").is_empty());
 }
 
-fn people_only_get_what_they_may_see() {
+fn people_without_access_are_told_so() {
     let lab = Lab::start();
-    let alice = lab.signed_in(TURUL, "alice");
-    lab.link(&alice, "alice", &["orders", "shipping", "storefront"]);
-    let command = ["review", "101", "-p", "rules-only"];
-    alice.run(&command).ends(0);
-    let review = id(&latest(&alice));
-
     let bob = lab.signed_in(TURUL, "bob");
     lab.link(&bob, "bob", &["orders", "shipping", "storefront"]);
     let checked = bob.run(&["accounts", "check"]).ends(4);
     has(&checked.out, &["orders: works", "shipping: works"]);
     has(&checked.err, &["storefront"]);
-    let failed = bob.run(&command).ends(6);
-    has(&failed.out, &["failed: storefront"]);
-    assert!(!failed.out.contains("Rename the customer field"));
-    // Reviews are personal, so a stranger cannot even tell that one exists.
-    let stranger = bob.run(&["show", &review, "--json"]).ends(1).error();
-    assert_eq!(stranger["code"], "not_found");
-    bob.run(&["evidence", &review]).ends(1);
-    bob.run(&["cancel", &review]).ends(1);
 
     let eve = lab.signed_in(TURUL, "eve");
     has(&eve.run(&["whoami"]).ends(0).out, &["eve", "none"]);
@@ -466,8 +408,18 @@ fn people_only_get_what_they_may_see() {
         &eve.run(&["accounts"]).ends(0).out,
         &["no accounts for you"],
     );
-    let denied = eve.run(&["review", "101", "-p", "backend", "--json"]);
-    assert_eq!(denied.ends(4).error()["code"], "profile_denied");
+    for command in [
+        "ask why",
+        "impact 101",
+        "search orders",
+        "sources",
+        "context SHOP-12",
+    ] {
+        let words = command.split(' ').chain(["-p", "backend", "--json"]);
+        let words: Vec<_> = words.collect();
+        let denied = eve.run(&words).ends(4).error();
+        assert_eq!(denied["code"], "profile_denied", "{command}");
+    }
 }
 
 fn a_sign_in_can_be_refused() {
@@ -476,7 +428,7 @@ fn a_sign_in_can_be_refused() {
     let mut login = program.start(&["login"]);
     lab.agree(&login.says("Waiting for you"), "");
     has(&login.finish().ends(4).err, &["refused"]);
-    program.run(&["reviews"]).ends(3);
+    program.run(&["questions"]).ends(3);
 
     let alice = lab.signed_in(TURUL, "alice");
     let mut link = alice.start(&["accounts", "link", "tickets"]);
@@ -487,71 +439,41 @@ fn a_sign_in_can_be_refused() {
     assert!(accounts.iter().all(|account| account["linked"] == false));
 }
 
-fn losing_access_closes_old_reviews() {
+fn losing_access_closes_old_answers() {
     let lab = Lab::start();
     let alice = lab.signed_in(TURUL, "alice");
-    lab.link(&alice, "alice", &["orders", "shipping", "storefront"]);
-    alice.run(&["review", "102", "-p", "rules-only"]).ends(0);
-    let review = id(&latest(&alice));
+    lab.link(&alice, "alice", &[]);
+    alice.run(&["ask", "-p", "company", WHY]).ends(0);
+    let question = id(&latest(&alice));
     let row = || {
-        let reviews = alice.run(&["reviews", "--json"]).ends(0).json();
-        let mut rows = reviews["reviews"].as_array().expect("a list").iter();
-        rows.find(|row| row["id"] == *review)
+        let listed = alice.run(&["questions", "--json"]).ends(0).json();
+        let mut rows = listed["questions"].as_array().expect("a list").iter();
+        rows.find(|row| row["id"] == *question)
             .expect("it is listed")
             .clone()
     };
 
     lab.grant("somebody-else");
-    alice.run(&["show", &review]).ends(4);
-    alice.run(&["evidence", &review]).ends(4);
+    alice.run(&["answer", &question]).ends(4);
+    alice.run(&["sent", &question]).ends(4);
     assert_eq!(row()["withheld"], true);
-    assert_eq!(row()["findings"], Value::Null);
-    let listed = alice.run(&["reviews"]).ends(0).out;
+    assert_eq!(row()["title"], "");
+    assert_eq!(row()["statements"], Value::Null);
+    let listed = alice.run(&["questions"]).ends(0).out;
     has(&listed, &["(title withheld)", "details withheld"]);
     lab.grant("engineers");
-    alice.run(&["show", &review]).ends(0);
+    alice.run(&["answer", &question]).ends(0);
 
     // A provider that shuts somebody out is noticed when the last answer is a minute old.
     lab.control("deny", &json!({"user": "alice", "resource": "orders"}));
     until("the provider was asked again", 90, || {
-        alice.run(&["show", &review]).code == 4
+        alice.run(&["answer", &question]).code == 4
     });
     assert_eq!(row()["withheld"], true);
     alice.run(&["accounts", "check", "orders"]).ends(4);
 }
 
-fn failed_and_stopped_reviews_end_differently() {
-    let lab = Lab::start();
-    let alice = lab.signed_in(TURUL, "alice");
-    lab.link(&alice, "alice", &[]);
-
-    lab.control("fail", &json!({"path": "^/jira", "status": 500}));
-    let command = ["review", "102", "-p", "backend", "-t", "SHOP-12"];
-    has(&alice.run(&command).ends(0).out, &["Gaps", "tickets"]);
-    lab.control("recover", &json!({}));
-
-    lab.control(
-        "fail",
-        &json!({"path": "^/gitlab.*shipping", "status": 503}),
-    );
-    let failed = alice.run(&command).ends(6);
-    has(&failed.out, &["failed: shipping"]);
-    alice.run(&["evidence"]).ends(1);
-    lab.control("recover", &json!({}));
-
-    lab.control("fail", &json!({"path": "^/anthropic", "delay": 4}));
-    let mut waiting = alice.start(&command);
-    waiting.says("running");
-    has(
-        &alice.run(&["cancel", "latest"]).ends(0).out,
-        &["has been cancelled"],
-    );
-    has(&waiting.finish().ends(6).out, &["cancelled"]);
-    let again = alice.run(&["cancel", "latest", "--json"]).ends(1);
-    assert_eq!(again.error()["code"], "conflict");
-}
-
-fn an_outage_is_not_a_failed_review() {
+fn an_outage_is_not_a_failed_question() {
     let lab = Lab::start();
     let relay = lab.relay();
     let mut alice = lab.program(TURUL);
@@ -560,20 +482,20 @@ fn an_outage_is_not_a_failed_review() {
     lab.link(&alice, "alice", &[]);
 
     lab.control("fail", &json!({"path": "^/anthropic", "delay": 3}));
-    let mut waiting = alice.start(&["review", "102", "-p", "backend", "--timeout", "8s"]);
+    let mut waiting = alice.start(&["ask", "-p", "company", WHY, "--timeout", "8s"]);
     waiting.says("running");
     relay.cut();
     let ran = waiting.finish().ends(5);
     has(&ran.err, &["running"]);
-    let error = alice.run(&["reviews", "--json"]).ends(5).error();
+    let error = alice.run(&["questions", "--json"]).ends(5).error();
     assert_eq!(error["kind"], "unavailable");
     let status = alice.run(&["status"]).ends(5);
     has(&status.err, &["127.0.0.1"]);
 
-    // The review went on without anybody watching, and nobody has to sign in again.
+    // The question went on without anybody watching, and nobody has to sign in again.
     relay.mend();
-    let shown = alice.run(&["show", "--wait", "--timeout", "60s"]).ends(0);
-    has(&shown.out, &["authorization_removed"]);
+    let shown = alice.run(&["answer", "--wait", "--timeout", "60s"]);
+    has(&shown.ends(0).out, &[STAFF]);
 }
 
 fn sign_ins_are_renewed_by_many_programs_at_once() {

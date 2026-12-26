@@ -111,10 +111,11 @@ impl App {
     /// Looks up what the finder says.
     pub fn look_up(&mut self) {
         let profile = self.form.profile.clone();
+        if let Some(error) = self.no_profile() {
+            self.finder.error = Some(error);
+            return;
+        }
         match self.finder.request() {
-            Ok(_) if profile.is_empty() => {
-                self.finder.error = Some(crate::Error::invalid("choose a profile"));
-            }
             Ok(lookup) => {
                 self.finder.error = None;
                 self.push(title(&lookup), profile, What::Lookup(lookup));

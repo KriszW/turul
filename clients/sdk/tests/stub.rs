@@ -8,22 +8,23 @@ use std::time::Duration;
 
 use serde_json::json;
 use turul_sdk::accounts::{LinkGroup, LinkPlan};
-use turul_sdk::models::{Operator, ReviewState, Tool};
+use turul_sdk::models::{JobState, Operator, Tool};
 use turul_sdk::requests::{
-    AgentSession, Credential, MAX_ROOM, MAX_TASK, MIN_ROOM, NewCondition, NewLookup,
-    NewPendingFile, NewQuestion, NewReview, NewSelection,
+    AgentSession, Credential, MAX_ROOM, MAX_TASK, MIN_ROOM, NewCondition, NewLookup, NewQuestion,
 };
 use turul_sdk::text::is_hostile;
 use turul_sdk::tokens::Session;
 use turul_sdk::{
-    Client, Error, Kind, MemoryStore, Prompt, ReviewName, Secret, Server, Stop, TokenStore,
+    Client, Error, Kind, MemoryStore, Prompt, QuestionName, Secret, Server, Stop, TokenStore,
 };
 use turul_testkit::browser::{browse, visit};
 use turul_testkit::questions::{ANSWERED, FOLLOWED, HIDDEN, UNANSWERED};
-use turul_testkit::turul::{CLIENT_SECRET, Consent, FAILED, FINISHED, Outcome, by_page};
+use turul_testkit::turul::{CLIENT_SECRET, Consent, Outcome, by_page};
 use turul_testkit::{Answer, Authority, Request, Scratch, Stub, Turul};
 
 const TOKEN: &str = "access-secret";
+/// The coding agent that asks.
+const SESSION: &str = "6f1c0d52-6a39-4a4e-9d5f-0b8f6f9c2a10";
 
 fn client(url: &str, ca: Option<&Path>) -> (Client, Arc<MemoryStore>) {
     let store = Arc::new(MemoryStore::default());
@@ -181,16 +182,16 @@ fn a_dropped_connection_is_tried_again_only_when_nothing_can_start_twice() {
             return Answer::hang_up();
         }
         match request.path.as_str() {
-            "/v1/reviews" => Answer::json(202, &queued()),
+            "/v1/questions" => Answer::json(202, &queued()),
             _ => Answer::json(200, &me()),
         }
     });
     let (client, _) = signed_in(server.url());
     assert!(client.me().is_ok());
-    let review = NewReview::new("backend", NewSelection::change(1));
-    client.submit(&review, None).unwrap();
+    let question = NewQuestion::new("backend", "Why?");
+    client.ask(&question, None).unwrap();
     let keys: Vec<_> = server
-        .asked("/v1/reviews")
+        .asked("/v1/questions")
         .iter()
         .map(|request| request.header("idempotency-key").unwrap().to_owned())
         .collect();
@@ -257,7 +258,7 @@ fn answers_outside_the_contract_are_never_taken_for_good_ones() {
         Answer::text(200, vec![0xff, 0xfe, 0x00]),
         Answer::json(200, &json!([me()])),
         Answer::json(204, &json!(null)),
-        Answer::json(200, &json!({"reviews": [unknown_state], "next": null})),
+        Answer::json(200, &json!({"questions": [unknown_state], "next": null})),
     ];
     for body in bodies {
         let answer = body.clone();
@@ -265,7 +266,7 @@ fn answers_outside_the_contract_are_never_taken_for_good_ones() {
         let (client, _) = signed_in(server.url());
         for error in [
             client.me().unwrap_err(),
-            client.reviews(5, None).unwrap_err(),
+            client.questions(5, None, None).unwrap_err(),
         ] {
             assert_eq!(error.kind, Kind::Protocol, "{body:?}: {error}");
             harmless(&error.message);
@@ -289,25 +290,6 @@ fn an_endless_answer_is_cut_off() {
     let error = client.me().unwrap_err();
     assert_eq!(error.kind, Kind::Protocol);
     assert!(error.message.contains("more than 64 MB"), "{error}");
-}
-
-#[test]
-fn evidence_with_anything_unexpected_is_refused() {
-    let world = Turul::start();
-    let (client, store) = client(world.url(), None);
-    let token = world.world().issue();
-    store.save(world.url(), &session(&token, None)).unwrap();
-    let id = FINISHED.parse().unwrap();
-    assert!(client.evidence(id).is_ok());
-    let leak = json!({"findings": [], "facts": [], "sources": [],
-        "notice": "names_paths_and_source_withheld", "title": "secret project"});
-    world.world().answer(
-        &format!("GET /v1/reviews/{FINISHED}/evidence"),
-        Answer::json(200, &leak),
-    );
-    let error = client.evidence(id).unwrap_err();
-    assert_eq!(error.kind, Kind::Protocol);
-    assert!(!error.message.contains("secret project"));
 }
 
 #[test]
@@ -815,111 +797,12 @@ fn account_names_cannot_change_the_address() {
         refresh_token: None,
         expires_at: None,
     };
-    for name in ["../reviews", "a/b", "a?b", "", "A"] {
+    for name in ["../questions", "a/b", "a?b", "", "A"] {
         assert_eq!(client.unlink(name).unwrap_err().kind, Kind::Invalid);
         let error = client.link(name, &credential).unwrap_err();
         assert_eq!(error.kind, Kind::Invalid);
     }
     assert_eq!(world.stub.requests().len(), before);
-}
-
-// --- reviews ---------------------------------------------------------------------------
-
-#[test]
-fn a_review_is_submitted_followed_and_read() {
-    let world = Turul::start();
-    let (client, _) = client(world.url(), None);
-    agreeing(&client).unwrap();
-    let mut review = NewReview::new("backend", NewSelection::between("main", "topic"));
-    review.tickets = vec!["SHOP-7".into()];
-    review.pending = vec![NewPendingFile {
-        path: "a b&c.cs".into(),
-        text: None,
-    }];
-    let started = client.submit(&review, Some("my-key-1")).unwrap();
-    let sent = &world.stub.asked("/v1/reviews")[0];
-    assert_eq!(sent.header("idempotency-key"), Some("my-key-1"));
-    assert_eq!(
-        sent.json(),
-        json!({"profile": "backend", "selection": {"base": "main", "head": "topic"},
-            "tickets": ["SHOP-7"], "pending": [{"path": "a b&c.cs", "text": null}]})
-    );
-    let states = Mutex::new(Vec::new());
-    let done = client
-        .wait(started.id, None, &Stop::default(), &mut |review| {
-            states.lock().unwrap().push(review.state);
-        })
-        .unwrap();
-    assert_eq!(
-        states.into_inner().unwrap(),
-        [ReviewState::Running, ReviewState::Completed]
-    );
-    let result = done.result.unwrap();
-    assert_eq!((result.findings.len(), result.signals.len()), (2, 1));
-
-    client
-        .diff(started.id, Some("orders"), Some("a b&c.cs"))
-        .unwrap();
-    let path = format!("/v1/reviews/{}/diff", started.id);
-    let asked = &world.stub.asked(&path)[0];
-    assert_eq!(asked.field("path").unwrap(), "a b&c.cs");
-    client
-        .graph(started.id, Some("http:GET /x"), Some(3))
-        .unwrap();
-    client.context(started.id).unwrap();
-    client.usage(Some(started.id), 10).unwrap();
-    assert_eq!(client.cancel(started.id).unwrap_err().kind, Kind::Conflict);
-}
-
-#[test]
-fn waiting_survives_an_outage_and_ends_when_told_to() {
-    let world = Turul::start();
-    world.world().outcome = Outcome::Endless;
-    let (client, _) = client(world.url(), None);
-    agreeing(&client).unwrap();
-    let review = NewReview::new("backend", NewSelection::change(1));
-    let id = client.submit(&review, None).unwrap().id;
-
-    let limit = Some(Duration::from_millis(700));
-    let error = client
-        .wait(id, limit, &Stop::default(), &mut |_| {})
-        .unwrap_err();
-    assert_eq!(error.code, "still_running");
-
-    let stop = Stop::default();
-    let stopped = stop.clone();
-    let error = client
-        .wait(id, None, &stop, &mut |_| stopped.stop())
-        .unwrap_err();
-    assert_eq!(error.kind, Kind::Stopped);
-
-    let path = format!("GET /v1/reviews/{id}");
-    world
-        .world()
-        .answer(&path, Answer::error(503, "unavailable", "starting"));
-    std::thread::scope(|scope| {
-        let waiting = scope.spawn(|| client.wait(id, None, &Stop::default(), &mut |_| {}));
-        std::thread::sleep(Duration::from_millis(800));
-        world.world().instead.clear();
-        world.world().outcome = Outcome::Clean;
-        let done = waiting.join().unwrap().unwrap();
-        assert_eq!(done.state, ReviewState::Completed);
-    });
-}
-
-#[test]
-fn reviews_are_found_by_the_start_of_their_id() {
-    let world = Turul::start();
-    let (client, _) = client(world.url(), None);
-    agreeing(&client).unwrap();
-    let find = |text: &str| client.find(&ReviewName::parse(text).unwrap());
-    assert_eq!(find("latest").unwrap().to_string(), FINISHED);
-    assert_eq!(find(&FAILED[..8]).unwrap().to_string(), FAILED);
-    assert_eq!(find("ffff").unwrap_err().kind, Kind::NotFound);
-    let review = NewReview::new("backend", NewSelection::change(1));
-    client.submit(&review, None).unwrap();
-    client.submit(&review, None).unwrap();
-    assert_eq!(find("0000").unwrap_err().kind, Kind::Invalid);
 }
 
 // --- questions -------------------------------------------------------------------------
@@ -962,10 +845,7 @@ fn a_question_is_asked_followed_and_read() {
         .unwrap();
     assert_eq!(
         states.into_inner().unwrap(),
-        [
-            (ReviewState::Running, true),
-            (ReviewState::Completed, false)
-        ]
+        [(JobState::Running, true), (JobState::Completed, false)]
     );
     let answer = done.answer.unwrap();
     assert_eq!((answer.statements.len(), answer.citations.len()), (3, 3));
@@ -998,7 +878,7 @@ fn a_question_without_an_answer_says_why() {
         let question = NewQuestion::new("backend", "Why?");
         client.ask(&question, None).unwrap().id
     };
-    let nothing = ask(Outcome::Clean);
+    let nothing = ask(Outcome::Unknown);
     let nothing = client.wait_for_answer(nothing, None, &stop, &mut |_| {});
     let answer = nothing.unwrap().answer.unwrap();
     assert!(answer.statements.is_empty() && !answer.missing.is_empty());
@@ -1019,7 +899,44 @@ fn a_question_without_an_answer_says_why() {
     assert_eq!(error.unwrap_err().code, "still_running");
     client.cancel_question(endless).unwrap();
     let stopped = client.wait_for_answer(endless, None, &stop, &mut |_| {});
-    assert_eq!(stopped.unwrap().state, ReviewState::Cancelled);
+    assert_eq!(stopped.unwrap().state, JobState::Cancelled);
+}
+
+#[test]
+fn waiting_survives_an_outage_and_ends_when_told_to() {
+    let world = Turul::start();
+    world.world().outcome = Outcome::Endless;
+    let (client, _) = client(world.url(), None);
+    agreeing(&client).unwrap();
+    let question = NewQuestion::new("backend", "Why?");
+    let id = client.ask(&question, None).unwrap().id;
+
+    let limit = Some(Duration::from_millis(700));
+    let error = client
+        .wait_for_answer(id, limit, &Stop::default(), &mut |_| {})
+        .unwrap_err();
+    assert_eq!(error.code, "still_running");
+
+    let stop = Stop::default();
+    let stopped = stop.clone();
+    let error = client
+        .wait_for_answer(id, None, &stop, &mut |_| stopped.stop())
+        .unwrap_err();
+    assert_eq!(error.kind, Kind::Stopped);
+
+    let path = format!("GET /v1/questions/{id}");
+    world
+        .world()
+        .answer(&path, Answer::error(503, "unavailable", "starting"));
+    std::thread::scope(|scope| {
+        let waiting =
+            scope.spawn(|| client.wait_for_answer(id, None, &Stop::default(), &mut |_| {}));
+        std::thread::sleep(Duration::from_millis(800));
+        world.world().instead.clear();
+        world.world().outcome = Outcome::Unknown;
+        let done = waiting.join().unwrap().unwrap();
+        assert_eq!(done.state, JobState::Completed);
+    });
 }
 
 #[test]
@@ -1040,12 +957,16 @@ fn questions_are_listed_by_page_and_by_conversation() {
     let conversation = client.questions(20, None, Some(ANSWERED.parse().unwrap()));
     assert_eq!(ids(&conversation.unwrap()), [FOLLOWED, ANSWERED]);
 
-    let find = |text: &str| client.find_question(&ReviewName::parse(text).unwrap());
+    let find = |text: &str| client.find_question(&QuestionName::parse(text).unwrap());
     assert_eq!(find("latest").unwrap().to_string(), FOLLOWED);
     assert_eq!(find(&HIDDEN[..8]).unwrap().to_string(), HIDDEN);
     let missing = find("ffff").unwrap_err();
     assert_eq!(missing.kind, Kind::NotFound);
     assert!(missing.message.contains("no question"), "{missing}");
+    let question = NewQuestion::new("backend", "Why?");
+    client.ask(&question, None).unwrap();
+    client.ask(&question, None).unwrap();
+    assert_eq!(find("0000").unwrap_err().kind, Kind::Invalid);
 }
 
 #[test]
@@ -1105,7 +1026,7 @@ fn a_coding_agent_reads_what_the_server_prepared_for_it() {
     let stop = Stop::default();
     let agent = AgentSession {
         profile: "backend".into(),
-        id: FINISHED.parse().unwrap(),
+        id: SESSION.parse().unwrap(),
         most: Some(9000),
     };
     let context = client.task_context(&agent, "SHOP-12", &stop).unwrap();
@@ -1115,7 +1036,7 @@ fn a_coding_agent_reads_what_the_server_prepared_for_it() {
     let sent = &world.stub.asked("/v1/agents/context")[0];
     assert_eq!(
         sent.json(),
-        json!({"profile": "backend", "session": FINISHED, "most": 9000, "task": "SHOP-12"})
+        json!({"profile": "backend", "session": SESSION, "most": 9000, "task": "SHOP-12"})
     );
 
     let id = context.evidence[0].id.raw();
@@ -1126,7 +1047,7 @@ fn a_coding_agent_reads_what_the_server_prepared_for_it() {
     let sent = &world.stub.asked("/v1/agents/lookups")[0];
     assert_eq!(
         sent.json(),
-        json!({"profile": "backend", "session": FINISHED, "most": 9000,
+        json!({"profile": "backend", "session": SESSION, "most": 9000,
             "lookup": {"tool": "open", "reference": "e1"}})
     );
     let nothing = client.look_for_agent(&agent, &NewLookup::open("SHOP-1"), &[], &stop);
@@ -1136,7 +1057,7 @@ fn a_coding_agent_reads_what_the_server_prepared_for_it() {
     let sources = client.agent_sources(&agent, &stop).unwrap();
     assert_eq!(sources.sources.len(), 3);
     let sent = &world.stub.asked("/v1/agents/sources")[0];
-    assert_eq!(sent.field("session").unwrap(), FINISHED);
+    assert_eq!(sent.field("session").unwrap(), SESSION);
 }
 
 #[test]
@@ -1147,7 +1068,7 @@ fn a_coding_agent_waits_like_everybody_else_and_asks_nothing_impossible() {
     let stop = Stop::default();
     let mut agent = AgentSession {
         profile: "backend".into(),
-        id: FINISHED.parse().unwrap(),
+        id: SESSION.parse().unwrap(),
         most: None,
     };
     let wait = Answer::error(503, "still_reading", "ask again in a moment");
@@ -1213,22 +1134,17 @@ fn text_from_the_server_is_harmless_everywhere() {
     let world = Turul::start();
     let (client, _) = client(world.url(), None);
     agreeing(&client).unwrap();
-    let id = FINISHED.parse().unwrap();
     let (question, stop) = (ANSWERED.parse().unwrap(), Stop::default());
     let lookup = NewLookup::search("orders");
     let agent = AgentSession {
         profile: "backend".into(),
-        id,
+        id: SESSION.parse().unwrap(),
         most: None,
     };
     let everything = [
         serde_json::to_string_pretty(&client.task_context(&agent, "SHOP-12", &stop).unwrap())
             .unwrap(),
         serde_json::to_string_pretty(&client.agent_sources(&agent, &stop).unwrap()).unwrap(),
-        serde_json::to_string_pretty(&client.reviews(100, None).unwrap()).unwrap(),
-        serde_json::to_string_pretty(&client.review(id).unwrap()).unwrap(),
-        serde_json::to_string_pretty(&client.context(id).unwrap()).unwrap(),
-        serde_json::to_string_pretty(&client.diff(id, None, None).unwrap()).unwrap(),
         serde_json::to_string_pretty(&client.questions(100, None, None).unwrap()).unwrap(),
         serde_json::to_string_pretty(&client.question(question).unwrap()).unwrap(),
         serde_json::to_string_pretty(&client.shown(question).unwrap()).unwrap(),
@@ -1249,7 +1165,7 @@ fn me() -> serde_json::Value {
 }
 
 fn queued() -> serde_json::Value {
-    json!({"id": FINISHED, "profile": "backend", "title": "", "state": "queued",
-        "created_at": "2026-03-04T05:06:07Z", "workspace_revision": "r1",
-        "request": {"profile": "backend", "selection": {"change": 1}}})
+    json!({"id": ANSWERED, "conversation": ANSWERED, "profile": "backend", "title": "Why?",
+        "state": "queued", "created_at": "2026-03-04T05:06:07Z", "workspace_revision": "r1",
+        "request": {"profile": "backend", "question": "Why?"}})
 }

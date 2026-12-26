@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use turul_testkit::browser::{browse, start};
 use turul_testkit::program::{Program, Ran, assert_harmless, run};
 use turul_testkit::questions::{ANSWERED, FOLLOWED, HIDDEN, UNANSWERED};
-use turul_testkit::turul::{CLIENT_SECRET, Consent, FAILED, FINISHED, Outcome, WITHHELD, by_page};
+use turul_testkit::turul::{CLIENT_SECRET, Consent, Outcome, by_page};
 use turul_testkit::{Answer, Repository, Turul, trials};
 
 const TURUL: &str = env!("CARGO_BIN_EXE_turul");
@@ -47,14 +47,8 @@ fn main() {
         what_was_found_is_shown_with_a_way_to_open_it,
         a_source_of_an_answer_is_opened_by_its_id,
         the_context_of_a_task_is_printed_for_an_agent,
-        cancelling_finds_questions_and_reviews,
-        a_review_is_waited_for_and_shown,
-        reviews_that_go_wrong_have_their_own_exit_code,
-        findings_decide_the_exit_code_only_when_asked,
-        a_withheld_result_never_counts_as_clean,
-        waiting_can_be_left_out_and_can_end_early,
-        what_to_review_must_be_clear,
-        everything_about_a_review_can_be_shown,
+        a_question_is_named_by_its_id_or_as_the_latest,
+        lists_say_what_somebody_has_to_know,
         everything_is_available_as_json,
         failures_are_json_when_asked,
         what_a_change_breaks_is_told,
@@ -97,7 +91,7 @@ fn assert_has(text: &str, parts: &[&str]) {
 
 fn without_a_terminal_it_prints_help_and_ends() {
     let ran = Program::new(TURUL, "").run(&[]).ends(0);
-    assert_has(&ran.out, &["Usage: turul", "ask", "review", "Exit codes:"]);
+    assert_has(&ran.out, &["Usage: turul", "ask", "impact", "Exit codes:"]);
 }
 
 fn there_is_no_command_for_the_terminal_interface() {
@@ -107,14 +101,14 @@ fn there_is_no_command_for_the_terminal_interface() {
 
 fn a_server_must_be_chosen_and_be_safe() {
     let program = Program::new(TURUL, "");
-    let ran = program.run(&["reviews"]).ends(2);
+    let ran = program.run(&["questions"]).ends(2);
     assert_has(&ran.err, &["TURUL_SERVER", "--server"]);
     for wrong in [
         "http://turul.example",
         "ftp://127.0.0.1",
         "https://a:b@turul.example",
     ] {
-        program.run(&["--server", wrong, "reviews"]).ends(2);
+        program.run(&["--server", wrong, "questions"]).ends(2);
     }
     let missing = [
         "--server",
@@ -216,13 +210,8 @@ fn every_command_asks_for_a_sign_in() {
         "rows requests -p backend",
         "sources -p backend",
         "context SHOP-12 -p backend",
-        "review 102 --profile backend",
-        "reviews",
-        "show",
+        "impact 102 -p backend",
         "cancel latest",
-        "diff",
-        "graph",
-        "evidence",
         "usage",
     ] {
         let words: Vec<_> = command.split(' ').collect();
@@ -282,8 +271,8 @@ fn every_failure_has_its_exit_code() {
         (503, "unavailable", 5),
     ] {
         let answer = Answer::error(status, name, "the reason \u{1b}[31m");
-        turul.world().answer("GET /v1/reviews", answer);
-        let ran = program.run(&["reviews"]).ends(code);
+        turul.world().answer("GET /v1/questions", answer);
+        let ran = program.run(&["questions"]).ends(code);
         assert_has(&ran.err, &["error: ", "the reason"]);
         let hint = match name {
             "account_not_linked" | "account_expired" => Some("run \"turul accounts link\""),
@@ -295,10 +284,10 @@ fn every_failure_has_its_exit_code() {
     }
     turul
         .world()
-        .answer("GET /v1/reviews", Answer::text(200, "<html>"));
-    program.run(&["reviews"]).ends(1);
+        .answer("GET /v1/questions", Answer::text(200, "<html>"));
+    program.run(&["questions"]).ends(1);
     turul.stub.stop();
-    program.run(&["reviews"]).ends(5);
+    program.run(&["questions"]).ends(5);
     program.run(&["status"]).ends(5);
 }
 
@@ -474,7 +463,7 @@ fn a_question_is_waited_for_and_answered() {
     let again = program.run(&["answer"]).ends(0).out;
     assert_eq!(again, ran.out);
     // Something that is not there is an answer as well.
-    turul.world().outcome = Outcome::Clean;
+    turul.world().outcome = Outcome::Unknown;
     let ran = program.run(&ASK).ends(0);
     assert_has(
         &ran.out,
@@ -825,198 +814,34 @@ fn the_context_of_a_task_is_printed_for_an_agent() {
     assert_has(&ran.ends(2).err, &["1000 to 400000"]);
 }
 
-fn cancelling_finds_questions_and_reviews() {
+fn a_question_is_named_by_its_id_or_as_the_latest() {
     let turul = Turul::start();
     let program = signed_in(&turul);
     turul.world().outcome = Outcome::Endless;
-    let review = ["review", "102", "-p", "backend", "--no-wait"];
-    let review = program.run(&review).ends(0).out;
-    let question = program
-        .run(&[&ASK[..], &["--no-wait"]].concat())
-        .ends(0)
-        .out;
-    let ran = program.run(&["cancel", review.trim()]).ends(0);
-    assert_has(&ran.out, &["Review", "has been cancelled"]);
-    let ran = program.run(&["cancel", question.trim(), "--json"]).ends(0);
-    assert_eq!(ran.json()["id"], question.trim());
+    let ask = [&ASK[..], &["--no-wait"]].concat();
+    let first = program.run(&ask).ends(0).out;
+    let second = program.run(&ask).ends(0).out;
+    let ran = program.run(&["cancel", "latest", "--json"]).ends(0);
+    assert_eq!(ran.json(), json!({"id": second.trim(), "cancelled": true}));
+    let ran = program.run(&["cancel", first.trim()]).ends(0);
+    assert_has(&ran.out, &["Question", "has been cancelled"]);
     program.run(&["cancel", "ffffffff"]).ends(1);
-    program.run(&["usage", ANSWERED]).ends(0);
+
+    program.run(&["usage", &ANSWERED[..8]]).ends(0);
+    program.run(&["usage"]).ends(0);
     let asked = turul.stub.asked("/v1/usage");
-    assert_eq!(asked[0].field("review").as_deref(), Some(ANSWERED));
-    for gone in ["GET /v1/questions", "GET /v1/reviews"] {
-        turul
-            .world()
-            .answer(gone, Answer::error(503, "unavailable", "gone"));
-        program.run(&["cancel", "latest"]).ends(5);
-    }
+    assert_eq!(asked[0].field("question").as_deref(), Some(ANSWERED));
+    assert_eq!(asked[1].field("question"), None);
+    let gone = Answer::error(503, "unavailable", "gone");
+    turul.world().answer("GET /v1/questions", gone);
+    program.run(&["cancel", "latest"]).ends(5);
 }
 
-// --- reviews ---------------------------------------------------------------------------
-
-fn a_review_is_waited_for_and_shown() {
-    let turul = Turul::start();
-    let program = signed_in(&turul);
-    let ran = program
-        .run(&[
-            "review",
-            "102",
-            "--profile",
-            "backend",
-            "--ticket",
-            "SHOP-7",
-            "--related",
-            "storefront=main..next",
-            "--submission-key",
-            "one-review",
-        ])
-        .ends(0);
-    assert_has(&ran.err, &["has been accepted", "running"]);
-    assert_has(
-        &ran.out,
-        &[
-            "Change 102",
-            "2 findings",
-            "1. CRITICAL The storefront calls a removed endpoint",
-            "src/OrdersController.cs:3-4",
-            "src/api.ts:12",
-            "Signals",
-            "not findings",
-            "Gaps",
-            "concurrency",
-            "the build server did not answer",
-            "Calls through reflection",
-            "not reviewed for data: nothing in this change to examine",
-            "1 claim refuted",
-        ],
-    );
-    assert!(!ran.out.contains("A refuted claim"));
-    let request = &turul.stub.asked("/v1/reviews")[0];
-    assert_eq!(request.header("idempotency-key"), Some("one-review"));
-    assert_eq!(
-        request.json(),
-        json!({
-            "profile": "backend", "selection": {"change": 102}, "tickets": ["SHOP-7"],
-            "related": {"storefront": {"base": "main", "head": "next"}},
-        })
-    );
-    assert_has(
-        &program.run(&["show", "--all"]).ends(0).out,
-        &["A refuted claim"],
-    );
-}
-
-fn reviews_that_go_wrong_have_their_own_exit_code() {
-    let turul = Turul::start();
-    let program = signed_in(&turul);
-    turul.world().outcome = Outcome::Failure;
-    let ran = program.run(&["review", "102", "-p", "backend"]).ends(6);
-    assert_has(&ran.out, &["failed: the source could not be read"]);
-    program.run(&["show"]).ends(0);
-    program.run(&["show", "--wait"]).ends(6);
-    program.run(&["show", FAILED, "--fail-on", "low"]).ends(6);
-
-    turul.world().outcome = Outcome::Endless;
-    let id = program
-        .run(&["review", "102", "-p", "backend", "--no-wait"])
-        .ends(0)
-        .out;
-    let waiting = program.start(&["show", id.trim(), "--wait"]);
-    std::thread::sleep(Duration::from_millis(300));
-    program.run(&["cancel", &id[..8]]).ends(0);
-    assert_has(&waiting.finish().ends(6).out, &["cancelled"]);
-    program.run(&["cancel", id.trim()]).ends(1);
-}
-
-fn findings_decide_the_exit_code_only_when_asked() {
-    let turul = Turul::start();
-    let program = signed_in(&turul);
-    let review = ["review", "102", "-p", "backend"];
-    program.run(&review).ends(0);
-    program
-        .run(&[&review[..], &["--fail-on", "critical"]].concat())
-        .ends(7);
-    program.run(&["show", FINISHED, "--fail-on", "low"]).ends(7);
-    turul.world().outcome = Outcome::Clean;
-    let ran = program
-        .run(&[&review[..], &["--fail-on", "low"]].concat())
-        .ends(0);
-    assert_has(&ran.out, &["no findings"]);
-}
-
-fn a_withheld_result_never_counts_as_clean() {
-    let turul = Turul::start();
-    let program = signed_in(&turul);
-    let ran = program.run(&["show", WITHHELD, "--fail-on", "low"]).ends(4);
-    assert_has(&ran.out, &["withheld"]);
-    let ran = program.run(&["reviews"]).ends(0);
-    let row = ran
-        .out
-        .lines()
-        .find(|line| line.starts_with(&WITHHELD[..8]));
-    assert_has(row.expect("the row is there"), &["withheld"]);
-    assert!(!ran.out.contains("no findings"));
-}
-
-fn waiting_can_be_left_out_and_can_end_early() {
-    let turul = Turul::start();
-    let program = signed_in(&turul);
-    turul.world().outcome = Outcome::Endless;
-    let ran = program.run(&["review", "102", "-p", "backend", "--no-wait", "--json"]);
-    assert_eq!(ran.ends(0).json()["state"], "queued");
-    let start = Instant::now();
-    let ran = program
-        .run(&["review", "102", "-p", "backend", "--timeout", "1s"])
-        .ends(5);
-    assert!(start.elapsed() < Duration::from_secs(20));
-    assert_has(&ran.err, &["turul show"]);
-}
-
-fn what_to_review_must_be_clear() {
-    let turul = Turul::start();
-    let program = signed_in(&turul);
-    assert_has(
-        &program.run(&["review", "-p", "backend"]).ends(2).err,
-        &["--uncommitted"],
-    );
-    assert_has(
-        &program.run(&["review", "102"]).ends(2).err,
-        &["backend, rules-only"],
-    );
-    turul.world().profiles.truncate(1);
-    program
-        .run(&["review", "--base", "main", "--head", "next"])
-        .ends(0);
-    let sent = calls(&turul, "POST", "/v1/reviews");
-    assert_eq!(
-        sent[0]["selection"],
-        json!({"base": "main", "head": "next"})
-    );
-    program
-        .run(&["review", "102", "--related", "a=1", "--related", "a=2"])
-        .ends(2);
-    program.run(&["show", "ffffffff"]).ends(1);
-}
-
-fn everything_about_a_review_can_be_shown() {
+fn lists_say_what_somebody_has_to_know() {
     let turul = Turul::start();
     let program = signed_in(&turul);
     for (command, parts) in [
-        (
-            "profiles",
-            &["backend  Order service", "none, only the built-in rules"][..],
-        ),
-        (
-            "diff 6f1c",
-            &[
-                "> modified  src/OrdersController.cs",
-                "*    3       -",
-                "+   Order Find",
-            ],
-        ),
-        (
-            "graph 6f1c",
-            &["removed", "loadOrder requests GET /orders/{} (inferred"],
-        ),
+        ("profiles", &["backend  Order service", "rules-only"][..]),
         (
             "usage",
             &[
@@ -1024,6 +849,7 @@ fn everything_about_a_review_can_be_shown() {
                 "1,200",
                 "$0.01",
                 "1 call did not report",
+                "9c4f3085",
                 "not an invoice",
             ],
         ),
@@ -1036,25 +862,17 @@ fn everything_about_a_review_can_be_shown() {
                 "(title withheld)",
             ],
         ),
-        (
-            "reviews --limit 1",
-            &["Remove the orders endpoint", "2 findings"],
-        ),
     ] {
-        let words: Vec<_> = command.split(' ').collect();
-        assert_has(&program.run(&words).ends(0).out, parts);
+        let ran = program.run(&[command]).ends(0);
+        assert_harmless(&ran.out);
+        assert_has(&ran.out, parts);
     }
-    program
-        .run(&["diff", "6f1c", "src/Startup.cs", "--source", "orders"])
-        .ends(0);
-    let asked = turul.stub.asked(&format!("/v1/reviews/{FINISHED}/diff"));
-    assert_eq!(asked[1].field("path").as_deref(), Some("src/Startup.cs"));
-    program
-        .run(&["graph", "6f1c", "--focus", "n1", "--depth", "3"])
-        .ends(0);
-    let asked = turul.stub.asked(&format!("/v1/reviews/{FINISHED}/graph"));
-    assert_eq!(asked[1].field("focus").as_deref(), Some("n1"));
-    program.run(&["diff", FAILED]).ends(1);
+    let ran = program.run(&["questions", "--limit", "1"]).ends(0);
+    assert!(!ran.out.contains("Who may cancel"));
+    let more = ran.err.trim().strip_prefix("More: turul ");
+    let more: Vec<_> = more.expect("there is more").split(' ').collect();
+    let ran = program.run(&more).ends(0);
+    assert_has(&ran.out, &["Who may cancel an order?"]);
 }
 
 fn everything_is_available_as_json() {
@@ -1066,9 +884,6 @@ fn everything_is_available_as_json() {
         "profiles",
         "accounts",
         "accounts list",
-        "reviews",
-        "show 6f1c",
-        "show 7a2d",
         "questions",
         "answer 9c4f",
         "answer be61",
@@ -1080,12 +895,8 @@ fn everything_is_available_as_json() {
         "context SHOP-12 -p backend",
         "impact 101 -p backend",
         "ask why -p backend",
-        "diff 6f1c",
-        "graph 6f1c",
-        "evidence 6f1c",
         "usage",
-        "usage 6f1c",
-        "review 101 -p backend",
+        "usage 9c4f",
         "accounts link code",
         "accounts check",
         "logout",
@@ -1103,7 +914,7 @@ fn failures_are_json_when_asked() {
         assert_eq!(ran.out, "");
         serde_json::from_str(&ran.err).expect("a failure is JSON")
     };
-    let error = failure(program.run(&["reviews", "--json"]).ends(3));
+    let error = failure(program.run(&["questions", "--json"]).ends(3));
     assert_eq!(error["error"]["kind"], "not_signed_in");
     assert_eq!(error["error"]["hint"], "run \"turul login\"");
     program.run(&["login"]).ends(0);

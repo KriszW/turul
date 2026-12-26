@@ -1,4 +1,4 @@
-"""MongoDB: the details behind reviews and answers, scoped to one owner. They expire."""
+"""MongoDB: the details behind answers, scoped to one owner. They expire."""
 
 from __future__ import annotations
 
@@ -12,8 +12,7 @@ from pymongo.errors import PyMongoError
 
 from ..errors import Expired, Invalid, Unavailable
 
-# The first four belong to reviews, the others to questions.
-KINDS = ("nodes", "edges", "changes", "evidence", "shown", "sent", "marks")
+KINDS = ("shown", "sent", "marks")
 BATCH = 1000
 
 

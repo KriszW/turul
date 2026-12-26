@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 use turul_sdk::app::{App, Confirm, Field, Gate, Section, unfinished};
-use turul_sdk::models::{CredentialKind, ReviewState, Tool};
+use turul_sdk::models::{CredentialKind, JobState, Tool};
 use turul_sdk::{Client, MemoryStore, Secret, Server, Text, TokenStore};
 use turul_testkit::browser::browse;
 use turul_testkit::questions::{ANSWERED, FOLLOWED, HIDDEN, UNANSWERED};
@@ -51,7 +51,7 @@ impl Desk {
         }
     }
 
-    fn state(&self) -> Option<ReviewState> {
+    fn state(&self) -> Option<JobState> {
         Some(self.app.open.as_ref()?.question.value.as_ref()?.state)
     }
 
@@ -310,6 +310,47 @@ fn accounts_are_checked_and_unlinked() {
 // --- asking ----------------------------------------------------------------------------
 
 #[test]
+fn a_person_can_be_faster_than_the_profiles() {
+    let mut desk = desk();
+    desk.until("signed out", |app| matches!(app.gate, Gate::SignedOut));
+    let profiles = json!(desk.turul.world().profiles);
+    let late = Answer::json(200, &profiles).after(Duration::from_millis(500));
+    desk.turul.world().answer("GET /v1/profiles", late);
+    desk.app.sign_in();
+    desk.until("signed in", |app| matches!(app.gate, Gate::Open(_)));
+    desk.app.form.text = "Why?".into();
+    *desk.app.finder.value_mut(Field::Text) = "takeover".into();
+    desk.app.submit();
+    desk.app.look_up();
+    for error in [&desk.app.form.error, &desk.app.finder.error] {
+        let error = error.as_ref().expect("a reason").sentence();
+        assert!(error.contains("still being read"), "{error}");
+    }
+    desk.until("the profiles", |app| !app.form.profile.is_empty());
+    assert!(desk.app.form.error.is_none() && desk.app.finder.error.is_none());
+    desk.app.submit();
+    desk.until("the question", |app| app.open.is_some());
+
+    for (answer, reason) in [
+        (outage(), "Away."),
+        (
+            Answer::json(200, &json!([])),
+            "You may not use any profile.",
+        ),
+    ] {
+        let mut desk = self::desk();
+        desk.until("signed out", |app| matches!(app.gate, Gate::SignedOut));
+        desk.turul.world().answer("GET /v1/profiles", answer);
+        desk.app.sign_in();
+        desk.until("the answer", |app| {
+            matches!(app.gate, Gate::Open(_)) && !app.profiles.loading
+        });
+        desk.app.submit();
+        assert_eq!(desk.app.form.error.as_ref().unwrap().sentence(), reason);
+    }
+}
+
+#[test]
 fn a_question_is_followed_until_it_is_answered() {
     let mut desk = signed_in();
     desk.app.form.text = "Who may cancel an order?".into();
@@ -324,7 +365,7 @@ fn a_question_is_followed_until_it_is_answered() {
     desk.app.need(Section::Usage);
     desk.until("something to wait for", App::is_watching);
     desk.until("the end", finished);
-    assert_eq!(desk.state(), Some(ReviewState::Completed));
+    assert_eq!(desk.state(), Some(JobState::Completed));
     let usage = &desk.app.open.as_ref().unwrap().usage;
     assert!(usage.value.is_none(), "it was asked for too early");
     for section in Section::ALL {
@@ -340,7 +381,7 @@ fn a_question_is_followed_until_it_is_answered() {
     });
     desk.until("the history knows", |app| {
         let rows = app.history.value.as_ref().unwrap();
-        rows.len() == 5 && rows[0].state == ReviewState::Completed
+        rows.len() == 5 && rows[0].state == JobState::Completed
     });
     assert_eq!(desk.app.open.as_ref().unwrap().place(), None, "it is alone");
 }
@@ -411,7 +452,7 @@ fn a_running_question_can_be_stopped() {
     desk.app.ask_first(Confirm::Cancel(id));
     desk.app.confirm();
     desk.until("the end", finished);
-    assert_eq!(desk.state(), Some(ReviewState::Cancelled));
+    assert_eq!(desk.state(), Some(JobState::Cancelled));
     desk.app.ask_first(Confirm::Cancel(id));
     desk.app.confirm();
     desk.until("a problem", complains);
@@ -489,7 +530,7 @@ fn a_conversation_goes_on_and_can_be_walked_through() {
     desk.until("its answer", finished);
     let open = desk.app.open.as_ref().unwrap();
     let thread = open.thread.value.as_ref().unwrap();
-    assert_eq!(thread[2].state, ReviewState::Completed);
+    assert_eq!(thread[2].state, JobState::Completed);
 }
 
 #[test]
@@ -643,7 +684,7 @@ fn a_late_answer_does_not_replace_a_newer_one() {
     desk.until("the second question", finished);
     std::thread::sleep(Duration::from_millis(500));
     desk.app.update();
-    assert_eq!(desk.state(), Some(ReviewState::Failed));
+    assert_eq!(desk.state(), Some(JobState::Failed));
 }
 
 fn row(number: usize, conversation: &str) -> serde_json::Value {

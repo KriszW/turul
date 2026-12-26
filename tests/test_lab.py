@@ -33,7 +33,7 @@ MORE = "Why do we give them more than the law asks for?"
 @pytest.fixture(scope="module")
 def lab(tmp_path_factory):
     environment = Environment(tmp_path_factory.mktemp("lab") / "state", PORT)
-    # Short enough to see a crashed worker's review being given up.
+    # Short enough to see a crashed worker's question being given up.
     environment.changes = {"TURUL_LEASE_SECONDS": "6"}
     with environment:
         yield environment
@@ -84,15 +84,25 @@ def said(question):
     return [statement["text"] for statement in question["answer"]["statements"]]
 
 
-def rules(review):
-    return {finding["rule"] for finding in review["result"]["findings"]}
+def rules(found):
+    """What the comparison of a change says that it breaks."""
+    return {item["details"]["rule"] for item in found["items"] if item["kind"] == "impact"}
+
+
+def started(alice, question):
+    """Whether a model has been asked by now."""
+    return lambda: alice.get("/v1/usage", question=question)["calls"]
 
 
 # --- questions --------------------------------------------------------------------------
 
 
 def test_from_signing_in_to_everything_behind_an_answer(lab, person):
-    alice = person()
+    alice = person(link=False)
+    assert alice.get("/v1/me")["subject"] == "alice"
+    company = next(p for p in alice.get("/v1/profiles") if p["name"] == "company")
+    assert set(company["missing_accounts"]) == set(alice.link()) - {"personal"}
+    assert alice.ask("POST", "/v1/accounts/orders/check").status_code == 204
     names = {source["name"] for source in alice.get("/v1/profiles/company/sources")["sources"]}
     assert {"orders", "tickets", "mail", "logs", "metrics"} <= names
 
@@ -115,7 +125,7 @@ def test_from_signing_in_to_everything_behind_an_answer(lab, person):
     assert [step["text"] for step in sent] == texts[-len(sent) :]
     # Only what is in the answer is explained, and nobody is named in this one.
     assert alice.get(f"{path}/names") == {"names": {}, "gaps": []}
-    calls = alice.get("/v1/usage", review=done["id"])["calls"]
+    calls = alice.get("/v1/usage", question=done["id"])["calls"]
     assert len(calls) == len(sent) and {call["status"] for call in calls} == {"completed"}
 
 
@@ -132,8 +142,8 @@ def test_a_conversation_knows_what_was_meant(person):
 def test_two_people_get_different_answers_to_the_same_question(person):
     alice, bob = person(), person("bob")
     first, second = alice.submit_question(DEADLINE), bob.submit_question(DEADLINE)
-    mine = alice.wait(first, kind="questions")
-    theirs = bob.wait(second, kind="questions")
+    mine = alice.wait(first)
+    theirs = bob.wait(second)
     assert "30 days" in said(mine)[0]
     assert "not decided yet" in said(theirs)[0] and "30 days" not in json.dumps(theirs)
     assert error(bob.ask("GET", f"/v1/questions/{first}")) == (404, "not_found")
@@ -204,10 +214,9 @@ def test_a_question_can_be_cancelled_and_does_not_hold_up_others(lab, person):
     alice = person()
     slow = alice.submit_question(WHY)
     until(started(alice, slow))
-    other = alice.submit("rules-only", 102)
-    assert alice.wait(other)["state"] == "completed"
+    assert "authorization_removed" in rules(change(alice, 102))
     alice.ask("POST", f"/v1/questions/{slow}/cancel").raise_for_status()
-    assert alice.wait(slow, kind="questions")["state"] == "cancelled"
+    assert alice.wait(slow)["state"] == "cancelled"
     assert alice.ask("POST", f"/v1/questions/{slow}/cancel").status_code == 409
 
 
@@ -219,7 +228,7 @@ def test_a_question_of_a_crashed_worker_is_not_asked_again_by_itself(lab, person
     lab.stop("worker", kill=True)
     lab.control("recover")
     lab.start("worker")
-    ended = alice.wait(question, kind="questions")
+    ended = alice.wait(question)
     assert ended["state"] == "interrupted" and ended["answer"] is None
     assert said(alice.question(WHY))[0] == STAFF
 
@@ -236,56 +245,42 @@ def test_an_answer_and_what_is_behind_it_outlive_the_api(lab, person):
     assert alice.get(f"{path}/shown")["shown"]
 
 
-# --- the main journey of a review ---------------------------------------------------------
+# --- what a change breaks -----------------------------------------------------------------
 
 
-def test_from_signing_in_to_reading_every_part_of_a_review(lab, person):
-    alice = person(link=False)
-    assert alice.get("/v1/me")["subject"] == "alice"
-    backend = next(p for p in alice.get("/v1/profiles") if p["name"] == "backend")
-    if backend["missing_accounts"]:
-        body = {"profile": "backend", "selection": {"change": 102}}
-        refused = alice.ask("POST", "/v1/reviews", json=body)
-        assert error(refused) == (403, "account_not_linked")
-        assert "orders" in refused.json()["error"]["message"]
-    alice.link()
-    assert alice.ask("POST", "/v1/accounts/orders/check").status_code == 204
-
-    review = alice.review("backend", 102, tickets=["SHOP-12"])
-    assert review["state"] == "completed" and "authorization_removed" in rules(review)
-    assert {p["source"] for p in review["pins"]} >= {"orders", "shipping", "storefront", "ledger"}
-    path = f"/v1/reviews/{review['id']}"
-
-    context = alice.get(f"{path}/context")
-    kinds = {fact["provider"] for fact in context["facts"]}
-    assert {"tickets", "builds", "releases", "cluster"} <= kinds and not context["gaps"]
-    diff = alice.get(f"{path}/diff")
-    assert any(row["findings"] for row in diff["rows"])
-    graph = alice.get(f"{path}/graph")
-    assert any(node["change"] == "changed" for node in graph["nodes"]) and graph["edges"]
-    usage = alice.get("/v1/usage", review=review["id"])
-    assert usage["calls"] and all(call["status"] == "completed" for call in usage["calls"])
-    evidence = alice.get(f"{path}/evidence")
-    assert evidence["findings"] and evidence["facts"]
-    text = json.dumps(evidence)
-    assert not [name for name in ("Orders", "Cancel", ".cs", "shipping") if name in text]
+def change(someone, number, profile="rules-only", **more):
+    return someone.look("impact", profile, reference=f"change {number} in orders", **more)
 
 
-def test_an_endpoint_in_use_elsewhere_and_its_impact_on_another_repository(person):
-    review = person().review("backend", 105)
-    [finding] = [f for f in review["result"]["findings"] if f["rule"] == "endpoint_removed"]
-    assert {item["source"] for item in finding["evidence"]} == {"orders", "storefront"}
-    assert finding["assessments"], "the models judged what the rules could only infer"
+def test_a_change_is_compared_with_every_repository(person):
+    alice = person()
+    found = change(alice, 105, "backend")
+    assert rules(found) == {"endpoint_removed"} and found["gaps"] == []
+    [broken] = [item for item in found["items"] if item["kind"] == "impact"]
+    assert "storefront" in broken["text"] and broken["details"]["certainty"] == "indicated"
+    assert rules(change(alice, 103, "backend")) == set()
+    # Together with the change that follows it, nothing stays broken.
+    alone = change(alice, 101)
+    both = alice.look(
+        "impact", "rules-only", reference="change 101 in orders, change 7 in shipping"
+    )
+    assert rules(alone) == {"message_field_missing"}
+    assert "deployed" in json.dumps(both) and both["gaps"] == []
 
 
-def test_uncommitted_work_is_reviewed_before_it_is_pushed(person):
+def test_uncommitted_work_is_compared_before_it_is_pushed(person):
     alice = person()
     path = "src/OrdersController.cs"
     edited = (ROOT / "lab" / "shop" / "orders" / "change-102" / "files" / path).read_text("utf-8")
-    review = alice.wait(alice.submit_pending("rules-only", "main", {path: edited}))
-    assert "authorization_removed" in rules(review)
-    diff = alice.get(f"/v1/reviews/{review['id']}/diff")
-    assert [file["path"] for file in diff["files"] if file["status"] == "modified"] == [path]
+    body = {
+        "profile": "rules-only",
+        "lookup": {"tool": "impact", "reference": "main in orders"},
+        "pending": [{"path": path, "text": edited}],
+    }
+    found = alice.ask("POST", "/v1/lookups", json=body).raise_for_status().json()
+    assert "authorization_removed" in rules(found)
+    [diff] = [item for item in found["items"] if item["kind"] == "diff"]
+    assert path in diff["place"]
 
 
 # --- people who may not -------------------------------------------------------------------
@@ -294,34 +289,23 @@ def test_uncommitted_work_is_reviewed_before_it_is_pushed(person):
 def test_people_without_a_grant_or_a_session_get_nothing(lab, person):
     eve = person("eve", link=False)
     assert eve.get("/v1/me")["profiles"] == [] and eve.get("/v1/accounts") == []
-    body = {"profile": "backend", "selection": {"change": 101}}
-    assert error(eve.ask("POST", "/v1/reviews", json=body)) == (403, "profile_denied")
+    body = {"profile": "company", "question": WHY}
+    assert error(eve.ask("POST", "/v1/questions", json=body)) == (403, "profile_denied")
+    body = {"profile": "company", "lookup": {"tool": "search", "about": "orders"}}
+    assert error(eve.ask("POST", "/v1/lookups", json=body)) == (403, "profile_denied")
     eve.token = "sim-alice-github-token"
     assert error(eve.ask("GET", "/v1/me")) == (401, "unauthenticated")
     with httpx.Client(trust_env=False) as stranger, pytest.raises(httpx.ConnectError):
         stranger.get(f"{lab.api}/health")
 
 
-def test_a_review_never_reads_more_than_its_person_can(lab, person):
+def test_nobody_reads_more_than_their_own_accounts_can(person):
     alice, bob = person(), person("bob")
     assert error(bob.ask("POST", "/v1/accounts/storefront/check"))[0] == 403
-    refused = bob.review("backend", 101)
-    assert refused["state"] == "failed" and "storefront" in refused["failure"]
-    assert refused["result"] is None and refused["title"] == ""
-    # Alice may read all of it, but reviews are personal.
-    mine = alice.review("backend", 101)
-    assert error(bob.ask("GET", f"/v1/reviews/{mine['id']}")) == (404, "not_found")
-
-
-def test_losing_a_grant_closes_old_reviews_at_once(lab, person):
-    alice = person()
-    review = alice.review("rules-only", 102)
-    lab.grant("somebody-else")
-    assert error(alice.ask("GET", f"/v1/reviews/{review['id']}"))[0] == 403
-    [row] = [r for r in alice.get("/v1/reviews")["reviews"] if r["id"] == review["id"]]
-    assert row["withheld"] and row["title"] == "" and row["findings"] is None
-    lab.grant("engineers")
-    assert alice.get(f"/v1/reviews/{review['id']}")["result"]["findings"]
+    assert rules(change(alice, 105)) == {"endpoint_removed"}
+    found = change(bob, 105)
+    assert rules(found) == set() and "storefront" in " ".join(found["gaps"])
+    assert "src/api.ts" not in json.dumps(found)
 
 
 # --- systems that fail ----------------------------------------------------------------------
@@ -336,9 +320,8 @@ def test_expired_accounts_are_renewed_without_the_person(lab, person):
     assert sorted(alice.link()) == ["orders", "search"]
     lab.control("live", token_lifetime=3600)
     time.sleep(1.5)
-    review = alice.review("backend", 102)
-    assert review["state"] == "completed", review["failure"]
-    assert {"orders", "search"} <= {pin["source"] for pin in review["pins"]}
+    done = alice.question(WHY)
+    assert said(done)[0] == STAFF and done["answer"]["gaps"] == []
     accounts = {account["name"]: account for account in alice.get("/v1/accounts")}
     assert accounts["orders"]["renewable"] and accounts["search"]["renewable"]
 
@@ -346,9 +329,8 @@ def test_expired_accounts_are_renewed_without_the_person(lab, person):
 def test_accounts_refused_before_they_expire_are_renewed_too(lab, person):
     alice = person()
     lab.control("sign-out", user="alice", renewable=True)
-    review = alice.review("backend", 102)
-    assert review["state"] == "completed", review["failure"]
-    assert not review["result"]["coverage"]["context_gaps"]
+    done = alice.question(WHY)
+    assert said(done)[0] == STAFF and done["answer"]["gaps"] == []
     assert alice.link() == []
 
 
@@ -356,8 +338,9 @@ def test_sign_ins_that_ended_are_asked_for_again(lab, person):
     alice = person()
     signed_in = {a["name"] for a in alice.get("/v1/accounts") if a["renewable"]}
     lab.control("sign-out", user="alice")
-    review = alice.review("backend", 102)
-    assert review["state"] == "failed" and "again" in review["failure"], review["failure"]
+    done = alice.question(WHY)
+    assert done["state"] == "completed" and STAFF not in said(done)
+    assert "again" in " ".join(done["answer"]["gaps"]), done["answer"]["gaps"]
 
     def ended():
         accounts = alice.get("/v1/accounts")
@@ -369,39 +352,16 @@ def test_sign_ins_that_ended_are_asked_for_again(lab, person):
         refused = error(alice.ask("POST", f"/v1/accounts/{name}/check"))
         assert refused == (403, "account_expired"), name
     assert ended() == signed_in == set(alice.link()) and not ended()
-    assert alice.review("backend", 102)["state"] == "completed"
+    assert said(alice.question(WHY))[0] == STAFF
 
 
-def test_a_missing_context_system_is_a_gap_and_a_missing_source_a_failure(lab, person):
-    alice = person()
-    lab.control("fail", path="^/jira", status=500)
-    review = alice.review("backend", 102, tickets=["SHOP-12"])
-    assert review["state"] == "completed" and "authorization_removed" in rules(review)
-    assert any("tickets" in gap for gap in review["result"]["coverage"]["context_gaps"])
-    lab.control("recover")
-    lab.control("fail", path="^/gitlab.*shipping", status=503)
-    failed = alice.review("backend", 106)
-    assert failed["state"] == "failed" and "shipping" in failed["failure"]
-
-
-@pytest.mark.parametrize("mode", ["malformed", "refuse", "cut-off", "uncited", "ungrounded"])
-def test_a_misbehaving_model_never_decides_alone(lab, person, mode):
+@pytest.mark.parametrize("mode", ["malformed", "refuse", "cut-off"])
+def test_what_a_change_breaks_does_not_depend_on_a_model(lab, person, mode):
     lab.control("model", mode=mode)
-    review = person().review("backend", 102)
-    assert review["state"] == "completed" and "authorization_removed" in rules(review)
-    assert "protection_weakened" not in rules(review)
-    if mode in ("malformed", "refuse", "cut-off"):
-        passes = review["result"]["coverage"]["passes"]
-        assert {p["status"] for p in passes if p["phase"] == "review"} >= {"failed"}
-
-
-def test_a_model_outage_leaves_the_rules(lab, person):
-    lab.control("fail", path="^/anthropic", status=529)
-    alice = person()
-    review = alice.review("backend", 102)
-    assert review["state"] == "completed" and "authorization_removed" in rules(review)
-    calls = alice.get("/v1/usage", review=review["id"])["calls"]
-    assert calls and {call["status"] for call in calls} <= {"failed", "unknown"}
+    before = len([r for r in lab.control("requests") if "/anthropic/" in r["url"]])
+    assert "authorization_removed" in rules(change(person(), 102, "backend"))
+    after = len([r for r in lab.control("requests") if "/anthropic/" in r["url"]])
+    assert before == after
 
 
 def test_a_lost_database_is_reported_and_recovered_from(lab, person):
@@ -417,49 +377,23 @@ def test_a_lost_database_is_reported_and_recovered_from(lab, person):
         finally:
             docker("unpause", lab.container("mongo"))
         lab.ready()
-    assert alice.review("rules-only", 102)["state"] == "completed"
+    assert said(alice.question(WHY))[0] == STAFF
 
 
 # --- processes that stop --------------------------------------------------------------------
 
 
-def started(alice, review):
-    return lambda: alice.get("/v1/usage", review=review)["calls"]
-
-
-def test_a_running_review_can_be_cancelled(lab, person):
-    lab.control("fail", path="^/anthropic", delay=4)
+def test_a_worker_that_is_told_to_stop_hands_its_question_over(lab, person):
     alice = person()
-    review = alice.submit("backend", 102)
-    until(started(alice, review))
-    alice.ask("POST", f"/v1/reviews/{review}/cancel").raise_for_status()
-    assert alice.wait(review)["state"] == "cancelled"
-    assert alice.ask("POST", f"/v1/reviews/{review}/cancel").status_code == 409
-
-
-def test_a_worker_that_is_told_to_stop_hands_its_review_over(lab, person):
-    alice = person()
+    # It still reads, so no model was asked and nothing is paid for twice.
     lab.control("fail", path="^/gitlab", delay=1)
-    review = alice.submit("rules-only", 102)
-    until(lambda: alice.get(f"/v1/reviews/{review}")["state"] == "running")
+    question = alice.submit_question(WHY)
+    until(lambda: alice.get(f"/v1/questions/{question}")["state"] == "running")
     assert lab.stop("worker") == 0
     assert '"released"' in lab.log("worker")
     lab.control("recover")
     lab.start("worker")
-    assert alice.wait(review)["state"] == "completed"
-
-
-def test_a_crashed_worker_does_not_repeat_what_was_already_paid_for(lab, person):
-    lab.control("fail", path="^/anthropic", delay=3)
-    alice = person()
-    review = alice.submit("backend", 102)
-    until(started(alice, review))
-    lab.stop("worker", kill=True)
-    lab.control("recover")
-    lab.start("worker")
-    ended = alice.wait(review)
-    assert ended["state"] == "interrupted" and ended["result"] is None
-    assert alice.review("backend", 102)["state"] == "completed"
+    assert said(alice.wait(question))[0] == STAFF
 
 
 def test_two_workers_share_the_queue(lab, person):
@@ -467,21 +401,11 @@ def test_two_workers_share_the_queue(lab, person):
     lab.start("worker-2")
     until(lambda: "the worker is starting" in lab.log("worker-2"))
     try:
-        reviews = [alice.submit("rules-only", change) for change in range(101, 107)]
-        assert {alice.wait(review)["state"] for review in reviews} == {"completed"}
+        questions = [alice.submit_question(WHY) for _ in range(6)]
+        assert {alice.wait(question)["state"] for question in questions} == {"completed"}
+        assert any(question in lab.log("worker-2") for question in questions)
     finally:
         assert lab.stop("worker-2") == 0
-
-
-def test_the_api_can_restart_without_anybody_signing_in_again(lab, person):
-    alice = person()
-    review = alice.review("rules-only", 102)
-    began = time.monotonic()
-    assert lab.stop("api") == 0
-    assert time.monotonic() - began < 10, "an idle client must not hold up a restart"
-    lab.start("api")
-    lab.ready()
-    assert alice.get(f"/v1/reviews/{review['id']}")["result"]["findings"]
 
 
 def test_services_cannot_start_as_the_owner_of_the_database(lab):
@@ -501,23 +425,18 @@ def test_services_cannot_start_as_the_owner_of_the_database(lab):
 
 def test_nothing_private_left_through_models_or_logs(lab, person):
     """Runs last, and looks at everything the journeys above have caused."""
-    person().review("backend", 102)
+    person().question(WHY)
     asked = lab.control("requests")
     models = [r for r in asked if "/anthropic/" in r["url"]]
-    names = ("OrdersController", "customerId", "storefront", "SHOP-", "shop/orders", "alice")
+    assert models
     people = ("Varga", "Kovács", "Feld", "Raman", "ilona@", "Bob Hale")
-    kinds = set()
     for request in models:
-        told = json.loads(json.loads(request["body"])["messages"][0]["content"])
-        kinds.add("question" in told)
-        # Reviews hide what code is called. Questions are about it, and hide only people.
-        hidden = people if "question" in told else names
         text = json.dumps(json.loads(request["body"]), ensure_ascii=False)
-        for value in (*CANARIES.values(), *hidden):
+        for value in (*CANARIES.values(), *people):
             assert value not in text, value
         assert "sim-operator" in json.dumps(request["headers"])
-    assert kinds == {True, False}
-    secrets = [*CANARIES.values(), *names[:3], "sim-", *lab.passwords.values()]
+    code = ("OrdersController", "customerId", "storefront")
+    secrets = [*CANARIES.values(), *people, *code, "sim-", *lab.passwords.values()]
     for name in ("api", "worker"):
         log = lab.log(name)
         assert len(log.splitlines()) > 3

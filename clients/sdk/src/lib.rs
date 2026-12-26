@@ -18,7 +18,7 @@ pub mod text;
 pub mod tokens;
 pub mod typed;
 
-pub use client::{Client, ReviewName};
+pub use client::{Client, QuestionName};
 pub use error::{Error, Kind, Result};
 pub use server::Server;
 pub use sign_in::{Prompt, Stop};

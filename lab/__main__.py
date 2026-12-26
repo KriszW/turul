@@ -31,7 +31,9 @@ In another terminal, from the repository:
   {set}TURUL_CA_FILE={quote}{ca}{quote}
   turul login
   turul accounts link
-  turul review 102 --profile backend
+  turul ask "Why may only staff cancel an order?" --profile company
+  turul impact 102 --profile company
+  turul
 
 Linking asks alice to agree once for each system, and to type three credentials:
 
@@ -39,8 +41,9 @@ Linking asks alice to agree once for each system, and to type three credentials:
   personal    {model}
   suppliers   {user}, {password}
 
-'python -m lab check' links everything for alice and reviews three changes, so that only
-the sign-in is left. Changes to try in 'backend': 101 to 106.
+'python -m lab check' links everything for alice and tries every profile, so that only the
+sign-in is left. The questions that the simulated model can answer are in lab/questions.yaml.
+Changes to try: 101 to 106 in orders, and 7 in shipping.
 """
 
 CONTROLS = """
@@ -56,6 +59,14 @@ live token_lifetime=60          give new sign-ins fewer seconds
 requests path=^/anthropic       print what the systems were asked
 reset                           go back to the start, which also ends every sign-in
 """
+
+
+CHECKS = (
+    ("company", "Why may only staff cancel an order?"),
+    ("backend", "What breaks when change 101 is deployed?"),
+    ("operations", "Is anything broken in production right now?"),
+    ("frontend", "How does the storefront place an order?"),
+)
 
 
 def _introduce(lab: Environment) -> str:
@@ -181,25 +192,29 @@ def _clone(options: argparse.Namespace) -> None:
 
 
 def _check(options: argparse.Namespace) -> None:
-    """The main journey, once per profile, against the running lab."""
+    """Ask something in every profile of the running lab, and check a change without a model."""
     lab = _running(options)
     alice = Person("alice", lab.api, lab.verify).sign_in()
     print(f"signed in as {alice.get('/v1/me')['subject']}")
     print(f"linked: {', '.join(alice.link()) or 'nothing was missing'}")
     failed = False
-    for profile, change in (("rules-only", 101), ("backend", 105), ("operations", 104)):
-        review = alice.review(profile, change)
-        if review["state"] != "completed" or not review["result"]["findings"]:
-            print(f"FAILED {profile} {change}: {review['state']}, {review['failure']}")
+    for profile, question in CHECKS:
+        done = alice.question(question, profile)
+        print(f"\n{profile}: {question}")
+        if done["state"] != "completed" or not done["answer"]["statements"]:
+            print(f"  FAILED: {done['state']}, {done['failure']}")
             failed = True
             continue
-        context = alice.get(f"/v1/reviews/{review['id']}/context")
-        print(f"\n{profile}, change {change}: {review['title']}")
-        for finding in review["result"]["findings"]:
-            print(f"  {finding['severity']:8} {finding['confidence']:6} {finding['title']}")
-        for signal_ in review["result"]["signals"]:
-            print(f"  signal          {signal_['title']}")
-        print(f"  {len(context['facts'])} context facts, {len(context['gaps'])} gaps")
+        answer = done["answer"]
+        for statement in answer["statements"]:
+            print(f"  {statement['text']}")
+        print(f"  {len(answer['citations'])} citations, {len(answer['gaps'])} gaps")
+    found = alice.look("impact", "rules-only", reference="change 101")
+    print("\nrules-only: what change 101 breaks")
+    broken = [item for item in found["items"] if item["kind"] == "impact"]
+    for item in broken:
+        print(f"  {item['title']}")
+    failed = failed or not broken
     if failed:
         raise LabError("the check failed")
     print("\nThe lab works.")
@@ -216,7 +231,7 @@ def main() -> int:
     for name, run, text in (
         ("down", _down, "stop everything and forget it"),
         ("status", _status, "show whether it is running and how to use it"),
-        ("check", _check, "sign in, link accounts and review three changes"),
+        ("check", _check, "sign in, link accounts, ask questions and check a change"),
     ):
         commands.add_parser(name, help=text).set_defaults(run=run)
     copy = commands.add_parser("clone", help="make a Git checkout of a synthetic repository")

@@ -115,11 +115,9 @@ SERVICES = (
 )
 MODES = (
     "careful",
-    "dissent",
-    "unsure",
-    "refute",
     "uncited",
-    "ungrounded",
+    "obedient",
+    "endless",
     "malformed",
     "refuse",
     "cut-off",

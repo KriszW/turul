@@ -510,9 +510,25 @@ impl App {
                         .first()
                         .map(|profile| profile.name.raw().to_owned());
                     app.form.profile = first.unwrap_or_default();
+                    // What was said about the profile before is no longer true.
+                    app.form.error = None;
+                    app.finder.error = None;
                 }
             },
         );
+    }
+
+    /// Why no profile is chosen. The first one is as soon as the profiles are there, but a
+    /// person can be faster than the server.
+    fn no_profile(&self) -> Option<Error> {
+        let profiles = &self.profiles;
+        self.form.profile.is_empty().then(|| match &profiles.error {
+            _ if profiles.loading => {
+                Error::unavailable("your profiles are still being read; try again in a moment")
+            }
+            Some(error) => error.clone(),
+            None => Error::new(Kind::Denied, "denied", "you may not use any profile"),
+        })
     }
 
     pub fn refresh_accounts(&mut self) {

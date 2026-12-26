@@ -15,16 +15,14 @@ from lab.simulator import Simulator
 from lab.simulator.__main__ import Handler, Server
 from lab.simulator.imap import listen
 from tests.conftest import basic
-from tests.models import KEY, settings
-from tests.test_rules import shop
+from tests.models import KEY, settings, told
+from turul.ask.step import Step
 from turul.errors import Invalid, Unavailable
 from turul.inference import Rejected
 from turul.inference.claude import ClaudeAdapter
 from turul.inference.copilot import CopilotAdapter
-from turul.privacy import ReviewAnswer
 from turul.providers.imap import Imap
 from turul.providers.sdk import ProviderEnv, Transport
-from turul.review.evidence import Notebook
 from turul.settings import Settings
 from turul.web import connect, http_client, tls
 from turul.workspace import ModelFile
@@ -121,11 +119,9 @@ def mailbox(way_out, tmp_path):
 
 
 def ask(way_out, adapter, sdk):
-    compared = shop("orders", orders=102)
-    dossier = Notebook(compared).plan(compared.candidates([]))["security"][0]
     definition = ModelFile(sdk=sdk, model="claude-sonnet-5", endpoint=f"{URL}/anthropic")
     configured = settings(proxy=way_out.url, ca_file=way_out.ca)
-    return adapter(configured, definition, KEY).complete("Review.", dossier.text, ReviewAnswer)
+    return adapter(configured, definition, KEY).complete("Answer.", told().text, Step)
 
 
 def test_providers_are_asked_through_the_proxy(way_out):

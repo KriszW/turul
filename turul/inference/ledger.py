@@ -1,4 +1,4 @@
-"""Records what each model call used. It observes reviews and never changes them."""
+"""Records what each model call used. It observes answers and never changes them."""
 
 from __future__ import annotations
 
@@ -43,19 +43,19 @@ class Entry:
 
 class Ledger:
     def __init__(
-        self, database: Database | None, owner: str, review: UUID, models: dict[str, ModelFile]
+        self, database: Database | None, owner: str, question: UUID, models: dict[str, ModelFile]
     ):
         self._database = database
         self._owner = owner
-        self._review = review
+        self._question = question
         self._models = models
-        # False once anything about this review's usage could not be recorded.
+        # False once anything about the usage of this question could not be recorded.
         self.complete = True
 
     def start(self, phase: str, name: str, adapter: ModelAdapter) -> Entry:
         entry = Entry(self, name)
         self._observe(
-            "start_call", entry.id, self._owner, self._review, phase, adapter.sdk, adapter.model
+            "start_call", entry.id, self._owner, self._question, phase, adapter.sdk, adapter.model
         )
         return entry
 

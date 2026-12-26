@@ -7,18 +7,18 @@ use std::time::Duration;
 use serde::Serialize;
 use turul_sdk::describe::{GAPS, NOT_KNOWN, count, has_tokens, short, when};
 use turul_sdk::error::Result;
-use turul_sdk::models::{Answer, NameReport, Question, ReviewState, Shown};
+use turul_sdk::models::{Answer, JobState, NameReport, Question, Shown};
 use turul_sdk::requests::{MAX_QUESTION, NewLookup, NewQuestion};
-use turul_sdk::{Client, Error, Kind, ReviewName, Stop, Text};
+use turul_sdk::{Client, Error, QuestionName, Stop, Text};
 use uuid::Uuid;
 
 use crate::accounts::only_profile;
 use crate::args::{AnswerArguments, AskArguments};
 use crate::output::{BOLD, DIM, Progress, indented, note, print, print_json, section, table};
-use crate::reviews::FAILED;
 
 /// An answer exists, but this person cannot see it now.
 const WITHHELD: u8 = 4;
+const FAILED: u8 = 6;
 
 // --- asking ----------------------------------------------------------------------------
 
@@ -89,8 +89,8 @@ fn wait(client: &Client, id: Uuid, limit: Option<Duration>, json: bool) -> Resul
 /// How the command ends. An answer that cannot be seen never counts as one.
 fn judge(question: &Question, waited: bool) -> u8 {
     match question.state {
-        ReviewState::Completed if question.answer.is_none() => WITHHELD,
-        ReviewState::Completed => 0,
+        JobState::Completed if question.answer.is_none() => WITHHELD,
+        JobState::Completed => 0,
         state if waited && state.is_final() => FAILED,
         _ => 0,
     }
@@ -285,7 +285,7 @@ pub fn list_of(shown: &[Shown]) -> String {
 }
 
 /// One request to the model, or the last one, which has everything.
-pub fn sent(client: &Client, name: &ReviewName, step: Option<u64>, json: bool) -> Result<()> {
+pub fn sent(client: &Client, name: &QuestionName, step: Option<u64>, json: bool) -> Result<()> {
     let id = client.find_question(name)?;
     let mut report = client.sent(id, step.unwrap_or(1))?;
     if step.is_none() && report.steps > 1 {
@@ -305,61 +305,13 @@ pub fn sent(client: &Client, name: &ReviewName, step: Option<u64>, json: bool) -
     Ok(())
 }
 
-// --- questions and reviews -------------------------------------------------------------
+// --- stopping --------------------------------------------------------------------------
 
-/// Something that a worker does.
-#[derive(Clone, Copy)]
-pub enum Job {
-    Question(Uuid),
-    Review(Uuid),
-}
-
-impl Job {
-    /// A question if there is one with this name, or else a review.
-    pub fn find(client: &Client, name: &ReviewName) -> Result<Self> {
-        if *name == ReviewName::Latest {
-            let question = client
-                .questions(1, None, None)?
-                .questions
-                .into_iter()
-                .next();
-            let review = client.reviews(1, None)?.reviews.into_iter().next();
-            return match (question, review) {
-                (Some(question), Some(review)) if review.created_at > question.created_at => {
-                    Ok(Self::Review(review.id))
-                }
-                (Some(question), _) => Ok(Self::Question(question.id)),
-                (None, Some(review)) => Ok(Self::Review(review.id)),
-                (None, None) => Err(Error::new(
-                    Kind::NotFound,
-                    "not_found",
-                    "there is no question and no review",
-                )),
-            };
-        }
-        let question = client.find_question(name);
-        match question.and_then(|id| client.question(id)) {
-            Ok(question) => Ok(Self::Question(question.id)),
-            Err(error) if error.kind == Kind::NotFound => client.find(name).map(Self::Review),
-            Err(error) => Err(error),
-        }
-    }
-
-    pub fn id(self) -> Uuid {
-        match self {
-            Self::Question(id) | Self::Review(id) => id,
-        }
-    }
-}
-
-pub fn cancel(client: &Client, name: &ReviewName, json: bool) -> Result<()> {
-    let job = Job::find(client, name)?;
-    let what = match job {
-        Job::Question(id) => client.cancel_question(id).map(|()| "Question")?,
-        Job::Review(id) => client.cancel(id).map(|()| "Review")?,
-    };
+pub fn cancel(client: &Client, name: &QuestionName, json: bool) -> Result<()> {
+    let id = client.find_question(name)?;
+    client.cancel_question(id)?;
     if json {
-        return print_json(&serde_json::json!({ "id": job.id(), "cancelled": true }));
+        return print_json(&serde_json::json!({ "id": id, "cancelled": true }));
     }
-    print(&format!("{what} {} has been cancelled.\n", short(job.id())))
+    print(&format!("Question {} has been cancelled.\n", short(id)))
 }

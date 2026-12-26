@@ -14,13 +14,13 @@ def line(name, message, *arguments, error=None, **extra):
 
 
 def test_only_listed_fields_are_written():
-    found = line("turul.worker", "review finished", job="r1", token="secret", body="class X")
-    assert found["message"] == "review finished" and found["job"] == "r1"
+    found = line("turul.worker", "question finished", job="r1", token="secret", body="class X")
+    assert found["message"] == "question finished" and found["job"] == "r1"
     assert set(found) == {"time", "level", "logger", "message", "job"}
 
 
 def test_library_messages_are_withheld():
-    found = line("httpx", "GET https://host/?token=%s", "secret", review="secret")
+    found = line("httpx", "GET https://host/?token=%s", "secret", question="secret")
     assert "secret" not in json.dumps(found) and found["logger"] == "httpx"
 
 

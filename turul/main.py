@@ -268,7 +268,7 @@ def _forget(options: argparse.Namespace) -> None:
         accounts, jobs = database.forget(person.owner)
     finally:
         database.close()
-    print(f"removed {accounts} linked accounts and {jobs} questions and reviews")
+    print(f"removed {accounts} linked accounts and {jobs} questions")
 
 
 def _new_key(options: argparse.Namespace) -> None:
@@ -312,15 +312,13 @@ def parser() -> argparse.ArgumentParser:
         help="a TLS gateway is the only way to reach this port",
     )
     api.set_defaults(run=_api)
-    worker = commands.add_parser("worker", help="answer questions and carry out reviews")
+    worker = commands.add_parser("worker", help="answer the questions that people ask")
     worker.set_defaults(run=_worker)
     prepare = commands.add_parser("migrate", help="prepare the databases, as an administrator")
     prepare.set_defaults(run=_migrate)
     check = commands.add_parser("check", help="check the configuration without using it")
     check.set_defaults(run=_check)
-    forget = commands.add_parser(
-        "forget", help="remove a person's linked accounts, questions and reviews"
-    )
+    forget = commands.add_parser("forget", help="remove a person's linked accounts and questions")
     forget.add_argument("subject", help="the person's subject, as in the grants")
     forget.set_defaults(run=_forget)
     key = commands.add_parser("new-key", help="create or rotate the key for linked accounts")

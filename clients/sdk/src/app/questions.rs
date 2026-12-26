@@ -9,8 +9,7 @@ use crate::Client;
 use crate::describe::{count, has_tokens, short};
 use crate::error::Error;
 use crate::models::{
-    Answer, NameReport, Question, QuestionSummary, ReviewState, SentReport, ShownReport,
-    UsageReport,
+    Answer, JobState, NameReport, Question, QuestionSummary, SentReport, ShownReport, UsageReport,
 };
 use crate::text::Text;
 
@@ -146,8 +145,8 @@ impl Open {
 
 /// What the list of questions says about unfinished ones.
 pub fn unfinished(rows: &[QuestionSummary]) -> Option<String> {
-    let running = rows.iter().filter(|row| row.state == ReviewState::Running);
-    let queued = rows.iter().filter(|row| row.state == ReviewState::Queued);
+    let running = rows.iter().filter(|row| row.state == JobState::Running);
+    let queued = rows.iter().filter(|row| row.state == JobState::Queued);
     match (running.count(), queued.count()) {
         (0, 0) => None,
         (running, 0) => Some(format!("{} running", count(running as u64, "question"))),
@@ -210,6 +209,12 @@ impl App {
     }
 
     fn send(&mut self, from: Option<Uuid>) {
+        if from.is_none()
+            && let Some(error) = self.no_profile()
+        {
+            self.form.error = Some(error);
+            return;
+        }
         let Some(form) = self.field(from).filter(|form| !form.sending) else {
             return;
         };

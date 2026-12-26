@@ -16,12 +16,8 @@ from turul.contracts import (
     Answer,
     BearerCredential,
     Citation,
-    Coverage,
-    Pin,
+    JobState,
     QuestionRequest,
-    ReviewRequest,
-    ReviewResult,
-    ReviewState,
     Statement,
 )
 from turul.errors import Conflict, Denied, Expired, Invalid, NotFound, Refused, Unavailable
@@ -33,22 +29,7 @@ from turul.workspace import SignInFile
 
 pytestmark = needs_databases
 LEASE = timedelta(seconds=60)
-REQUEST = ReviewRequest.model_validate({"profile": "backend", "selection": {"change": 101}})
-EMPTY = ReviewResult(
-    findings=[],
-    dismissed=[],
-    signals=[],
-    coverage=Coverage(sources=[], passes=[], unresolved_calls=0, context_gaps=[], limitations=[]),
-    stats={
-        "files": 0,
-        "entities_added": 0,
-        "entities_removed": 0,
-        "entities_changed": 0,
-        "links_checked": 0,
-    },
-    usage_complete=True,
-)
-
+WHO = "Who may cancel an order?"
 ANSWER = Answer(
     statements=[Statement(text="Only staff may cancel.", evidence=["e1"])],
     citations=[Citation(id="e1", kind="ticket", source="tickets", title="Cancel", place="SHOP-12")],
@@ -57,58 +38,69 @@ ANSWER = Answer(
     shown=4,
     model="claude",
     usage_complete=True,
-    asked="Who may cancel an order?",
+    asked=WHO,
 )
 
 
-def submit(database, owner="alice", **kwargs):
-    return database.submit(owner, {"subject": owner}, REQUEST, "Change 101", "rev", **kwargs)
+def submit(database, text=WHO, owner="alice", **values):
+    request = QuestionRequest(profile="company", question=text)
+    return database.submit(owner, {"subject": owner}, request, "rev", **values)
 
 
-def test_a_review_is_claimed_pinned_and_published_once(database):
-    review = submit(database)
+def test_an_answer_is_published_once_with_what_it_was_derived_from(database):
+    question = submit(database)
     claim = database.claim(LEASE)
-    assert claim.id == review and claim.identity == {"subject": "alice"}
+    assert claim.id == question and claim.identity == {"subject": "alice"}
     assert database.claim(LEASE) is None
-    pins = [Pin(source="orders", base="a", head="b", role="primary")]
-    database.pin(claim, pins, "Rename", {"orders": "binding"})
-    assert database.contributors("alice", [review]) == {review: {"orders": "binding"}}
-    assert database.contributors("bob", [review]) == {}
-    assert database.finish(claim, ReviewState.completed, EMPTY)
-    assert not database.finish(claim, ReviewState.failed, failure="late")
-    done = database.get("alice", review)
-    assert (done.state, done.title, done.findings) == ("completed", "Rename", 0)
-    assert done.pins[0].head == "b" and done.result == EMPTY
-    assert database.artifact("alice", review) == claim.token
+    database.report(claim, "search: order cancel", {"orders": "binding"})
+    waiting = database.question("alice", question)
+    assert (waiting.state, waiting.progress) == ("running", "search: order cancel")
+    assert database.contributors("alice", [question]) == {question: {"orders": "binding"}}
+    assert database.contributors("bob", [question]) == {}
+
+    assert database.finish(claim, JobState.completed, ANSWER)
+    assert not database.finish(claim, JobState.failed, failure="late")
+    done = database.question("alice", question)
+    assert (done.state, done.progress, done.statements) == ("completed", "", 1)
+    assert (done.title, done.answer) == (WHO, ANSWER)
+    assert database.artifact("alice", question) == claim.token
     with pytest.raises(NotFound):
-        database.artifact("bob", review)
+        database.artifact("bob", question)
+    database.report(claim, "too late", {})
+    assert database.contributors("alice", [question]) == {question: {"orders": "binding"}}
 
 
-def test_a_review_without_a_result_names_no_artifact(database):
-    review = submit(database)
+def test_a_question_without_an_answer_names_no_artifact(database):
+    question = submit(database)
     with pytest.raises(Conflict):
-        database.artifact("alice", review)
-    database.finish(database.claim(LEASE), ReviewState.failed, failure="no")
+        database.artifact("alice", question)
+    database.finish(database.claim(LEASE), JobState.failed, failure="no")
     with pytest.raises(Conflict):
-        database.artifact("alice", review)
+        database.artifact("alice", question)
 
 
-def test_reviews_are_invisible_to_other_owners(database):
-    review = submit(database)
+def test_questions_are_invisible_to_other_owners(database):
+    question = submit(database)
     with pytest.raises(NotFound):
-        database.get("bob", review)
+        database.question("bob", question)
     with pytest.raises(NotFound):
-        database.cancel("bob", review)
-    assert database.list("bob", 10) == []
+        database.cancel("bob", question)
+    assert database.questions("bob", 10) == []
 
 
-def test_repeated_submissions_return_the_same_review(database):
+def test_repeated_submissions_return_the_same_question(database):
     first = submit(database, submission="key-1")
     assert submit(database, submission="key-1") == first
     assert submit(database, owner="bob", submission="key-1") != first
-    other = REQUEST.model_copy(update={"profile": "frontend"})
     with pytest.raises(Conflict):
-        database.submit("alice", {}, other, "", "rev", "key-1")
+        submit(database, "What is broken now?", submission="key-1")
+
+
+def test_a_long_question_has_a_short_title(database):
+    asked = "Why?" * 1000
+    question = submit(database, asked)
+    assert len(database.question("alice", question).title) == 300
+    assert database.claim(LEASE).request.question == asked
 
 
 def test_one_person_cannot_fill_the_queue(database):
@@ -119,7 +111,7 @@ def test_one_person_cannot_fill_the_queue(database):
         with pytest.raises(Conflict) as refused:
             submit(database, submission=key)
         assert refused.value.code == "too_many_jobs"
-    assert len(database.list("alice", 100)) == MAX_ACTIVE
+    assert len(database.questions("alice", 100)) == MAX_ACTIVE
     assert submit(database, submission="key-0") == first
     submit(database, owner="bob")
     database.cancel("alice", first)
@@ -127,7 +119,7 @@ def test_one_person_cannot_fill_the_queue(database):
     assert submit(database, submission="key-0") == first
 
 
-def test_two_workers_never_claim_the_same_review(database):
+def test_two_workers_never_claim_the_same_question(database):
     expected = {submit(database) for _ in range(12)}
     claimed, lock = [], threading.Lock()
 
@@ -142,24 +134,24 @@ def test_two_workers_never_claim_the_same_review(database):
     assert sorted(claimed) == sorted(expected)
 
 
-def test_an_abandoned_review_is_retried_only_before_inference(database):
+def test_an_abandoned_question_is_retried_only_before_inference(database):
     safe = submit(database)
     first = database.claim(timedelta(seconds=-1))
     second = database.claim(LEASE)
     assert second.id == safe and second.token != first.token
     assert not database.renew(first, LEASE)
-    assert not database.finish(first, ReviewState.completed, EMPTY)
-    assert database.finish(second, ReviewState.completed, EMPTY)
+    assert not database.finish(first, JobState.completed, ANSWER)
+    assert database.finish(second, JobState.completed, ANSWER)
 
     paid = submit(database)
     claim = database.claim(timedelta(seconds=-1))
     assert database.mark_inference(claim)
     assert database.claim(LEASE) is None
-    stopped = database.get("alice", paid)
+    stopped = database.question("alice", paid)
     assert stopped.state == "interrupted" and "Submit again" in stopped.failure
 
 
-def test_a_worker_that_shuts_down_gives_its_review_back(database):
+def test_a_worker_that_shuts_down_gives_its_question_back(database):
     review = submit(database)
     for _ in range(5):
         claim = database.claim(LEASE)
@@ -169,20 +161,20 @@ def test_a_worker_that_shuts_down_gives_its_review_back(database):
     database.mark_inference(claim)
     database.release(claim)
     assert database.claim(LEASE) is None
-    assert database.get("alice", review).state == "interrupted"
+    assert database.question("alice", review).state == "interrupted"
 
 
 def test_a_job_is_cancelled_only_when_someone_asked(database):
     submit(database)
     claim = database.claim(LEASE)
-    assert not database.finish(claim, ReviewState.cancelled)
-    assert database.finish(claim, ReviewState.failed, failure="stopped")
+    assert not database.finish(claim, JobState.cancelled)
+    assert database.finish(claim, JobState.failed, failure="stopped")
 
 
 def test_the_requesters_identity_is_dropped_once_it_is_no_longer_needed(database, postgres):
     submit(database)
     waiting = submit(database)
-    database.finish(database.claim(LEASE), ReviewState.failed, failure="stopped")
+    database.finish(database.claim(LEASE), JobState.failed, failure="stopped")
     database.purge()
     with psycopg.connect(postgres) as connection:
         rows = connection.execute("select job_id from principals").fetchall()
@@ -202,18 +194,18 @@ def test_accounts_that_can_never_work_again_are_removed(database):
     assert database.accounts("alice").keys() == {"lasting", "expired-today", "renewable"}
 
 
-def test_a_review_that_keeps_crashing_workers_is_given_up(database):
+def test_a_question_that_keeps_crashing_workers_is_given_up(database):
     review = submit(database)
     for _ in range(3):
         assert database.claim(timedelta(seconds=-1)).id == review
     assert database.claim(LEASE) is None
-    assert database.get("alice", review).state == "failed"
+    assert database.question("alice", review).state == "failed"
 
 
-def test_cancelling_stops_queued_and_running_reviews(database):
+def test_cancelling_stops_queued_and_running_questions(database):
     queued = submit(database)
     database.cancel("alice", queued)
-    assert database.get("alice", queued).state == "cancelled"
+    assert database.question("alice", queued).state == "cancelled"
     assert database.claim(LEASE) is None
     with pytest.raises(Conflict):
         database.cancel("alice", queued)
@@ -223,85 +215,42 @@ def test_cancelling_stops_queued_and_running_reviews(database):
     database.cancel("alice", claim.id)
     assert not database.renew(claim, LEASE)
     assert not database.mark_inference(claim)
-    assert not database.finish(claim, ReviewState.completed, EMPTY)
-    assert database.finish(claim, ReviewState.cancelled)
+    assert not database.finish(claim, JobState.completed, ANSWER)
+    assert database.finish(claim, JobState.cancelled)
 
 
 def test_history_pages_without_gaps_or_repeats(database):
     expected = [submit(database) for _ in range(5)][::-1]
     seen, before = [], None
-    while page := database.list("alice", 2, before):
+    while page := database.questions("alice", 2, before):
         seen += [item.id for item in page]
         before = (page[-1].created_at, page[-1].id)
     assert seen == expected
 
 
-def ask(database, text="Who may cancel an order?", owner="alice", **values):
-    request = QuestionRequest(profile="company", question=text)
-    return database.submit(owner, {"subject": owner}, request, text, "rev", **values)
-
-
-def test_questions_are_jobs_of_their_own_kind(database):
-    review, question = submit(database), ask(database)
-    assert [item.id for item in database.list("alice", 10)] == [review]
-    assert [item.id for item in database.questions("alice", 10)] == [question]
-    for wrong in (
-        lambda: database.get("alice", question),
-        lambda: database.question("alice", review),
-        lambda: database.question("bob", question),
-        lambda: database.cancel("alice", question),
-        lambda: database.cancel("alice", review, "question"),
-        lambda: database.artifact("alice", question),
-    ):
-        with pytest.raises(NotFound):
-            wrong()
-    claims = [database.claim(LEASE), database.claim(LEASE)]
-    assert [(claim.kind, type(claim.request)) for claim in claims] == [
-        ("review", ReviewRequest),
-        ("question", QuestionRequest),
-    ]
-
-
 def test_nobody_waits_for_all_the_questions_of_somebody_else(database):
-    many = [ask(database) for _ in range(3)]
-    one = ask(database, owner="bob")
+    many = [submit(database) for _ in range(3)]
+    one = submit(database, owner="bob")
     order = [database.claim(LEASE).id for _ in range(4)]
     # Whoever has the fewest running is next, and the oldest question among equals.
     assert order == [many[0], one, many[1], many[2]]
 
 
-def test_an_answer_is_published_with_what_it_was_derived_from(database):
-    question = ask(database)
-    claim = database.claim(LEASE)
-    database.report(claim, "search: order cancel", {"orders": "binding"})
-    waiting = database.question("alice", question)
-    assert (waiting.state, waiting.progress) == ("running", "search: order cancel")
-    assert database.contributors("alice", [question]) == {question: {"orders": "binding"}}
-
-    assert database.finish(claim, ReviewState.completed, ANSWER)
-    done = database.question("alice", question)
-    assert (done.state, done.progress, done.statements) == ("completed", "", 1)
-    assert done.answer == ANSWER
-    assert database.artifact("alice", question, "question") == claim.token
-    database.report(claim, "too late", {})
-    assert database.contributors("alice", [question]) == {question: {"orders": "binding"}}
-
-
 def test_null_characters_never_reach_the_database(database):
     with pytest.raises(Invalid, match="null character"):
-        ask(database, "Who may\0cancel?")
+        submit(database, "Who may\0cancel?")
     assert database.questions("alice", 10) == []
     # An answer is worth keeping whatever a model or a source wrote.
-    question = ask(database)
+    question = submit(database)
     said = Statement(text="Only\0staff.", evidence=["e1"])
     answer = ANSWER.model_copy(update={"statements": [said]})
-    assert database.finish(database.claim(LEASE), ReviewState.completed, answer)
+    assert database.finish(database.claim(LEASE), JobState.completed, answer)
     assert database.question("alice", question).answer.statements[0].text == "Only\ufffdstaff."
 
 
 def test_a_conversation_is_all_questions_since_its_first(database):
-    first, other = ask(database), ask(database, "What is broken now?")
-    later = [ask(database, f"And then {n}?", conversation=first) for n in range(2)]
+    first, other = submit(database), submit(database, "What is broken now?")
+    later = [submit(database, f"And then {n}?", conversation=first) for n in range(2)]
     assert database.question("alice", first).conversation == first
     assert [item.id for item in database.questions("alice", 10, None, first)] == [
         *later[::-1],
@@ -312,54 +261,57 @@ def test_a_conversation_is_all_questions_since_its_first(database):
     assert database.questions("bob", 10, None, first) == []
 
 
-def test_a_submission_key_belongs_to_one_kind_of_job(database):
-    submit(database, submission="key-1")
-    with pytest.raises(Conflict):
-        ask(database, submission="key-1")
-    assert ask(database, submission="key-2") == ask(database, submission="key-2")
-
-
-def test_a_database_of_the_version_before_questions_keeps_its_reviews(empty_postgres):
+def test_reviews_of_an_older_version_are_removed_and_questions_and_usage_stay(empty_postgres):
+    """From the version that knew both kinds. Its reviews cannot be read any more."""
+    review, asked = uuid4(), uuid4()
     with psycopg.connect(empty_postgres) as connection:
         connection.execute("create table schema_version (version integer not null)")
-        for number, statements in enumerate(MIGRATIONS[:2], 1):
+        for number, statements in enumerate(MIGRATIONS[:3], 1):
             connection.execute(statements)
             connection.execute("insert into schema_version values (%s)", (number,))
-        review, call = uuid4(), uuid4()
-        connection.execute(
-            """insert into reviews (id, owner, profile, title, state, request, workspace_revision,
-                 result, findings, expires_at)
-               values (%s, 'alice', 'backend', 'Change 101', 'completed', %s, 'rev', %s, 0,
-                 now() + interval '1 day')""",
-            (review, REQUEST.model_dump_json(), EMPTY.model_dump_json()),
-        )
-        connection.execute(
-            """insert into calls (id, owner, review_id, phase, sdk, model)
-               values (%s, 'alice', %s, 'review', 'anthropic', 'm')""",
-            (call, review),
-        )
+        request = QuestionRequest(profile="company", question=WHO).model_dump_json()
+        for job, kind, conversation, body, result in (
+            (review, "review", None, '{"selection": {"change": 101}}', '{"findings": []}'),
+            (asked, "question", asked, request, ANSWER.model_dump_json()),
+        ):
+            connection.execute(
+                """insert into jobs (id, owner, kind, conversation, profile, title, state,
+                     request, workspace_revision, result, found, expires_at)
+                   values (%s, 'alice', %s, %s, 'company', %s, 'completed', %s, 'rev', %s, 1,
+                     now() + interval '1 day')""",
+                (job, kind, conversation, WHO, body, result),
+            )
+            connection.execute("insert into principals values (%s, '{}')", (job,))
+            connection.execute(
+                """insert into calls (id, owner, job_id, phase, sdk, model)
+                   values (%s, 'alice', %s, 'ask', 'anthropic', 'm')""",
+                (uuid4(), job),
+            )
     migrate(empty_postgres)
     database = Database(empty_postgres).open()
     try:
         database.check()
-        kept = database.get("alice", review)
-        assert (kept.title, kept.findings, kept.result) == ("Change 101", 0, EMPTY)
-        assert [row.review_id for row in database.usage("alice", review, 5)] == [review]
-        assert database.questions("alice", 5) == []
-        assert database.question("alice", ask(database)).state == "queued"
+        [kept] = database.questions("alice", 5)
+        assert (kept.id, kept.title, kept.statements) == (asked, WHO, 1)
+        assert database.question("alice", asked).answer == ANSWER
+        with pytest.raises(NotFound):
+            database.question("alice", review)
+        # What was spent is never forgotten.
+        assert [row.question_id for row in database.usage("alice", review, 5)] == [review]
+        assert database.question("alice", submit(database)).state == "queued"
     finally:
         database.close()
 
 
 def test_usage_is_settled_once_and_unknown_stays_unknown(database):
-    review, known, unknown = uuid4(), uuid4(), uuid4()
+    question, known, unknown = uuid4(), uuid4(), uuid4()
     for call in (known, unknown, known):
-        database.start_call(call, "alice", review, "review:security", "anthropic", "m")
+        database.start_call(call, "alice", question, "ask:1", "anthropic", "m")
     usage = {"input_tokens": 10, "output_tokens": 5, "cache_read_tokens": 0, "estimated_usd": 0.5}
     database.finish_call(known, "completed", usage)
     database.finish_call(known, "completed", usage | {"input_tokens": 999})
     database.finish_call(unknown, "unknown", {})
-    rows = {row.call_id: row for row in database.usage("alice", review, 10)}
+    rows = {row.call_id: row for row in database.usage("alice", question, 10)}
     assert rows[known].input_tokens == 10 and rows[known].cache_write_tokens is None
     assert rows[unknown].input_tokens is None and rows[unknown].estimated_usd is None
     (total,) = database.usage_totals("alice", None)
@@ -385,7 +337,7 @@ def test_the_runtime_role_cannot_change_the_schema(postgres):
         database.heartbeat("w1", "new")
         assert database.workers_alive(LEASE, "new")
         call = uuid4()
-        database.start_call(call, "alice", uuid4(), "review", "anthropic", "m")
+        database.start_call(call, "alice", uuid4(), "ask:1", "anthropic", "m")
         database.finish_call(call, "completed", {"input_tokens": 3})
         assert database.usage("alice", None, 1)[0].input_tokens == 3
     finally:
@@ -459,14 +411,14 @@ def test_an_unmigrated_database_is_not_ready(empty_postgres):
 
 def test_artifacts_are_owner_scoped_and_hidden_until_complete(artifacts):
     artifact = uuid4()
-    nodes = [{"id": str(number)} for number in range(2500)]
+    items = [{"id": str(number)} for number in range(2500)]
     with pytest.raises(Expired):
-        artifacts.read("alice", artifact, "nodes")
-    artifacts.write("alice", artifact, {"nodes": nodes})
-    values, _ = artifacts.read("alice", artifact, "nodes")
-    assert values == nodes and artifacts.read("alice", artifact, "edges")[0] == []
+        artifacts.read("alice", artifact, "shown")
+    artifacts.write("alice", artifact, {"shown": items})
+    values, _ = artifacts.read("alice", artifact, "shown")
+    assert values == items and artifacts.read("alice", artifact, "sent")[0] == []
     with pytest.raises(Expired):
-        artifacts.read("bob", artifact, "nodes")
+        artifacts.read("bob", artifact, "shown")
 
 
 def test_an_interrupted_or_partly_expired_artifact_is_refused(artifacts, monkeypatch):
@@ -475,16 +427,16 @@ def test_an_interrupted_or_partly_expired_artifact_is_refused(artifacts, monkeyp
         type(artifacts._db.manifests), "replace_one", lambda *a, **k: (_ for _ in ()).throw(OSError)
     )
     with pytest.raises(OSError):
-        artifacts.write("alice", artifact, {"nodes": [{"id": "1"}]})
+        artifacts.write("alice", artifact, {"shown": [{"id": "1"}]})
     monkeypatch.undo()
     with pytest.raises(Expired):
-        artifacts.read("alice", artifact, "nodes")
+        artifacts.read("alice", artifact, "shown")
     artifact = uuid4()
-    artifacts.write("alice", artifact, {"nodes": [{"id": "2"}, {"id": "3"}]})
-    assert artifacts.read("alice", artifact, "nodes")[0] == [{"id": "2"}, {"id": "3"}]
-    artifacts._db.nodes.delete_one({"value.id": "3"})
+    artifacts.write("alice", artifact, {"shown": [{"id": "2"}, {"id": "3"}]})
+    assert artifacts.read("alice", artifact, "shown")[0] == [{"id": "2"}, {"id": "3"}]
+    artifacts._db.shown.delete_one({"value.id": "3"})
     with pytest.raises(Expired):
-        artifacts.read("alice", artifact, "nodes")
+        artifacts.read("alice", artifact, "shown")
 
 
 # --- accounts -----------------------------------------------------------------

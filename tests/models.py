@@ -12,6 +12,7 @@ from lab.simulator import Request, Simulator
 from turul.inference import Gateway, Ledger
 from turul.inference.claude import ClaudeAdapter
 from turul.inference.copilot import CopilotAdapter
+from turul.privacy import Payload, Shield
 from turul.settings import Settings
 from turul.workspace import ModelFile, Pricing
 
@@ -51,13 +52,29 @@ def copilot(sim: Simulator, key: str = KEY, **values) -> CopilotAdapter:
     return CopilotAdapter(settings(), model("copilot", **values), key, _handle(sim, httpx))
 
 
+def told() -> Payload:
+    """A small question with evidence, which the simulated model answers with a quotation."""
+    shield = Shield(names=["docs"])
+    evidence = {
+        "id": "e1",
+        "step": 1,
+        "kind": shield.clear("document"),
+        "source": "docs",
+        "title": shield.clear("How the ledger works"),
+        "place": shield.clear("docs/ledger.md"),
+        "text": shield.clear("The ledger keeps its journal in one table."),
+    }
+    question = shield.clear("Where does the ledger keep its journal?")
+    return shield.seal({"question": question, "steps_left": 7, "evidence": [evidence]})
+
+
 class Recorder:
     """Stands in for the usage tables."""
 
     def __init__(self):
         self.calls = {}
 
-    def start_call(self, call, owner, review, phase, sdk, name):
+    def start_call(self, call, owner, question, phase, sdk, name):
         self.calls[call] = {"phase": phase, "sdk": sdk, "model": name, "status": "started"}
 
     def finish_call(self, call, status, usage):

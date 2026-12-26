@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from contextlib import AbstractContextManager
 from datetime import datetime, timedelta
-from typing import Any, Literal
+from typing import Any
 from uuid import UUID, uuid4
 
 import psycopg
@@ -16,21 +16,14 @@ from psycopg_pool import ConnectionPool
 
 from ..contracts import (
     Answer,
-    Pin,
+    JobState,
     Question,
     QuestionRequest,
     QuestionSummary,
-    Review,
-    ReviewRequest,
-    ReviewResult,
-    ReviewState,
-    ReviewSummary,
     UsageRow,
     UsageTotal,
 )
 from ..errors import Conflict, Invalid, NotFound, Unavailable
-
-Kind = Literal["review", "question"]
 
 MIGRATIONS = [
     """
@@ -147,6 +140,12 @@ MIGRATIONS = [
     alter table principals rename column review_id to job_id;
     alter table calls rename column review_id to job_id;
     """,
+    """
+    delete from jobs where kind = 'review';
+    alter table jobs drop column kind;
+    alter table jobs drop column pins;
+    alter table jobs alter column conversation set not null;
+    """,
 ]
 # What one person can have waiting or running, so nobody can fill the queue alone.
 MAX_ACTIVE = 20
@@ -205,12 +204,6 @@ def migrate(dsn: str, runtime_role: str | None = None, runtime_password: str = "
                 connection.execute(statement)
 
 
-REQUESTS: dict[Kind, type[ReviewRequest] | type[QuestionRequest]] = {
-    "review": ReviewRequest,
-    "question": QuestionRequest,
-}
-
-
 def storable(value: Any) -> Any:
     """The same value without null characters, which PostgreSQL cannot store in any text."""
     if isinstance(value, str):
@@ -229,9 +222,8 @@ class Claim:
         self.id: UUID = row["id"]
         self.owner: str = row["owner"]
         self.token: UUID = row["claim"]
-        self.kind: Kind = row["kind"]
-        self.conversation: UUID | None = row["conversation"]
-        self.request = REQUESTS[self.kind].model_validate(row["request"])
+        self.conversation: UUID = row["conversation"]
+        self.request = QuestionRequest.model_validate(row["request"])
         self.workspace_revision: str = row["workspace_revision"]
         self.identity: dict[str, Any] = row["identity"]
 
@@ -290,18 +282,16 @@ class Database:
         self,
         owner: str,
         identity: dict[str, Any],
-        request: ReviewRequest | QuestionRequest,
-        title: str,
+        request: QuestionRequest,
         workspace_revision: str,
         submission: str | None = None,
         conversation: UUID | None = None,
     ) -> UUID:
-        """Queue a job. Repeating a submission key returns the original one.
+        """Queue a question. Repeating a submission key returns the original one.
 
-        A question without a ``conversation`` starts one.
+        Without a ``conversation`` it starts one.
         """
         job = uuid4()
-        kind: Kind = "question" if isinstance(request, QuestionRequest) else "review"
         body = request.model_dump(mode="json")
         if storable(body) != body:
             raise Invalid("the request has a null character, which cannot be stored")
@@ -309,17 +299,16 @@ class Database:
             connection.execute("select pg_advisory_xact_lock(hashtext(%s))", (owner,))
             row = connection.execute(
                 """insert into jobs
-                   (id, owner, kind, conversation, profile, title, request, submission,
+                   (id, owner, conversation, profile, title, request, submission,
                     workspace_revision, expires_at)
-                   values (%s, %s, %s, %s, %s, %s, %s, %s, %s, now() + %s)
+                   values (%s, %s, %s, %s, %s, %s, %s, %s, now() + %s)
                    on conflict (owner, submission) do nothing returning id""",
                 (
                     job,
                     owner,
-                    kind,
-                    (conversation or job) if kind == "question" else None,
+                    conversation or job,
                     request.profile,
-                    title[:300],
+                    request.question[:300],
                     Jsonb(body),
                     submission,
                     workspace_revision,
@@ -328,11 +317,11 @@ class Database:
             ).fetchone()
             if row is None:
                 row = connection.execute(
-                    "select id, kind, request from jobs where owner = %s and submission = %s",
+                    "select id, request from jobs where owner = %s and submission = %s",
                     (owner, submission),
                 ).fetchone()
                 assert row
-                if row["kind"] != kind or row["request"] != body:
+                if row["request"] != body:
                     raise Conflict("this submission key was used for a different request")
                 return row["id"]
             active = connection.execute(
@@ -342,48 +331,29 @@ class Database:
             ).fetchone()
             if active and active["count"] > MAX_ACTIVE:
                 raise Conflict(
-                    f"you already have {MAX_ACTIVE} unfinished questions and reviews",
+                    f"you already have {MAX_ACTIVE} unfinished questions",
                     "too_many_jobs",
                 )
             connection.execute("insert into principals values (%s, %s)", (job, Jsonb(identity)))
         return job
 
-    def _job(self, owner: str, job: UUID, kind: Kind) -> dict[str, Any]:
+    def _job(self, owner: str, job: UUID) -> dict[str, Any]:
         row = self._one(
-            """select * from jobs
-               where owner = %s and id = %s and kind = %s and expires_at > now()""",
-            (owner, job, kind),
+            "select * from jobs where owner = %s and id = %s and expires_at > now()", (owner, job)
         )
         if row is None:
-            raise NotFound(f"no such {kind}")
+            raise NotFound("no such question")
         return row
 
-    def get(self, owner: str, review: UUID) -> Review:
-        row = self._job(owner, review, "review")
-        return Review(
-            **_summary(row),
-            request=ReviewRequest.model_validate(row["request"]),
-            workspace_revision=row["workspace_revision"],
-            pins=[Pin.model_validate(pin) for pin in row["pins"]],
-            result=ReviewResult.model_validate(row["result"]) if row["result"] else None,
-        )
-
     def question(self, owner: str, question: UUID) -> Question:
-        row = self._job(owner, question, "question")
+        row = self._job(owner, question)
         return Question(
-            **_question(row),
+            **_summary(row),
             request=QuestionRequest.model_validate(row["request"]),
             workspace_revision=row["workspace_revision"],
             progress=row["progress"] if row["state"] in ("queued", "running") else "",
             answer=Answer.model_validate(row["result"]) if row["result"] else None,
         )
-
-    def list(
-        self, owner: str, limit: int, before: tuple[datetime, UUID] | None = None
-    ) -> list[ReviewSummary]:
-        return [
-            ReviewSummary(**_summary(row)) for row in self._page(owner, "review", limit, before)
-        ]
 
     def questions(
         self,
@@ -393,37 +363,26 @@ class Database:
         conversation: UUID | None = None,
     ) -> Sequence[QuestionSummary]:
         """The newest first, of one conversation or of all."""
-        rows = self._page(owner, "question", limit, before, conversation)
-        return [QuestionSummary(**_question(row)) for row in rows]
-
-    def _page(
-        self,
-        owner: str,
-        kind: Kind,
-        limit: int,
-        before: tuple[datetime, UUID] | None,
-        conversation: UUID | None = None,
-    ) -> Sequence[dict[str, Any]]:
         created, last = before or (None, None)
         with self.connection() as connection:
-            return connection.execute(
+            rows = connection.execute(
                 """select id, conversation, profile, title, state, created_at, finished_at,
                      failure, found
                    from jobs
-                   where owner = %(owner)s and kind = %(kind)s and expires_at > now()
+                   where owner = %(owner)s and expires_at > now()
                      and (%(conversation)s::uuid is null or conversation = %(conversation)s)
                      and (%(created)s::timestamptz is null
                           or (created_at, id) < (%(created)s, %(last)s::uuid))
                    order by created_at desc, id desc limit %(limit)s""",
                 {
                     "owner": owner,
-                    "kind": kind,
                     "conversation": conversation,
                     "created": created,
                     "last": last,
                     "limit": limit,
                 },
             ).fetchall()
+        return [QuestionSummary(**_summary(row)) for row in rows]
 
     def contributors(self, owner: str, jobs: Sequence[UUID]) -> dict[UUID, dict[str, str]]:
         """The providers each result was derived from. Whoever reads one needs all of them."""
@@ -434,26 +393,26 @@ class Database:
             ).fetchall()
         return {row["id"]: row["contributors"] for row in rows}
 
-    def artifact(self, owner: str, job: UUID, kind: Kind = "review") -> UUID:
+    def artifact(self, owner: str, job: UUID) -> UUID:
         """The one attempt whose artifacts belong to the published result."""
-        found = self._job(owner, job, kind)["artifact"]
+        found = self._job(owner, job)["artifact"]
         if found is None:
-            raise Conflict(f"this {kind} has no result to look at", "no_result")
+            raise Conflict("this question has no result to look at", "no_result")
         return found
 
-    def cancel(self, owner: str, job: UUID, kind: Kind = "review") -> None:
+    def cancel(self, owner: str, job: UUID) -> None:
         row = self._one(
             """update jobs set
                  cancel_requested = true,
                  state = case when state = 'queued' then 'cancelled' else state end,
                  finished_at = case when state = 'queued' then now() else finished_at end
-               where owner = %s and id = %s and kind = %s and state in ('queued', 'running')
+               where owner = %s and id = %s and state in ('queued', 'running')
                returning id""",
-            (owner, job, kind),
+            (owner, job),
         )
         if row is None:
-            self._job(owner, job, kind)
-            raise Conflict(f"this {kind} has already finished")
+            self._job(owner, job)
+            raise Conflict("this question has already finished")
 
     # --- worker ---------------------------------------------------------------
 
@@ -518,22 +477,6 @@ class Database:
             == 1
         )
 
-    def pin(
-        self, claim: Claim, pins: Sequence[Pin], title: str, contributors: dict[str, str]
-    ) -> None:
-        """Record what is reviewed, together with the providers needed to read about it."""
-        self._run(
-            """update jobs set pins = %s, title = coalesce(nullif(%s, ''), title),
-                 contributors = %s where id = %s and claim = %s""",
-            (
-                Jsonb([pin.model_dump(mode="json") for pin in pins]),
-                title[:300],
-                Jsonb(contributors),
-                claim.id,
-                claim.token,
-            ),
-        )
-
     def report(self, claim: Claim, progress: str, contributors: dict[str, str]) -> None:
         """Say what is happening now. Only who can read ``contributors`` may see it."""
         self._run(
@@ -553,14 +496,11 @@ class Database:
     def finish(
         self,
         claim: Claim,
-        state: ReviewState,
-        result: ReviewResult | Answer | None = None,
+        state: JobState,
+        result: Answer | None = None,
         failure: str | None = None,
     ) -> bool:
         """Publish an outcome once, only while the lease is still ours."""
-        found = None
-        if result:
-            found = len(result.statements if isinstance(result, Answer) else result.findings)
         with self.connection() as connection:
             done = connection.execute(
                 """update jobs set state = %s, result = %s, failure = %s, found = %s,
@@ -573,7 +513,7 @@ class Database:
                     state,
                     Jsonb(storable(result.model_dump(mode="json"))) if result else None,
                     failure,
-                    found,
+                    len(result.statements) if result else None,
                     state,
                     claim.id,
                     claim.token,
@@ -613,7 +553,7 @@ class Database:
         )
 
     def forget(self, owner: str) -> tuple[int, int]:
-        """Remove a person's accounts, questions and reviews. Usage stays, without who it was."""
+        """Remove a person's accounts and questions. Usage stays, without who it was."""
         with self.connection() as connection:
             accounts = connection.execute("delete from accounts where owner = %s", (owner,))
             jobs = connection.execute("delete from jobs where owner = %s", (owner,))
@@ -674,8 +614,8 @@ class Database:
     def usage(self, owner: str, job: UUID | None, limit: int) -> list[UsageRow]:
         with self.connection() as connection:
             rows = connection.execute(
-                """select id as call_id, job_id as review_id, phase, sdk, model, started_at, status,
-                     input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+                """select id as call_id, job_id as question_id, phase, sdk, model, started_at,
+                     status, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
                      ai_credits, estimated_usd
                    from calls where owner = %s and (%s::uuid is null or job_id = %s)
                    order by started_at desc, id limit %s""",
@@ -735,14 +675,6 @@ class _LockedAccounts:
         )
 
 
-def _common(row: dict[str, Any]) -> dict[str, Any]:
-    names = ("id", "profile", "title", "state", "created_at", "finished_at", "failure")
-    return {name: row[name] for name in names}
-
-
 def _summary(row: dict[str, Any]) -> dict[str, Any]:
-    return _common(row) | {"findings": row["found"]}
-
-
-def _question(row: dict[str, Any]) -> dict[str, Any]:
-    return _common(row) | {"conversation": row["conversation"], "statements": row["found"]}
+    names = "id conversation profile title state created_at finished_at failure".split()
+    return {name: row[name] for name in names} | {"statements": row["found"]}

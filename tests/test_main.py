@@ -12,7 +12,7 @@ import yaml
 from lab.simulator.oidc import SECRET
 from tests.conftest import needs_databases
 from tests.world import copy_context
-from turul.contracts import BearerCredential, ReviewRequest, Selection
+from turul.contracts import BearerCredential, QuestionRequest
 from turul.errors import Denied
 from turul.identity import Principal
 from turul.main import main
@@ -228,18 +228,18 @@ class TestDatabases:
         try:
             for owner in owners.values():
                 database.put_account(owner, "orders", b"sealed", None, False)
-                request = ReviewRequest(profile="backend", selection=Selection(change=1))
-                review = database.submit(owner, {}, request, "", "revision")
-                database.start_call(review, owner, review, "review", "anthropic", "model")
+                request = QuestionRequest(profile="company", question="Who may cancel?")
+                question = database.submit(owner, {}, request, "revision")
+                database.start_call(question, owner, question, "ask:1", "anthropic", "model")
             sign_in = {"OIDC_ISSUER": identity["issuer"], "OIDC_AUDIENCE": "turul"}
             code, out, err = server("forget", "alice", **sign_in)
-            assert code == 0 and "removed 1 linked accounts and 1 questions and reviews" in out, err
+            assert code == 0 and "removed 1 linked accounts and 1 questions" in out, err
             assert not database.accounts(owners["alice"])
-            assert not database.list(owners["alice"], 10)
+            assert not database.questions(owners["alice"], 10)
             assert len(database.usage(owners["alice"], None, 10)) == 1
-            assert database.accounts(owners["bob"]) and database.list(owners["bob"], 10)
+            assert database.accounts(owners["bob"]) and database.questions(owners["bob"], 10)
             again = server("forget", "alice")[1]
-            assert "removed 0 linked accounts and 0 questions and reviews" in again
+            assert "removed 0 linked accounts and 0 questions" in again
         finally:
             database.close()
 

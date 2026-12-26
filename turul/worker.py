@@ -1,11 +1,11 @@
-"""Runs queued questions and reviews with the access of the person who asked."""
+"""Answers queued questions with the access of the person who asked."""
 
 from __future__ import annotations
 
 import logging
 import threading
 import time
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from datetime import timedelta
 from uuid import uuid4
@@ -14,24 +14,14 @@ from .access import Gate
 from .accounts import Accounts
 from .ask import record
 from .ask.desk import Desk
-from .ask.engine import Engine as Asking
+from .ask.engine import Engine
 from .ask.recall import Turn, purpose, said
-from .contracts import (
-    Answer,
-    Credential,
-    QuestionRequest,
-    ReviewRequest,
-    ReviewResult,
-    ReviewState,
-)
+from .contracts import Answer, Credential, JobState
 from .errors import Conflict, Denied, Expired, Invalid, NotFound, TurulError
 from .identity import Principal
 from .inference import Gateway, Ledger, ModelAdapter
 from .logs import failure
 from .privacy import Shield
-from .review.collect import Collector, Contents
-from .review.engine import Engine
-from .review.record import artifacts, result
 from .storage import Artifacts, Claim, Database, Files
 from .workspace import Context, ModelFile
 
@@ -120,7 +110,6 @@ class Worker:
         self._open_model = open_model
         self._lease = lease
         self._jobs = jobs
-        self._contents = Contents()
         self.name = name or f"worker-{uuid4().hex[:12]}"
         self.stopping = threading.Event()
 
@@ -135,8 +124,7 @@ class Worker:
         state, code = "failed", ""
         try:
             with Lease(self._database, claim, self._lease, self.stopping) as lease:
-                work = self._question if claim.kind == "question" else self._review
-                work(claim, lease)
+                self._answer(claim, lease)
             state = "completed"
         except Stopped:
             state = self._settle(claim)
@@ -148,7 +136,7 @@ class Worker:
             code = "internal"
             self._fail(claim, UNEXPECTED)
         log.info(
-            f"{claim.kind} finished",
+            "question finished",
             extra={
                 "job": claim.id,
                 "state": state,
@@ -159,47 +147,39 @@ class Worker:
         return True
 
     def _fail(self, claim: Claim, message: str) -> None:
-        self._database.finish(claim, ReviewState.failed, failure=message)
+        self._database.finish(claim, JobState.failed, failure=message)
 
     def _settle(self, claim: Claim) -> str:
         """Cancelled by a person, handed back at shutdown, or already somebody else's."""
-        if self._database.finish(claim, ReviewState.cancelled):
+        if self._database.finish(claim, JobState.cancelled):
             return "cancelled"
         if self.stopping.is_set():
             self._database.release(claim)
         return "released"
 
-    # --- what both kinds of jobs need ---------------------------------------------------
+    # --- one question -------------------------------------------------------------------
 
     def _asker(self, claim: Claim) -> Principal:
         """The person who submitted this job, if it can still run as they meant it."""
         principal = Principal.model_validate(claim.identity)
         if principal.owner != claim.owner:
-            raise Conflict(f"this {claim.kind} does not belong to the person it names")
+            raise Conflict("this question does not belong to the person it names")
         if claim.workspace_revision != self._context.revision:
-            raise Conflict(
-                f"The context changed after this {claim.kind} was submitted. Submit it again."
-            )
+            raise Conflict("The context changed after this question was submitted. Ask it again.")
         self._gate.authorize(principal, self._context, claim.request.profile)
         return principal
 
     @contextmanager
-    def _models(self, claim: Claim, names: Iterable[str]) -> Iterator[dict[str, ModelAdapter]]:
-        opened: dict[str, ModelAdapter] = {}
+    def _model(self, claim: Claim, name: str) -> Iterator[ModelAdapter]:
+        model, credential = self._context.models[name], None
+        if model.credential == "user":
+            credential = self._accounts.open(claim.owner, name)
+        opened = self._open_model(name, model, credential)
         try:
-            for name in names:
-                credential = self._model_account(claim, name)
-                opened[name] = self._open_model(name, self._context.models[name], credential)
             yield opened
         finally:
-            for adapter in opened.values():
-                with suppress(Exception):
-                    adapter.close()
-
-    def _model_account(self, claim: Claim, name: str) -> Credential | None:
-        if self._context.models[name].credential == "operator":
-            return None
-        return self._accounts.open(claim.owner, name)
+            with suppress(Exception):
+                opened.close()
 
     def _permit(self, claim: Claim, lease: Lease, allow: Callable[[], None]) -> Callable[[], None]:
         """Runs before every request to a model."""
@@ -217,32 +197,28 @@ class Worker:
         claim: Claim,
         items: dict[str, list[dict]],
         allow: Callable[[], None],
-        result: Callable[[], ReviewResult | Answer],
+        answer: Answer,
     ) -> None:
         self._store.write(claim.owner, claim.token, items)
         published = False
         try:
             # The last word before anything becomes visible.
             allow()
-            published = self._database.finish(claim, ReviewState.completed, result())
+            published = self._database.finish(claim, JobState.completed, answer)
         finally:
             if not published:
                 self._store.discard(claim.owner, claim.token)
         if not published:
             raise Stopped
 
-    # --- one question -------------------------------------------------------------------
-
-    def _question(self, claim: Claim, lease: Lease) -> None:
+    def _answer(self, claim: Claim, lease: Lease) -> None:
         context, request = self._context, claim.request
-        assert isinstance(request, QuestionRequest)
         principal = self._asker(claim)
         profile = request.profile
         name = context.profiles[profile].model
         if name is None:
             raise Invalid("this profile has no model that answers questions")
         turns, contributors, gaps = self._earlier(claim, principal)
-        assert claim.conversation
         keys = self._accounts.derive(purpose(claim.owner, claim.conversation))
 
         def report(progress: str, sources: set[str]) -> None:
@@ -254,7 +230,7 @@ class Worker:
 
         ledger = Ledger(self._database, claim.owner, claim.id, context.models)
         model = context.models[name]
-        with self._models(claim, [name]) as models:
+        with self._model(claim, name) as opened:
             desk = Desk(
                 self._gate.session(claim.owner, context),
                 context,
@@ -263,16 +239,16 @@ class Worker:
                 for_models=True,
                 alive=lease.check,
             )
-            gateway = Gateway(models, ledger, self._permit(claim, lease, allow))
+            gateway = Gateway({name: opened}, ledger, self._permit(claim, lease, allow))
             shield = Shield(names=context.names)
-            engine = Asking(desk, gateway, name, shield, model.max_input_characters, report)
+            engine = Engine(desk, gateway, name, shield, model.max_input_characters, report)
             outcome = engine.answer(request.question, request.lookups, turns, keys, gaps)
         lease.check()
         answer = outcome.answer(model.model, ledger.complete)
         described = {source: context.binding(source) for source in outcome.described}
         marks = shield.marks(keys[0], said(answer))
         kept = record.artifacts(outcome, described, marks)
-        self._publish(claim, kept, allow, lambda: answer)
+        self._publish(claim, kept, allow, answer)
 
     def _earlier(
         self, claim: Claim, principal: Principal
@@ -283,7 +259,6 @@ class Worker:
         does not give to a model.
         """
         context, request = self._context, claim.request
-        assert isinstance(request, QuestionRequest)
         allowed = {
             name
             for name in context.profile_providers(request.profile)
@@ -318,40 +293,6 @@ class Worker:
                 turns.insert(0, turn)
                 contributors.update(sources)
         return turns, contributors, [*gaps]
-
-    # --- one review ---------------------------------------------------------------------
-
-    def _review(self, claim: Claim, lease: Lease) -> None:
-        context, request = self._context, claim.request
-        assert isinstance(request, ReviewRequest)
-        principal = self._asker(claim)
-        profile = request.profile
-        with self._models(claim, context.profile_models(profile)) as models:
-            session = self._gate.session(claim.owner, context)
-            material = Collector(
-                session, context, claim.owner, self._contents, lease.check
-            ).collect(request)
-            contributors = material.contributors
-            self._database.pin(claim, material.pins, material.title, contributors)
-
-            def allow() -> None:
-                self._gate.allow(principal, context, profile, contributors)
-
-            ledger = Ledger(self._database, claim.owner, claim.id, context.models)
-            chosen = context.profiles[profile]
-            engine = Engine(
-                Gateway(models, ledger, self._permit(claim, lease, allow)) if models else None,
-                chosen.reviewers,
-                chosen.verifier,
-            )
-            outcome = engine.review(material.comparison, material.facts)
-            lease.check()
-            self._publish(
-                claim,
-                artifacts(outcome, material),
-                allow,
-                lambda: result(outcome, material, request, models, ledger.complete),
-            )
 
     # --- the process --------------------------------------------------------------------
 

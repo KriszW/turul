@@ -13,14 +13,12 @@ use crate::accounts::{LinkGroup, Linked};
 use crate::error::{Error, Kind, Result};
 use crate::http::{self, Call, SignInHttp, TurulHttp};
 use crate::models::{
-    Account, AgentEvidence, ContextReport, Diff, Found, GraphView, Handed, Health, Me, NameReport,
-    ProfileSummary, Question, QuestionPage, QuestionSummary, Review, ReviewPage, ReviewState,
-    SentReport, ShownReport, SignIn, SourceReport, UsageReport,
+    Account, Found, Handed, Health, Me, NameReport, ProfileSummary, Question, QuestionPage,
+    QuestionSummary, SentReport, ShownReport, SignIn, SourceReport, UsageReport,
 };
 use crate::requests::{
     AgentSession, Credential, NewAgentLookup, NewContextRequest, NewLookup, NewLookupRequest,
-    NewPendingFile, NewQuestion, NewReview, check_name, check_pending, is_evidence,
-    is_submission_key,
+    NewPendingFile, NewQuestion, check_name, check_pending, is_evidence, is_submission_key,
 };
 use crate::server::Server;
 use crate::sign_in::{self, Prompt, Stop};
@@ -29,9 +27,9 @@ use crate::tokens::{Session, TokenStore};
 
 /// Renew this long before the access token ends, so that it survives the request.
 const MARGIN: Duration = Duration::from_secs(30);
-/// How long `wait` tolerates a server that does not answer.
+/// How long waiting for an answer tolerates a server that does not respond.
 const PATIENCE: Duration = Duration::from_secs(120);
-/// How many of the newest reviews or questions are searched for a shortened ID.
+/// How many of the newest questions are searched for a shortened ID.
 const SEARCHED: usize = 1000;
 /// How long a lookup is asked for again while the server still reads what it needs.
 const READING: Duration = Duration::from_secs(300);
@@ -90,15 +88,7 @@ operations! {
     LINK: () = "PUT" "/v1/accounts/{name}" [] 204 body;
     UNLINK: () = "DELETE" "/v1/accounts/{name}" [] 204;
     CHECK: () = "POST" "/v1/accounts/{name}/check" [] 204;
-    SUBMIT: Review = "POST" "/v1/reviews" [] 202 body;
-    REVIEWS: ReviewPage = "GET" "/v1/reviews" ["before", "limit"] 200;
-    REVIEW: Review = "GET" "/v1/reviews/{review}" [] 200;
-    CANCEL: () = "POST" "/v1/reviews/{review}/cancel" [] 204;
-    CONTEXT: ContextReport = "GET" "/v1/reviews/{review}/context" [] 200;
-    DIFF: Diff = "GET" "/v1/reviews/{review}/diff" ["path", "source"] 200;
-    GRAPH: GraphView = "GET" "/v1/reviews/{review}/graph" ["depth", "focus"] 200;
-    EVIDENCE: AgentEvidence = "GET" "/v1/reviews/{review}/evidence" [] 200;
-    USAGE: UsageReport = "GET" "/v1/usage" ["limit", "review"] 200;
+    USAGE: UsageReport = "GET" "/v1/usage" ["limit", "question"] 200;
     SOURCES: SourceReport = "GET" "/v1/profiles/{name}/sources" [] 200;
     LOOK: Found = "POST" "/v1/lookups" [] 200 body;
     ASK: Question = "POST" "/v1/questions" [] 202 body;
@@ -157,16 +147,16 @@ fn patiently<T>(stop: &Stop, look: impl Fn() -> Result<T>) -> Result<T> {
     }
 }
 
-/// Which review or question a person means.
+/// Which question a person means.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ReviewName {
+pub enum QuestionName {
     Latest,
     Id(Uuid),
     /// The first characters of an ID, in lower case.
     Prefix(String),
 }
 
-impl ReviewName {
+impl QuestionName {
     pub fn parse(text: &str) -> Result<Self> {
         if text == "latest" {
             return Ok(Self::Latest);
@@ -376,35 +366,11 @@ impl Client {
         self.call(operation, Details::default())
     }
 
-    fn about<T: DeserializeOwned>(&self, operation: &Operation<T>, job: Uuid) -> Result<T> {
+    fn about<T: DeserializeOwned>(&self, operation: &Operation<T>, question: Uuid) -> Result<T> {
         self.call(
             operation,
             Details {
-                subjects: &[&job.to_string()],
-                ..Details::default()
-            },
-        )
-    }
-
-    /// Starts something. With the same key, repeating it does not start it twice.
-    fn start<T: DeserializeOwned>(
-        &self,
-        operation: &Operation<T>,
-        request: &impl Serialize,
-        key: Option<&str>,
-    ) -> Result<T> {
-        let fresh = Uuid::new_v4().to_string();
-        let key = key.unwrap_or(&fresh);
-        if !is_submission_key(key) {
-            return Err(Error::invalid(
-                "a submission key has 8 to 100 letters, digits, dashes or underscores",
-            ));
-        }
-        self.call(
-            operation,
-            Details {
-                body: Some(json(request)?),
-                submission_key: Some(key),
+                subjects: &[&question.to_string()],
                 ..Details::default()
             },
         )
@@ -491,109 +457,15 @@ impl Client {
         )
     }
 
-    // --- reviews ----------------------------------------------------------------------
+    // --- usage ------------------------------------------------------------------------
 
-    /// Starts a review. With the same key, repeating it does not start a second one.
-    pub fn submit(&self, review: &NewReview, key: Option<&str>) -> Result<Review> {
-        review.check()?;
-        self.start(&SUBMIT, review, key)
-    }
-
-    /// The newest reviews, or those before the cursor of an earlier page.
-    pub fn reviews(&self, limit: usize, before: Option<&str>) -> Result<ReviewPage> {
-        self.call(
-            &REVIEWS,
-            Details {
-                query: &[
-                    ("limit", Some(limit.clamp(1, 100).to_string())),
-                    ("before", before.map(str::to_owned)),
-                ],
-                ..Details::default()
-            },
-        )
-    }
-
-    /// Finds the full ID of a review.
-    pub fn find(&self, name: &ReviewName) -> Result<Uuid> {
-        find("review", name, |limit, before| {
-            let page = self.reviews(limit, before)?;
-            let ids = page.reviews.iter().map(|review| review.id).collect();
-            Ok((ids, page.next))
-        })
-    }
-
-    pub fn review(&self, review: Uuid) -> Result<Review> {
-        self.about(&REVIEW, review)
-    }
-
-    pub fn cancel(&self, review: Uuid) -> Result<()> {
-        self.about(&CANCEL, review)
-    }
-
-    /// Follows a review until nothing more happens to it. `seen` gets every answer.
-    /// Short outages are tolerated.
-    pub fn wait(
-        &self,
-        review: Uuid,
-        limit: Option<Duration>,
-        stop: &Stop,
-        seen: &mut dyn FnMut(&Review),
-    ) -> Result<Review> {
-        let what = format!("review {review}");
-        let look = || {
-            let review = self.review(review)?;
-            seen(&review);
-            Ok((review.state, review))
-        };
-        follow(&what, limit, stop, look)
-    }
-
-    pub fn context(&self, review: Uuid) -> Result<ContextReport> {
-        self.about(&CONTEXT, review)
-    }
-
-    /// One file of the comparison. Without a source, the primary one is shown. Without a
-    /// path, the server picks a file.
-    pub fn diff(&self, review: Uuid, source: Option<&str>, path: Option<&str>) -> Result<Diff> {
-        self.call(
-            &DIFF,
-            Details {
-                subjects: &[&review.to_string()],
-                query: &[
-                    ("source", source.map(str::to_owned)),
-                    ("path", path.map(str::to_owned)),
-                ],
-                ..Details::default()
-            },
-        )
-    }
-
-    /// What the change is related to, or what surrounds one entity.
-    pub fn graph(&self, review: Uuid, focus: Option<&str>, depth: Option<u8>) -> Result<GraphView> {
-        self.call(
-            &GRAPH,
-            Details {
-                subjects: &[&review.to_string()],
-                query: &[
-                    ("focus", focus.map(str::to_owned)),
-                    ("depth", depth.map(|depth| depth.to_string())),
-                ],
-                ..Details::default()
-            },
-        )
-    }
-
-    /// The only part of a review that coding agents may see.
-    pub fn evidence(&self, review: Uuid) -> Result<AgentEvidence> {
-        self.about(&EVIDENCE, review)
-    }
-
-    pub fn usage(&self, review: Option<Uuid>, limit: usize) -> Result<UsageReport> {
+    /// What the models used for one question, or for all of them. Cost is information only.
+    pub fn usage(&self, question: Option<Uuid>, limit: usize) -> Result<UsageReport> {
         self.call(
             &USAGE,
             Details {
                 query: &[
-                    ("review", review.map(|review| review.to_string())),
+                    ("question", question.map(|question| question.to_string())),
                     ("limit", Some(limit.clamp(1, 100).to_string())),
                 ],
                 ..Details::default()
@@ -655,7 +527,21 @@ impl Client {
     /// Asks a question. With the same key, repeating it does not ask twice.
     pub fn ask(&self, question: &NewQuestion, key: Option<&str>) -> Result<Question> {
         question.check()?;
-        self.start(&ASK, question, key)
+        let fresh = Uuid::new_v4().to_string();
+        let key = key.unwrap_or(&fresh);
+        if !is_submission_key(key) {
+            return Err(Error::invalid(
+                "a submission key has 8 to 100 letters, digits, dashes or underscores",
+            ));
+        }
+        self.call(
+            &ASK,
+            Details {
+                body: Some(json(question)?),
+                submission_key: Some(key),
+                ..Details::default()
+            },
+        )
     }
 
     /// The newest questions, or those before the cursor of an earlier page.
@@ -695,12 +581,37 @@ impl Client {
     }
 
     /// Finds the full ID of a question.
-    pub fn find_question(&self, name: &ReviewName) -> Result<Uuid> {
-        find("question", name, |limit, before| {
-            let page = self.questions(limit, before, None)?;
-            let ids = page.questions.iter().map(|question| question.id).collect();
-            Ok((ids, page.next))
-        })
+    pub fn find_question(&self, name: &QuestionName) -> Result<Uuid> {
+        let missing = |why: String| Error::new(Kind::NotFound, "not_found", why);
+        let prefix = match name {
+            QuestionName::Id(id) => return Ok(*id),
+            QuestionName::Latest => {
+                let newest = self.questions(1, None, None)?.questions.into_iter().next();
+                return newest
+                    .map(|question| question.id)
+                    .ok_or_else(|| missing("there is no question".into()));
+            }
+            QuestionName::Prefix(prefix) => prefix,
+        };
+        let mut found = None;
+        let (mut searched, mut before) = (0, None::<Text>);
+        while searched < SEARCHED {
+            let page = self.questions(100, before.as_ref().map(Text::raw), None)?;
+            searched += page.questions.len();
+            for question in &page.questions {
+                let fits = question.id.to_string().starts_with(prefix);
+                if fits && found.replace(question.id).is_some() {
+                    return Err(Error::invalid(format!(
+                        "several questions start with {prefix}; use more of the ID"
+                    )));
+                }
+            }
+            before = page.next;
+            if before.is_none() || page.questions.is_empty() {
+                break;
+            }
+        }
+        found.ok_or_else(|| missing(format!("no question you may see starts with {prefix}")))
     }
 
     pub fn question(&self, question: Uuid) -> Result<Question> {
@@ -711,7 +622,8 @@ impl Client {
         self.about(&CANCEL_QUESTION, question)
     }
 
-    /// Follows a question until it has an answer or failed. `seen` gets every state.
+    /// Follows a question until it has an answer or failed. `seen` gets every state. Short
+    /// outages are tolerated.
     pub fn wait_for_answer(
         &self,
         question: Uuid,
@@ -719,13 +631,31 @@ impl Client {
         stop: &Stop,
         seen: &mut dyn FnMut(&Question),
     ) -> Result<Question> {
-        let what = format!("question {question}");
-        let look = || {
-            let question = self.question(question)?;
-            seen(&question);
-            Ok((question.state, question))
-        };
-        follow(&what, limit, stop, look)
+        let start = Instant::now();
+        let mut heard = start;
+        loop {
+            match self.question(question) {
+                Ok(found) => {
+                    seen(&found);
+                    if found.state.is_final() {
+                        return Ok(found);
+                    }
+                    heard = Instant::now();
+                }
+                Err(error) if error.kind == Kind::Unavailable && heard.elapsed() < PATIENCE => {}
+                Err(error) => return Err(error),
+            }
+            if limit.is_some_and(|limit| start.elapsed() >= limit) {
+                return Err(Error::new(
+                    Kind::Unavailable,
+                    "still_running",
+                    format!("question {question} is still running; waiting for it ended"),
+                ));
+            }
+            // Quick work is shown quickly, and long work is not asked about needlessly.
+            let pause = (start.elapsed() / 10).clamp(POLL_FAST, POLL_SLOW);
+            stop.sleep(limit.map_or(pause, |limit| pause.min(limit)))?;
+        }
     }
 
     /// Reads something that an answer cites, as it is now and as the person may see it.
@@ -838,72 +768,6 @@ impl Client {
     }
 }
 
-/// Some IDs, newest first, and where the next ones start.
-type Ids = (Vec<Uuid>, Option<Text>);
-
-fn find(
-    what: &str,
-    name: &ReviewName,
-    page: impl Fn(usize, Option<&str>) -> Result<Ids>,
-) -> Result<Uuid> {
-    let missing = |why: String| Error::new(Kind::NotFound, "not_found", why);
-    let prefix = match name {
-        ReviewName::Id(id) => return Ok(*id),
-        ReviewName::Latest => {
-            let newest = page(1, None)?.0.into_iter().next();
-            return newest.ok_or_else(|| missing(format!("there is no {what}")));
-        }
-        ReviewName::Prefix(prefix) => prefix,
-    };
-    let mut found = None;
-    let (mut searched, mut before) = (0, None);
-    while searched < SEARCHED {
-        let (ids, next) = page(100, before.as_deref())?;
-        searched += ids.len();
-        for id in &ids {
-            if id.to_string().starts_with(prefix) && found.replace(*id).is_some() {
-                return Err(Error::invalid(format!(
-                    "several {what}s start with {prefix}; use more of the ID"
-                )));
-            }
-        }
-        match next {
-            Some(next) if !ids.is_empty() => before = Some(next.raw().to_owned()),
-            _ => break,
-        }
-    }
-    found.ok_or_else(|| missing(format!("no {what} you may see starts with {prefix}")))
-}
-
-/// Looks again and again until nothing more happens. Short outages are tolerated.
-fn follow<T>(
-    what: &str,
-    limit: Option<Duration>,
-    stop: &Stop,
-    mut look: impl FnMut() -> Result<(ReviewState, T)>,
-) -> Result<T> {
-    let start = Instant::now();
-    let mut heard = start;
-    loop {
-        match look() {
-            Ok((state, found)) if state.is_final() => return Ok(found),
-            Ok(_) => heard = Instant::now(),
-            Err(error) if error.kind == Kind::Unavailable && heard.elapsed() < PATIENCE => {}
-            Err(error) => return Err(error),
-        }
-        if limit.is_some_and(|limit| start.elapsed() >= limit) {
-            return Err(Error::new(
-                Kind::Unavailable,
-                "still_running",
-                format!("{what} is still running; waiting for it ended"),
-            ));
-        }
-        // Quick work is shown quickly, and long work is not asked about needlessly.
-        let pause = (start.elapsed() / 10).clamp(POLL_FAST, POLL_SLOW);
-        stop.sleep(limit.map_or(pause, |limit| pause.min(limit)))?;
-    }
-}
-
 const POLL_FAST: Duration = Duration::from_millis(500);
 const POLL_SLOW: Duration = Duration::from_secs(3);
 
@@ -920,19 +784,19 @@ mod tests {
     }
 
     #[test]
-    fn a_review_is_named_by_id_prefix_or_latest() {
+    fn a_question_is_named_by_id_prefix_or_latest() {
         let id = "6f1c0d52-6a39-4a4e-9d5f-0b8f6f9c2a10";
         assert_eq!(
-            ReviewName::parse(id).unwrap(),
-            ReviewName::Id(id.parse().unwrap())
+            QuestionName::parse(id).unwrap(),
+            QuestionName::Id(id.parse().unwrap())
         );
-        assert_eq!(ReviewName::parse("latest").unwrap(), ReviewName::Latest);
+        assert_eq!(QuestionName::parse("latest").unwrap(), QuestionName::Latest);
         assert_eq!(
-            ReviewName::parse("6F1C").unwrap(),
-            ReviewName::Prefix("6f1c".into())
+            QuestionName::parse("6F1C").unwrap(),
+            QuestionName::Prefix("6f1c".into())
         );
         for wrong in ["", "abc", "last", "../me", "6f1c?x", "102\u{1b}[2J"] {
-            let error = ReviewName::parse(wrong).unwrap_err();
+            let error = QuestionName::parse(wrong).unwrap_err();
             assert!(!error.message.contains('\u{1b}'));
         }
     }

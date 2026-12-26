@@ -1,4 +1,4 @@
-"""Engineering Context as Code: a reviewed directory of providers, profiles and models."""
+"""Context as Code: a directory of providers, profiles and models, shared through Git."""
 
 from __future__ import annotations
 

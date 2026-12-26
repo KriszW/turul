@@ -7,7 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
 use turul_sdk::app::{Form, Gate, unfinished};
 use turul_sdk::describe::{NO_ACCOUNTS, short, when};
-use turul_sdk::models::{ProfileSummary, ReviewState};
+use turul_sdk::models::{JobState, ProfileSummary};
 use turul_sdk::text::clean_line;
 use unicode_width::UnicodeWidthStr;
 
@@ -51,14 +51,12 @@ impl Rows {
     }
 }
 
-fn colour(state: ReviewState, statements: Option<u64>) -> Style {
+fn colour(state: JobState, statements: Option<u64>) -> Style {
     match (state, statements) {
-        (ReviewState::Queued | ReviewState::Running, _) => Style::new().cyan(),
-        (ReviewState::Completed, Some(0)) => Style::new().yellow(),
-        (ReviewState::Completed, _) => Style::new().green(),
-        (ReviewState::Failed | ReviewState::Interrupted | ReviewState::Cancelled, _) => {
-            Style::new().red()
-        }
+        (JobState::Queued | JobState::Running, _) => Style::new().cyan(),
+        (JobState::Completed, Some(0)) => Style::new().yellow(),
+        (JobState::Completed, _) => Style::new().green(),
+        (JobState::Failed | JobState::Interrupted | JobState::Cancelled, _) => Style::new().red(),
     }
 }
 

@@ -36,6 +36,8 @@ GATEWAY = "https://turul.test:19544"
 ALPINE = "alpine:3.22"
 FILES = ("deploy/compose.yaml", "tests/deploy/compose.yaml")
 ROOT_MONGO = '--uri "mongodb://root:$(cat /run/secrets/admin-password)@localhost/?authSource=admin"'
+WHY = "Why may only staff cancel an order?"
+STAFF = "Only an authenticated member of staff may cancel an order."
 BACKUP_POSTGRES = "exec -T postgres pg_dump -U postgres -Fc turul".split()
 RESTORE_POSTGRES = "exec -T postgres pg_restore -U postgres -d turul --clean --if-exists".split()
 BACKUP_MONGO = [
@@ -61,6 +63,11 @@ def setup(folder, *arguments):
     owner = ["--user", f"{os.getuid()}:{os.getgid()}"] if hasattr(os, "getuid") else []
     mount = ["-v", f"{folder}:/deploy", ALPINE]
     return run("docker", "run", "--rm", *owner, *mount, "sh", "/deploy/setup.sh", *arguments).stdout
+
+
+def said(question):
+    assert question["state"] == "completed", question["failure"]
+    return [statement["text"] for statement in question["answer"]["statements"]]
 
 
 @pytest.fixture(scope="module")
@@ -178,16 +185,19 @@ def tunnel(deployment, target):
     return inside(deployment, "worker", code)
 
 
-def test_people_sign_in_link_and_review_through_the_gateway(person):
+def test_people_sign_in_link_and_ask_through_the_gateway(person):
     alice = person("alice")
-    review = alice.review("backend", 102, tickets=["SHOP-12"])
-    assert review["state"] == "completed", review["failure"]
-    assert "authorization_removed" in {f["rule"] for f in review["result"]["findings"]}
-    path = f"/v1/reviews/{review['id']}"
-    assert not alice.get(f"{path}/context")["gaps"]
-    assert alice.get("/v1/usage", review=review["id"])["calls"], "a model was asked"
-    refused = person("bob").review("backend", 101)
-    assert refused["state"] == "failed" and "storefront" in refused["failure"]
+    done = alice.question(WHY)
+    assert said(done)[0] == STAFF and done["answer"]["gaps"] == [], done["failure"]
+    path = f"/v1/questions/{done['id']}"
+    cited = {item["source"]: item["id"] for item in done["answer"]["citations"]}
+    assert "Ilona Varga" in json.dumps(alice.get(f"{path}/evidence/{cited['tickets']}"))
+    assert "Varga" not in json.dumps(alice.get(f"{path}/shown"))
+    assert alice.get("/v1/usage", question=done["id"])["calls"], "a model was asked"
+    bob = person("bob")
+    assert bob.ask("GET", path).status_code == 404
+    found = bob.look("impact", "rules-only", reference="change 105 in orders")
+    assert "storefront" in " ".join(found["gaps"])
 
 
 def test_the_gateway_only_speaks_tls_and_says_little(trust):
@@ -300,9 +310,9 @@ def test_the_configuration_can_be_checked_before_it_is_used(deployment):
         grants.write_text(good, "utf-8")
 
 
-def test_an_upgrade_keeps_reviews_and_accounts(deployment, person):
+def test_an_upgrade_keeps_answers_and_accounts(deployment, person):
     alice = person("alice")
-    review = alice.review("rules-only", 102)
+    done = alice.question(WHY)
     # Not the outside world, which would forget whom it gave access.
     services = set(deployment.compose("config", "--services").stdout.split()) - {"outside"}
     before = deployment.compose("ps", "-q", *services).stdout.split()
@@ -310,8 +320,8 @@ def test_an_upgrade_keeps_reviews_and_accounts(deployment, person):
     assert not set(deployment.compose("ps", "-a", "-q").stdout.split()) & set(before)
     deployment.up()
     again = person("alice")
-    assert again.get(f"/v1/reviews/{review['id']}")["result"] == review["result"]
-    assert again.review("rules-only", 101)["state"] == "completed"
+    assert again.get(f"/v1/questions/{done['id']}")["answer"] == done["answer"]
+    assert said(again.question(WHY))[0] == STAFF
 
 
 def test_definitions_change_with_a_restart(deployment, person):
@@ -330,7 +340,7 @@ def test_definitions_change_with_a_restart(deployment, person):
         deployment.compose("restart", "api", "worker")
         deployment.up()
         assert described() == "Changed"
-        assert alice.review("rules-only", 102)["state"] == "completed"
+        assert said(alice.question(WHY))[0] == STAFF
     finally:
         profile.write_text(good, "utf-8", newline="\n")
         deployment.compose("restart", "api", "worker")
@@ -344,13 +354,13 @@ def test_more_workers_share_the_queue(deployment, person):
         deployment.compose("up", "-d", "--wait", "--no-recreate", "--scale", "worker=3")
         assert len(deployment.compose("ps", "-q", "worker").stdout.split()) == 3
         with ThreadPoolExecutor(6) as pool:
-            done = [*pool.map(lambda _: alice.review("rules-only", 102), range(6))]
-        assert {review["state"] for review in done} == {"completed"}
+            done = [*pool.map(lambda _: alice.question(WHY), range(6))]
+        assert {said(question)[0] for question in done} == {STAFF}
         logs = deployment.compose("logs", "--no-color", "worker").stdout
         busy = {
             line.split("|")[0].strip()
             for line in logs.splitlines()
-            if any(review["id"] in line for review in done)
+            if any(question["id"] in line for question in done)
         }
         assert len(busy) > 1, "several workers took part"
     finally:
@@ -386,7 +396,7 @@ def test_a_replaced_certificate_is_used_after_a_restart(deployment):
 def test_a_backup_restores_a_lost_installation(deployment, person):
     """The commands of OPERATIONS.md, as one line each."""
     alice = person("alice")
-    review = alice.review("backend", 102)
+    done = alice.question(WHY)
     own = set(deployment.compose("config", "--services").stdout.split()) - {"outside"}
     dumped = deployment.compose(*BACKUP_POSTGRES, text=False, encoding=None).stdout
     files = deployment.compose(*BACKUP_MONGO, text=False, encoding=None).stdout
@@ -395,15 +405,17 @@ def test_a_backup_restores_a_lost_installation(deployment, person):
     deployment.compose("rm", "-s", "-f", *own)
     run("docker", "volume", "rm", *(f"turul-test_{name}" for name in ("postgres", "mongo")))
     deployment.up()
-    assert not alice.get("/v1/reviews")["reviews"], "the installation starts empty"
+    assert not alice.get("/v1/questions")["questions"], "the installation starts empty"
     deployment.compose("stop", "api", "worker")
     deployment.compose(*RESTORE_POSTGRES, text=False, encoding=None, input=dumped)
     deployment.compose(*RESTORE_MONGO, text=False, encoding=None, input=files)
     deployment.up()
 
-    assert alice.get(f"/v1/reviews/{review['id']}")["result"] == review["result"]
-    assert alice.get(f"/v1/reviews/{review['id']}/graph")
-    assert alice.review("backend", 101)["state"] == "completed", "accounts are still linked"
+    path = f"/v1/questions/{done['id']}"
+    assert alice.get(path)["answer"] == done["answer"]
+    assert alice.get(f"{path}/shown")["shown"]
+    again = alice.question(WHY)
+    assert said(again)[0] == STAFF and not again["answer"]["gaps"], "accounts are still linked"
 
 
 def test_a_new_key_keeps_linked_accounts_until_the_old_one_is_removed(deployment, person):
@@ -415,31 +427,33 @@ def test_a_new_key_keeps_linked_accounts_until_the_old_one_is_removed(deployment
     deployment.compose(*recreate)
     fresh, kept = key.read_text("ascii").split()
     assert kept == old and fresh != old
-    assert alice.review("rules-only", 102)["state"] == "completed"
+    done = alice.question(WHY)
+    assert said(done)[0] == STAFF and done["answer"]["gaps"] == []
     key.chmod(0o644)
     key.write_text(fresh + "\n", "ascii", newline="\n")
     key.chmod(0o444)
     deployment.compose(*recreate)
-    refused = alice.review("rules-only", 102)
-    assert refused["state"] == "failed" and "again" in refused["failure"]
+    done = alice.question(WHY)
+    assert STAFF not in said(done) and "again" in " ".join(done["answer"]["gaps"])
     for item in alice.get("/v1/accounts"):
         alice.ask("DELETE", f"/v1/accounts/{item['name']}").raise_for_status()
     alice.link()
-    assert alice.review("rules-only", 102)["state"] == "completed"
+    assert said(alice.question(WHY))[0] == STAFF
 
 
 def test_a_person_who_left_can_be_forgotten(deployment, person):
     alice = person("alice")
-    alice.review("rules-only", 102)
+    alice.question(WHY)
     done = deployment.compose("run", "--rm", "--no-deps", "api", "forget", "alice")
     assert "linked accounts" in done.stdout
-    assert not alice.get("/v1/reviews")["reviews"]
+    assert not alice.get("/v1/questions")["questions"]
     assert not any(item["linked"] for item in alice.get("/v1/accounts"))
 
 
 def test_logs_tell_what_happened_but_not_with_what(deployment, person):
     alice = person("alice")
-    alice.review("backend", 102)
+    alice.question(WHY)
+    alice.look("impact", "backend", reference="change 102 in orders")
     # The relay writes about a tunnel once it is closed, and services keep theirs open.
     assert tunnel(deployment, "systems.test:19543") == "200"
     logs = deployment.compose("logs", "--no-color").stdout

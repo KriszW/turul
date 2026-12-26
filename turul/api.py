@@ -1,7 +1,7 @@
 """The HTTP API that every client uses.
 
-Owning a question or a review is not enough to read it: each read confirms that the person
-can still reach every source it was derived from.
+Owning a question is not enough to read its answer: each read confirms that the person can
+still reach every source it was derived from.
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ import base64
 import zlib
 from collections.abc import Callable, Hashable, Sequence
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from hashlib import sha256
 from typing import Annotated, Any
@@ -35,16 +35,12 @@ from .ask.recall import Turn, names, purpose, reveal
 from .boundary import Boundary, problem
 from .contracts import (
     Account,
-    AgentEvidence,
     AgentLookup,
-    ContextReport,
     ContextRequest,
     Credential,
-    Diff,
     ErrorResponse,
     EvidenceId,
     Found,
-    GraphView,
     Handed,
     Health,
     LookupRequest,
@@ -56,10 +52,6 @@ from .contracts import (
     QuestionPage,
     QuestionRequest,
     QuestionSummary,
-    Review,
-    ReviewPage,
-    ReviewRequest,
-    ReviewSummary,
     SentReport,
     Shown,
     ShownReport,
@@ -71,11 +63,9 @@ from .contracts import (
 from .errors import Conflict, Denied, Invalid, NotFound, TurulError, Unauthenticated
 from .identity import Authenticator, Grants, Principal
 from .privacy import Shield
-from .review.collect import Collector, Contents, validate
-from .review.views import context_report, diff, graph_view
 from .settings import Settings
 from .storage import Artifacts, Database
-from .workspace import Context, ProfileFile
+from .workspace import Context
 
 ALIVE = timedelta(seconds=60)
 
@@ -94,16 +84,6 @@ class Services:
     desks: Desks
     agents: Agents
     authenticate: Authenticator
-    contents: Contents = field(default_factory=Contents)
-
-    def review(self, person: Principal, review: UUID) -> Review:
-        """A review the person owns and may still read."""
-        found = self.database.get(person.owner, review)
-        contributors = self.database.contributors(person.owner, [review]).get(review)
-        if contributors is None:
-            raise NotFound("no such review")
-        self.gate.allow(person, self.context, found.profile, contributors)
-        return found
 
     def question(self, person: Principal, question: UUID) -> Question:
         """A question the person asked, with an answer that they may still read."""
@@ -120,7 +100,7 @@ class Services:
     def sent(self, person: Principal, question: UUID, step: int) -> SentReport:
         """One request. It also names what the model could have asked and never did."""
         found = self.question(person, question)
-        named = self.database.artifact(person.owner, question, "question")
+        named = self.database.artifact(person.owner, question)
         requests, expires = self.store.read(person.owner, named, "sent")
         if step > len(requests):
             raise NotFound("no such request")
@@ -163,14 +143,6 @@ class Services:
         self.desks.forget(person.owner)
         self.agents.forget(person.owner)
 
-    def collector(self, person: Principal) -> Collector:
-        session = self.gate.session(person.owner, self.context)
-        return Collector(session, self.context, person.owner, self.contents)
-
-    def artifact(self, person: Principal, review: UUID, kind: str) -> tuple[list[dict], datetime]:
-        named = self.database.artifact(person.owner, review)
-        return self.store.read(person.owner, named, kind)
-
     def missing(self, person: Principal, names: list[str]) -> list[str]:
         """Accounts that must be linked, or linked again, before these can be used."""
         now = datetime.now().astimezone()
@@ -181,14 +153,10 @@ class Services:
             or (account.expires_at and account.expires_at <= now and not account.renewable)
         ]
 
-    def needs(self, profile: str) -> list[str]:
-        """Whatever a review with this profile reads or asks."""
-        return [*self.context.profile_providers(profile), *self.context.profile_models(profile)]
-
     def uses(self, profile: str) -> list[str]:
         """Everything that anything with this profile reads or asks."""
         model = self.context.profiles[profile].model
-        return [*dict.fromkeys([*self.needs(profile), *([model] if model else [])])]
+        return [*self.context.profile_providers(profile), *([model] if model else [])]
 
     def ready(self) -> dict[str, bool]:
         checks: dict[str, Callable[[], Any]] = {
@@ -243,7 +211,7 @@ async def health() -> Health:
 
 @public.get("/ready", responses={503: {"model": Health}})
 def ready(server: Server, response: Response) -> Health:
-    """Whether questions and reviews can be submitted, carried out and read."""
+    """Whether questions can be asked, answered and read."""
     checks = server.ready()
     if not all(checks.values()):
         response.status_code = 503
@@ -360,13 +328,10 @@ def _cursor(value: str) -> tuple[datetime, UUID]:
         raise Invalid("this page does not exist") from None
 
 
-def _page[T: QuestionSummary | ReviewSummary](
-    server: Services, person: Principal, rows: Sequence[T], limit: int, result: str
-) -> tuple[list[T], str | None]:
-    """What the person may read of up to ``limit`` rows, and where the next page starts.
-
-    ``result`` is the field that counts what was found.
-    """
+def _page(
+    server: Services, person: Principal, rows: Sequence[QuestionSummary], limit: int
+) -> tuple[list[QuestionSummary], str | None]:
+    """What the person may read of up to ``limit`` rows, and where the next page starts."""
     following = None
     if len(rows) > limit:
         place = f"{rows[limit - 1].created_at.isoformat()}|{rows[limit - 1].id}"
@@ -377,7 +342,7 @@ def _page[T: QuestionSummary | ReviewSummary](
     readable = server.gate.readable(
         person, server.context, [(row.profile, contributors[row.id]) for row in page]
     )
-    hidden = {"title": "", "failure": None, result: None, "withheld": True}
+    hidden = {"title": "", "failure": None, "statements": None, "withheld": True}
     return [
         row if good else row.model_copy(update=hidden)
         for row, good in zip(page, readable, strict=True)
@@ -453,7 +418,6 @@ def ask_question(
         person.owner,
         person.model_dump(mode="json"),
         body,
-        body.question,
         server.context.revision,
         idempotency_key,
         conversation,
@@ -471,7 +435,7 @@ def list_questions(
 ) -> QuestionPage:
     start = _cursor(before) if before else None
     rows = server.database.questions(person.owner, limit + 1, start, conversation)
-    questions, following = _page(server, person, rows, limit, "statements")
+    questions, following = _page(server, person, rows, limit)
     return QuestionPage(questions=questions, next=following)
 
 
@@ -483,7 +447,7 @@ def get_question(server: Server, person: Person, question: UUID) -> Question:
 @private.post("/questions/{question}/cancel", status_code=204, tags=["questions"])
 def cancel_question(server: Server, person: Person, question: UUID) -> None:
     """Stop a question. Requests that a model already received may still be charged."""
-    server.database.cancel(person.owner, question, "question")
+    server.database.cancel(person.owner, question)
 
 
 @private.get("/questions/{question}/evidence/{evidence}", tags=["questions"])
@@ -512,7 +476,7 @@ def get_names(server: Server, person: Person, question: UUID) -> NameReport:
 def get_shown(server: Server, person: Person, question: UUID) -> ShownReport:
     """Everything that models were told about what was found, after the tokenizer."""
     server.question(person, question)
-    named = server.database.artifact(person.owner, question, "question")
+    named = server.database.artifact(person.owner, question)
     shown, expires = server.store.read(person.owner, named, "shown")
     return ShownReport(shown=[Shown.model_validate(item) for item in shown], expires_at=expires)
 
@@ -525,105 +489,14 @@ def get_sent(
     return server.sent(person, question, step)
 
 
-# --- reviews --------------------------------------------------------------------------
-
-
-@private.post("/reviews", status_code=202, tags=["reviews"])
-def submit_review(
-    server: Server, person: Person, body: ReviewRequest, idempotency_key: SubmissionKey = None
-) -> Review:
-    server.gate.authorize(person, server.context, body.profile)
-    validate(server.context, body)
-    if missing := server.missing(person, server.needs(body.profile)):
-        raise Denied(f"link an account for {', '.join(missing)} first", "account_not_linked")
-    review = server.database.submit(
-        person.owner,
-        person.model_dump(mode="json"),
-        body,
-        "",
-        server.context.revision,
-        idempotency_key,
-    )
-    return server.database.get(person.owner, review)
-
-
-@private.get("/reviews", tags=["reviews"])
-def list_reviews(
-    server: Server, person: Person, limit: Limit = 30, before: Cursor = None
-) -> ReviewPage:
-    start = _cursor(before) if before else None
-    rows = server.database.list(person.owner, limit + 1, start)
-    reviews, following = _page(server, person, rows, limit, "findings")
-    return ReviewPage(reviews=reviews, next=following)
-
-
-@private.get("/reviews/{review}", tags=["reviews"])
-def get_review(server: Server, person: Person, review: UUID) -> Review:
-    return server.review(person, review)
-
-
-@private.post("/reviews/{review}/cancel", status_code=204, tags=["reviews"])
-def cancel_review(server: Server, person: Person, review: UUID) -> None:
-    """Stop a review. Requests that a model already received may still be charged."""
-    server.database.cancel(person.owner, review)
-
-
-def _profile(server: Services, person: Principal, name: str) -> ProfileFile:
-    server.gate.authorize(person, server.context, name)
-    return server.context.profiles[name]
-
-
-@private.get("/reviews/{review}/context", tags=["detail"])
-def get_context(server: Server, person: Person, review: UUID) -> ContextReport:
-    """Tickets, builds, releases and telemetry as they are now, read as this person."""
-    found = server.review(person, review)
-    profile = _profile(server, person, found.profile)
-    return context_report(found, profile, server.collector(person))
-
-
-@private.get("/reviews/{review}/diff", tags=["detail"])
-def get_diff(
-    server: Server,
-    person: Person,
-    review: UUID,
-    source: Annotated[Slug | None, Query()] = None,
-    path: Annotated[str | None, Query(max_length=1024)] = None,
-) -> Diff:
-    found = server.review(person, review)
-    changes, _ = server.artifact(person, review, "changes")
-    return diff(found, changes, server.collector(person), source, path)
-
-
-@private.get("/reviews/{review}/graph", tags=["detail"])
-def get_graph(
-    server: Server,
-    person: Person,
-    review: UUID,
-    focus: Annotated[str | None, Query(max_length=64)] = None,
-    depth: Annotated[int, Query(ge=1, le=6)] = 2,
-) -> GraphView:
-    server.review(person, review)
-    nodes, expires = server.artifact(person, review, "nodes")
-    edges, _ = server.artifact(person, review, "edges")
-    return graph_view(nodes, edges, expires, focus, depth)
-
-
-@private.get("/reviews/{review}/evidence", tags=["agents"])
-def get_evidence(server: Server, person: Person, review: UUID) -> AgentEvidence:
-    """What a coding agent may know: findings and facts without names, paths or text."""
-    server.review(person, review)
-    found, _ = server.artifact(person, review, "evidence")
-    return AgentEvidence.model_validate(found[0])
-
-
 @private.get("/usage", tags=["usage"])
 def usage(
-    server: Server, person: Person, review: UUID | None = None, limit: Limit = 100
+    server: Server, person: Person, question: UUID | None = None, limit: Limit = 100
 ) -> UsageReport:
     """What models used. It is recorded only and changes nothing about any answer."""
     return UsageReport(
-        calls=server.database.usage(person.owner, review, limit),
-        totals=server.database.usage_totals(person.owner, review),
+        calls=server.database.usage(person.owner, question, limit),
+        totals=server.database.usage_totals(person.owner, question),
     )
 
 

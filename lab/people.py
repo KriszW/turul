@@ -1,4 +1,4 @@
-"""Synthetic people who use Turul the way its clients do: sign in, link, ask, review."""
+"""Synthetic people who use Turul the way its clients do: sign in, link, ask, look up."""
 
 from __future__ import annotations
 
@@ -132,26 +132,13 @@ class Person:
             linked.append(account["name"])
         return linked
 
-    def submit(self, profile: str = "backend", change: int = 101, **more: Any) -> str:
-        body = {"profile": profile, "selection": {"change": change}, **more}
-        return self.ask("POST", "/v1/reviews", json=body).raise_for_status().json()["id"]
-
-    def submit_pending(self, profile: str, base: str, files: dict[str, str | None]) -> str:
-        """Ask for a review of files that were never committed, on top of ``base``."""
-        body = {
-            "profile": profile,
-            "selection": {"base": base, "head": base},
-            "pending": [{"path": path, "text": text} for path, text in files.items()],
-        }
-        return self.ask("POST", "/v1/reviews", json=body).raise_for_status().json()["id"]
-
     def submit_question(self, question: str, profile: str = "company", **more: Any) -> str:
         body = {"profile": profile, "question": question, **more}
         return self.ask("POST", "/v1/questions", json=body).raise_for_status().json()["id"]
 
     def question(self, *arguments: Any, **options: Any) -> dict[str, Any]:
         """Ask something and wait for the answer."""
-        return self.wait(self.submit_question(*arguments, **options), kind="questions")
+        return self.wait(self.submit_question(*arguments, **options))
 
     def look(self, tool: str, profile: str = "company", **lookup: Any) -> dict[str, Any]:
         """Look something up, as often as the server says that it still reads."""
@@ -163,15 +150,12 @@ class Person:
             time.sleep(1)
         return answer.raise_for_status().json()
 
-    def wait(self, job: str, seconds: float = 120, kind: str = "reviews") -> dict[str, Any]:
+    def wait(self, question: str, seconds: float = 120) -> dict[str, Any]:
         deadline = time.monotonic() + seconds
         while True:
-            found = self.get(f"/v1/{kind}/{job}")
+            found = self.get(f"/v1/questions/{question}")
             if found["state"] in FINAL:
                 return found
             if time.monotonic() > deadline:
-                raise TimeoutError(f"{job} is still {found['state']}")
+                raise TimeoutError(f"{question} is still {found['state']}")
             time.sleep(0.2)
-
-    def review(self, *arguments: Any, **options: Any) -> dict[str, Any]:
-        return self.wait(self.submit(*arguments, **options))

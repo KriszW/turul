@@ -1,7 +1,7 @@
 //! A pretend Turul with a sign-in page, for journeys that need no lab.
 //!
-//! It keeps just enough state to be signed in to, linked, and asked questions and for
-//! reviews. Its text is hostile on purpose: whatever shows it must stay harmless.
+//! It keeps just enough state to be signed in to, linked, and asked questions. Its text is
+//! hostile on purpose: whatever shows it must stay harmless.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
@@ -17,11 +17,6 @@ use crate::stub::{Answer, Request, Stub};
 /// Clears a screen, changes a window title and reverses text when printed as it is.
 pub const HOSTILE: &str = "\u{1b}[2J\u{1b}]0;owned\u{7}\u{202e}evil\u{9b}31m";
 
-/// The finished review with findings that is in the history from the start.
-pub const FINISHED: &str = "6f1c0d52-6a39-4a4e-9d5f-0b8f6f9c2a10";
-pub const FAILED: &str = "7a2d1e63-7b4a-4b5f-8e60-1c907a0d3b21";
-pub const WITHHELD: &str = "8b3e2f74-8c5b-4c60-9f71-2da18b1e4c32";
-
 /// What the program of `by_page` has to know.
 pub const CLIENT_SECRET: &str = "client-secret-1";
 
@@ -35,13 +30,12 @@ pub enum Consent {
     Wait,
 }
 
-/// How a review or a question that was asked for ends.
+/// How a question ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    /// With findings, or with an answer.
-    Findings,
-    /// Without findings, or with an answer that nothing is known.
-    Clean,
+    Answered,
+    /// With an answer that says only what is not known.
+    Unknown,
     Failure,
     /// Runs until it is cancelled.
     Endless,
@@ -56,8 +50,6 @@ pub struct World {
     pub by_token: bool,
     pub accounts: Vec<Value>,
     pub profiles: Vec<Value>,
-    /// Newest first.
-    pub reviews: Vec<Value>,
     /// Newest first.
     pub questions: Vec<Value>,
     /// The coding agents that the server remembers.
@@ -208,7 +200,7 @@ fn answer(world: &mut World, request: &Request) -> Answer {
     if let Some(refused) = beyond_the_contract(request) {
         return refused;
     }
-    api(world, request, &call)
+    api(world, request)
 }
 
 /// Refuses numbers and names in a query that the real server would refuse too.
@@ -311,7 +303,7 @@ fn token(world: &mut World, request: &Request) -> Answer {
     }
 }
 
-fn api(world: &mut World, request: &Request, call: &str) -> Answer {
+fn api(world: &mut World, request: &Request) -> Answer {
     let parts: Vec<_> = request.path.trim_matches('/').split('/').collect();
     let nothing = || Answer::text(204, "");
     match (request.method.as_str(), parts.as_slice()) {
@@ -366,104 +358,8 @@ fn api(world: &mut World, request: &Request, call: &str) -> Answer {
                 _ => Answer::error(403, "account_not_linked", "the account is not linked"),
             }
         }
-        ("POST", ["v1", "reviews"]) => {
-            let review = submitted(&request.json(), world.reviews.len());
-            world.reviews.insert(0, review.clone());
-            Answer::json(202, &review)
-        }
-        ("GET", ["v1", "reviews"]) => {
-            let details = ["request", "workspace_revision", "pins", "result"];
-            page(request, "reviews", world.reviews.iter(), &details)
-        }
         ("GET", ["v1", "usage"]) => Answer::json(200, &usage()),
-        (_, ["v1", "reviews", id, rest @ ..]) => {
-            let outcome = world.outcome;
-            let review = world.reviews.iter_mut().find(|r| r["id"] == **id);
-            let Some(review) = review else {
-                return Answer::error(404, "not_found", "there is no such review");
-            };
-            about_review(request, rest, review, outcome)
-                .unwrap_or_else(|| Answer::error(404, "not_found", call))
-        }
         _ => questions::api(world, request, &parts),
-    }
-}
-
-/// The part of a list that was asked for, without what only one of them has.
-pub(crate) fn page<'a>(
-    request: &Request,
-    name: &str,
-    all: impl Iterator<Item = &'a Value>,
-    details: &[&str],
-) -> Answer {
-    let number = |field: &str| request.field(field).and_then(|text| text.parse().ok());
-    let (limit, start) = (number("limit").unwrap_or(20), number("before").unwrap_or(0));
-    let mut rest: Vec<_> = all.skip(start).cloned().collect();
-    let more = rest.len() > limit;
-    rest.truncate(limit);
-    for one in &mut rest {
-        let fields = one.as_object_mut().expect("everything listed is an object");
-        fields.retain(|field, _| !details.contains(&&**field));
-    }
-    let next = more.then(|| (start + limit).to_string());
-    Answer::json(200, &json!({name: rest, "next": next}))
-}
-
-fn about_review(
-    request: &Request,
-    rest: &[&str],
-    review: &mut Value,
-    outcome: Outcome,
-) -> Option<Answer> {
-    let finished = review["finished_at"].is_string();
-    Some(match (request.method.as_str(), rest) {
-        ("GET", []) => {
-            advance(review, outcome);
-            Answer::json(200, review)
-        }
-        ("POST", ["cancel"]) if finished => {
-            Answer::error(409, "conflict", "the review has already finished")
-        }
-        ("POST", ["cancel"]) => {
-            review["state"] = json!("cancelled");
-            review["finished_at"] = json!("2026-03-04T05:07:00Z");
-            Answer::text(204, "")
-        }
-        ("GET", [_]) if review["result"].is_null() => {
-            Answer::error(409, "no_result", "the review has no result")
-        }
-        ("GET", ["context"]) => Answer::json(200, &context()),
-        ("GET", ["diff"]) => Answer::json(200, &diff(request)),
-        ("GET", ["graph"]) => Answer::json(200, &graph()),
-        ("GET", ["evidence"]) => Answer::json(200, &evidence()),
-        _ => return None,
-    })
-}
-
-/// Moves a review one state further each time somebody looks.
-fn advance(review: &mut Value, outcome: Outcome) {
-    let end = |review: &mut Value, state: &str| {
-        review["state"] = json!(state);
-        review["finished_at"] = json!("2026-03-04T05:07:00Z");
-    };
-    match (review["state"].as_str(), outcome) {
-        (Some("queued"), _) => review["state"] = json!("running"),
-        (Some("running"), Outcome::Endless) => {}
-        (Some("running"), Outcome::Failure) => {
-            end(review, "failed");
-            review["failure"] = json!(format!("the source could not be read {HOSTILE}"));
-        }
-        (Some("running"), Outcome::Clean) => {
-            end(review, "completed");
-            review["findings"] = json!(0);
-            review["result"] = clean_result();
-        }
-        (Some("running"), Outcome::Findings) => {
-            end(review, "completed");
-            review["findings"] = json!(2);
-            review["result"] = result();
-        }
-        _ => {}
     }
 }
 
@@ -493,7 +389,7 @@ fn world() -> World {
     };
     World {
         consent: Consent::Agree,
-        outcome: Outcome::Findings,
+        outcome: Outcome::Answered,
         lifetime: 3600,
         by_token: false,
         accounts: vec![
@@ -516,7 +412,6 @@ fn world() -> World {
                 Value::Null,
             ),
         ],
-        reviews: vec![finished(), failed(), withheld()],
         questions: questions::history(),
         agents: BTreeSet::new(),
         instead: Vec::new(),
@@ -528,192 +423,6 @@ fn world() -> World {
     }
 }
 
-fn review(id: &str, state: &str, title: &str) -> Value {
-    json!({
-        "id": id, "profile": "backend", "title": title, "state": state,
-        "created_at": "2026-03-04T05:06:07Z", "finished_at": "2026-03-04T05:06:37Z",
-        "failure": null, "findings": null, "withheld": false,
-        "request": {"profile": "backend", "selection": {"change": 101}},
-        "workspace_revision": "r1", "pins": [], "result": null,
-    })
-}
-
-fn finished() -> Value {
-    let mut review = review(FINISHED, "completed", "Remove the orders endpoint");
-    review["findings"] = json!(2);
-    review["pins"] = json!([
-        {"source": "orders", "base": "1111111", "head": "2222222", "role": "primary"},
-        {"source": "storefront", "base": "3333333", "head": "3333333", "role": "related"},
-    ]);
-    review["result"] = result();
-    review
-}
-
-fn failed() -> Value {
-    let mut review = review(FAILED, "failed", &format!("Hostile {HOSTILE} title"));
-    review["failure"] = json!(format!("the source \"orders\" denied access {HOSTILE}"));
-    review
-}
-
-fn withheld() -> Value {
-    let mut review = review(WITHHELD, "completed", "");
-    review["withheld"] = json!(true);
-    review
-}
-
-fn submitted(request: &Value, number: usize) -> Value {
-    let id = format!("{number:08x}-0000-4000-8000-000000000000");
-    let title = match &request["selection"]["change"] {
-        Value::Null => "uncommitted work".to_owned(),
-        change => format!("Change {change}"),
-    };
-    let mut review = review(&id, "queued", &title);
-    review["profile"] = request["profile"].clone();
-    review["request"] = request.clone();
-    review["finished_at"] = Value::Null;
-    review
-}
-
-fn finding(fingerprint: &str, basis: &str, severity: &str, title: &str) -> Value {
-    json!({
-        "fingerprint": fingerprint, "rule": "endpoint_removed", "category": "contracts",
-        "severity": severity, "confidence": "high", "basis": basis, "disputed": false,
-        "title": title,
-        "explanation": "The storefront still calls GET /orders/{id}.\nIt will get a 404.",
-        "how_to_verify": "Call the endpoint after the deployment.",
-        "rollout": ["primary-first", "combined"],
-        "evidence": [
-            {"role": "change", "side": "base", "source": "orders", "revision": "1111111",
-             "path": "src/OrdersController.cs", "line": 3, "end_line": 4,
-             "symbol": "OrdersController.Get", "entity": "http:GET /orders/{}",
-             "note": "the removed endpoint"},
-            {"role": "dependent", "side": "head", "source": "storefront", "revision": "3333333",
-             "path": "src/api.ts", "line": 12, "end_line": 12, "symbol": "loadOrder",
-             "entity": "http:GET /orders/{}", "note": "still calls it"},
-        ],
-        "assessments": [
-            {"model": "verifier", "phase": "verify", "verdict": "stands", "reason": "It is called."},
-        ],
-    })
-}
-
-fn result() -> Value {
-    json!({
-        "findings": [
-            finding("aaaa1111", "deterministic", "critical", "The storefront calls a removed endpoint"),
-            finding("bbbb2222", "model", "medium", &format!("Hostile {HOSTILE} finding")),
-        ],
-        "dismissed": [finding("cccc3333", "model", "low", "A refuted claim")],
-        "signals": [finding("dddd4444", "model", "high", "A possible race that nobody settled")],
-        "coverage": {
-            "sources": [
-                {"source": "orders", "side": "head", "analyzed": 12, "unsupported": 3,
-                 "unparsed": ["src/Broken.cs"], "oversized": ["data/big.json"]},
-                {"source": "storefront", "side": "head", "analyzed": 8, "unsupported": 0,
-                 "unparsed": [], "oversized": []},
-            ],
-            "passes": [
-                {"phase": "review", "name": "contracts", "model": "reviewer",
-                 "status": "completed", "detail": ""},
-                {"phase": "review", "name": "concurrency", "model": "reviewer",
-                 "status": "failed", "detail": "the model did not answer"},
-                {"phase": "review", "name": "data", "model": "reviewer",
-                 "status": "skipped", "detail": "nothing in this change to examine"},
-            ],
-            "unresolved_calls": 4,
-            "context_gaps": ["builds: the build server did not answer"],
-            "limitations": ["Calls through reflection are not followed."],
-        },
-        "stats": {"files": 2, "entities_added": 1, "entities_removed": 1, "entities_changed": 3,
-            "links_checked": 9},
-        "usage_complete": false,
-    })
-}
-
-fn clean_result() -> Value {
-    json!({
-        "findings": [], "dismissed": [], "signals": [],
-        "coverage": {"sources": [], "passes": [], "unresolved_calls": 0, "context_gaps": [],
-            "limitations": []},
-        "stats": {"files": 1, "entities_added": 0, "entities_removed": 0, "entities_changed": 1,
-            "links_checked": 2},
-        "usage_complete": true,
-    })
-}
-
-fn context() -> Value {
-    json!({
-        "facts": [
-            {"provider": "tickets", "kind": "work_item", "title": format!("Ticket {HOSTILE}"),
-             "reference": "SHOP-7", "attributes": {"state": "Doing", "points": 3},
-             "text": "Remove the old endpoint.", "signal": "work_open", "source": "orders",
-             "keys": ["SHOP-7"], "keys_complete": true, "observed_at": "2026-03-04T05:06:07Z",
-             "sensitive": false, "redacted": 1},
-        ],
-        "gaps": ["builds: the build server did not answer"],
-    })
-}
-
-fn diff(request: &Request) -> Value {
-    let source = request.field("source").unwrap_or("orders".into());
-    let second = request.field("path").as_deref() == Some("src/Startup.cs");
-    let row = |kind: &str, base: Option<(u64, &str)>, head: Option<(u64, &str)>, found: &[&str]| {
-        json!({"kind": kind, "base_line": base.map(|b| b.0), "base_text": base.map(|b| b.1),
-            "head_line": head.map(|h| h.0), "head_text": head.map(|h| h.1), "findings": found})
-    };
-    json!({
-        "source": source,
-        "files": [
-            {"path": "src/OrdersController.cs", "status": "modified", "findings": 1},
-            {"path": "src/Startup.cs", "status": "added", "findings": 0},
-        ],
-        "selected": u8::from(second),
-        "rows": [
-            row("same", Some((1, "class OrdersController")), Some((1, "class OrdersController")), &[]),
-            row("removed", Some((3, "  [HttpGet(\"/orders/{id}\")]")), None, &["aaaa1111"]),
-            row("changed", Some((4, "  Order Get(int id)")), Some((3, "  Order Find(int id)")), &[]),
-            row("gap", None, None, &[]),
-            row("added", None, Some((40, &format!("  // {HOSTILE}"))), &[]),
-        ],
-        "truncated": false,
-        "note": "Only the part around the changes is shown.",
-    })
-}
-
-fn graph() -> Value {
-    let node = |id: &str, source: &str, kind: &str, name: &str, change: &str| {
-        json!({"id": id, "source": source, "side": "head", "kind": kind, "name": name,
-            "language": "csharp", "path": "src/file", "line": 3, "change": change})
-    };
-    let edge = |origin: &str, target: &str, kind: &str, resolution: &str| {
-        json!({"origin": origin, "target": target, "kind": kind, "resolution": resolution,
-            "path": "src/file", "line": 5})
-    };
-    json!({
-        "nodes": [
-            node("n1", "orders", "endpoint", "GET /orders/{}", "removed"),
-            node("n2", "orders", "method", "OrdersController.Get", "changed"),
-            node("n3", "storefront", "function", "loadOrder", "unchanged"),
-        ],
-        "edges": [edge("n2", "n1", "handles", "exact"), edge("n3", "n1", "request", "inferred")],
-        "truncated": false,
-        "expires_at": "2026-04-04T05:06:07Z",
-    })
-}
-
-fn evidence() -> Value {
-    json!({
-        "findings": [
-            {"finding": "f1", "rule": "endpoint_removed", "category": "contracts",
-             "severity": "critical", "confidence": "high", "basis": "deterministic",
-             "disputed": false, "rollout": ["primary-first"], "facts": ["n1"]},
-        ],
-        "facts": [{"id": "n1", "kind": "endpoint", "removed": true}],
-        "sources": [{"id": "s1", "role": "primary", "changed": true}],
-        "notice": "names_paths_and_source_withheld",
-    })
-}
-
 fn usage() -> Value {
     json!({
         "totals": [
@@ -723,10 +432,12 @@ fn usage() -> Value {
              "ai_credits": null},
         ],
         "calls": [
-            {"review_id": FINISHED, "call_id": WITHHELD, "phase": "review", "sdk": "anthropic",
-             "model": "model-1", "status": "completed", "started_at": "2026-03-04T05:06:08Z",
-             "input_tokens": 1200, "output_tokens": 340, "cache_read_tokens": 100,
-             "cache_write_tokens": 0, "estimated_usd": 0.0123, "ai_credits": null},
+            {"question_id": questions::ANSWERED,
+             "call_id": "6f1c0d52-6a39-4a4e-9d5f-0b8f6f9c2a10", "phase": "ask:1",
+             "sdk": "anthropic", "model": "model-1", "status": "completed",
+             "started_at": "2026-03-04T05:06:08Z", "input_tokens": 1200, "output_tokens": 340,
+             "cache_read_tokens": 100, "cache_write_tokens": 0, "estimated_usd": 0.0123,
+             "ai_credits": null},
         ],
     })
 }

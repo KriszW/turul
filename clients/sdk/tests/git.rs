@@ -20,7 +20,7 @@ fn sent(work: &Uncommitted) -> Vec<String> {
 }
 
 fn read(repository: &Repository) -> Uncommitted {
-    Uncommitted::read(repository.path(), None).unwrap()
+    Uncommitted::read(repository.path()).unwrap()
 }
 
 const LONG: &str = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n";
@@ -46,7 +46,7 @@ fn every_kind_of_change_is_sent() {
 
     let index = repository.path().join(".git/index");
     let before = std::fs::read(&index).unwrap();
-    let work = Uncommitted::read(&repository.path().join("dir"), None).unwrap();
+    let work = Uncommitted::read(&repository.path().join("dir")).unwrap();
     assert_eq!(std::fs::read(&index).unwrap(), before, "nothing is written");
     assert_eq!(work.start, repository.git(&["rev-parse", "HEAD"]));
     assert_eq!(work.skipped, []);
@@ -206,12 +206,9 @@ fn commits_that_no_remote_has_are_part_of_the_work() {
     let lookup = work.impact().unwrap();
     assert_eq!(lookup, NewLookup::impact(format!("commit {shared}")));
 
-    let work = Uncommitted::read(repository.path(), Some("HEAD")).unwrap();
-    assert_eq!(sent(&work), ["c.txt=changed again\n"]);
-
     repository.git(&["checkout", "--quiet", "--orphan", "fresh"]);
     repository.commit();
-    let error = Uncommitted::read(repository.path(), None).unwrap_err();
+    let error = Uncommitted::read(repository.path()).unwrap_err();
     assert!(
         error.message.contains("no commit of this branch"),
         "{error}"
@@ -233,29 +230,23 @@ fn an_unfinished_merge_is_refused() {
         .output()
         .unwrap();
     assert!(!merge.status.success());
-    let error = Uncommitted::read(repository.path(), None).unwrap_err();
+    let error = Uncommitted::read(repository.path()).unwrap_err();
     assert_eq!(error.message, *"a.txt has unresolved merge conflicts");
 }
 
 #[test]
 fn places_without_work_are_explained() {
-    fn refused(path: &Path, head: Option<&str>) -> String {
-        Uncommitted::read(path, head).unwrap_err().to_string()
+    fn refused(path: &Path) -> String {
+        Uncommitted::read(path).unwrap_err().to_string()
     }
     let empty = Scratch::new("git");
     let path = empty.path();
-    let missing = refused(&path.join("missing"), None);
+    let missing = refused(&path.join("missing"));
     assert!(missing.contains("is not a directory"), "{missing}");
     let repository = Repository::inside(path.to_owned());
-    assert!(refused(path, None).contains("has no commit yet"));
-    assert!(refused(path, Some("--output=x")).contains("not a revision"));
-    assert!(refused(path, Some("nowhere")).contains("has no commit nowhere"));
+    assert!(refused(path).contains("has no commit yet"));
     repository.git(&["config", "core.bare", "true"]);
-    assert!(
-        refused(path, None).contains("bare"),
-        "{}",
-        refused(path, None)
-    );
+    assert!(refused(path).contains("bare"), "{}", refused(path));
     let root = path.ancestors().last().unwrap();
-    assert!(refused(root, None).contains("is not in a Git repository"));
+    assert!(refused(root).contains("is not in a Git repository"));
 }

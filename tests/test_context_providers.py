@@ -95,7 +95,7 @@ def test_notion_pages_follow_pagination_and_nesting(connect):
     ]
 
 
-def test_markdown_documents_use_the_reviewed_revision_of_their_source(connect, sim):
+def test_markdown_documents_use_the_given_revision_of_their_source(connect, sim):
     orders = connect("github", {"endpoint": f"{BASE}/github", "repository": "shop/orders"})
     options = {"source": "orders", "paths": ["docs/**/*.md"]}
     documents = connect("markdown", options, source=lambda name: orders)

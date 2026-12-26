@@ -29,7 +29,7 @@ pub struct Linked {
 }
 
 impl Account {
-    /// True when reviews can use the account now.
+    /// True when questions can use the account now.
     pub fn is_usable(&self) -> bool {
         let lasts = self.expires_at.is_none_or(|end| end > Timestamp::now());
         self.linked && (lasts || self.renewable)

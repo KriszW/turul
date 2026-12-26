@@ -41,6 +41,7 @@ fn signed_in() -> Desk {
     desk.sees("Press Enter to sign in");
     desk.press(KeyCode::Enter);
     desk.sees(ASKED);
+    desk.sees("Profile backend");
     desk
 }
 

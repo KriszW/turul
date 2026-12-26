@@ -24,7 +24,7 @@ from .logs import failure
 log = logging.getLogger("turul.api")
 OPEN = frozenset({"/health", "/ready", "/v1/auth"})
 # These can have the files that somebody has changed and not committed.
-LARGE = frozenset({"/v1/reviews", "/v1/lookups", "/v1/agents/lookups"})
+LARGE = frozenset({"/v1/lookups", "/v1/agents/lookups"})
 MAX_BODY = 24_000_000
 SMALL_BODY = 64_000
 BODY_SECONDS = 60

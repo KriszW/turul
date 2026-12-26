@@ -96,9 +96,7 @@ pub fn failure(error: &Error, json: bool) {
         Some(Remedy::SignIn) => Some("run \"turul login\""),
         Some(Remedy::LinkAccounts) => Some("run \"turul accounts link\""),
         Some(Remedy::LinkAgain) => Some("run \"turul accounts link NAME\""),
-        None if error.code == "still_running" => {
-            Some("\"turul answer --wait\" or \"turul show --wait\" goes on waiting")
-        }
+        None if error.code == "still_running" => Some("\"turul answer --wait\" goes on waiting"),
         None => None,
     };
     if json {

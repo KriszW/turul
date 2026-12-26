@@ -1,10 +1,9 @@
-# Changes to the synthetic shop with the findings a good review reports.
+# Changes to the synthetic shop with what the impact check has to report about them.
 #
-# change:   numbered fixture changes by source; the first source is the one reviewed
+# change:   numbered fixture changes by source; the first source is the one in question
 # edits:    replacements on the main branch, by source and file
 # workload: setting names of a running workload, as a complete list
-# expect:   "rule source:path" for every finding that must be reported
-# may:      acceptable findings that are not required
+# expect:   "rule source:path" for everything that must be reported
 #
 # A case without "expect" is clean: anything it reports is a false alarm.
 
@@ -99,11 +98,6 @@
       index/index.go: [["\ti.mu.Lock()\n\tdefer i.mu.Unlock()\n", ""]]
   expect: [lock_removed search:index/index.go]
 
-- name: a value that other systems may compare is respelled
-  edits:
-    orders: {src/OrderService.cs: [['"cancelled"', '"canceled"']]}
-  may: [behaviour_change_reaches_callers, contract_meaning_changed, change_untested]
-
 # --- clean ------------------------------------------------------------------------
 
 - name: code is tidied without a change in behaviour
@@ -112,8 +106,11 @@
 - name: a setting is added and the running workload already has it
   change: {orders: 104}
   workload: {orders: [ORDERS_DB, PAYMENTS_URL]}
-  # The setting is fine, but the change also calls a payment service without handling failures.
-  may: [failure_unhandled orders:src/OrderService.cs]
+
+# What a value means to others cannot be told from the code, so nothing is claimed about it.
+- name: a value that other systems may compare is respelled
+  edits:
+    orders: {src/OrderService.cs: [['"cancelled"', '"canceled"']]}
 
 - name: an event gains a field
   edits:

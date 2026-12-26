@@ -30,6 +30,7 @@ fn signed_in() -> (Turul, Desk) {
     let (turul, mut desk) = desk();
     desk.click("Sign in");
     desk.sees(ASKED);
+    desk.sees("Reads orders");
     (turul, desk)
 }
 
@@ -451,7 +452,7 @@ fn a_running_question_is_stopped_after_a_question() {
 #[test]
 fn a_question_may_find_nothing_or_fail() {
     let (turul, mut desk) = signed_in();
-    turul.world().outcome = Outcome::Clean;
+    turul.world().outcome = Outcome::Unknown;
     desk.types("Who decided it?");
     desk.press(Key::Enter);
     let texts = desk.sees("What was found does not answer this.");

@@ -16,7 +16,7 @@ pub enum Kind {
     /// The person is known but may not do this.
     Denied,
     NotFound,
-    /// Not possible in the current state, for example cancelling a finished review.
+    /// Not possible in the current state, for example cancelling a finished question.
     Conflict,
     /// The server no longer keeps what was asked for.
     Expired,

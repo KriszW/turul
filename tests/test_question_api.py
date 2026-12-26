@@ -1,6 +1,8 @@
 """Questions over the API, from asking to everything that is behind an answer."""
 
 import json
+import time
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
@@ -47,9 +49,7 @@ def test_a_question_from_asking_to_the_answer(api):
     assert set(done["answer"]["statements"][0]["evidence"]) <= cited
     [row] = api.get("/v1/questions").json()["questions"]
     assert (row["title"], row["statements"], row["withheld"]) == (WHY, 3, False)
-    assert api.get("/v1/reviews").json()["reviews"] == []
-    refused(api.get(f"/v1/reviews/{asked['id']}"), 404, "not_found")
-    calls = api.get("/v1/usage", review=asked["id"]).json()["calls"]
+    calls = api.get("/v1/usage", question=asked["id"]).json()["calls"]
     assert {call["phase"] for call in calls} == {"ask:1", "ask:2"}
 
 
@@ -58,7 +58,7 @@ def test_a_repeated_submission_asks_only_once(api):
     again = api.submit_question(WHY, key="question-1")
     assert first.json()["id"] == again.json()["id"]
     refused(api.submit_question(DEADLINE, key="question-1"), 409, "conflict")
-    refused(api.submit(key="question-1"), 409, "conflict")
+    refused(api.submit_question(WHY, key="short"), 422, "invalid")
     assert len(api.get("/v1/questions").json()["questions"]) == 1
 
 
@@ -86,6 +86,15 @@ def test_only_the_account_of_the_model_has_to_be_linked(api):
     assert "link an account for 'tickets' first" in done["answer"]["gaps"]
 
 
+def test_a_model_account_that_has_ended_has_to_be_linked_again_first(api):
+    soon = (datetime.now(UTC) + timedelta(seconds=0.5)).isoformat()
+    account = {"kind": "bearer", "token": OWN, "expires_at": soon}
+    assert api.call("PUT", "/v1/accounts/personal", json=account).status_code == 204
+    time.sleep(0.6)
+    refused(api.submit_question(WHY, "operations"), 403, "account_not_linked")
+    assert api.get("/v1/questions").json()["questions"] == []
+
+
 def test_a_profile_without_a_model_only_finds_things(api):
     message = refused(api.submit_question(WHY, "rules-only"), 422, "invalid")
     assert "no model that answers questions" in message
@@ -110,6 +119,8 @@ def test_invalid_questions_say_where_and_not_what(api):
         answer = api.call("POST", "/v1/questions", json=body)
         refused(answer, 422, "invalid")
         assert secret not in answer.text
+    for raw in (b"", b"{", b"[]", b'"x"', b"\xff\xfe"):
+        refused(api.call("POST", "/v1/questions", content=raw), 422, "invalid")
     assert api.get("/v1/questions").json()["questions"] == []
 
 
@@ -138,14 +149,11 @@ def test_a_question_can_only_follow_an_answer_of_the_same_person_and_profile(api
     refused(api.submit_question(MORE, follows=str(uuid4())), 404, "not_found")
     api.world.link("bob")
     refused(api.submit_question(MORE, person="bob", follows=first), 404, "not_found")
-    review = follow(api.review("rules-only"))
-    refused(api.submit_question(MORE, follows=review), 404, "not_found")
     assert len(api.get("/v1/questions").json()["questions"]) == 1
 
 
 def test_questions_are_paged_without_gaps_or_repeats(api):
     ids = [api.submit_question(WHY).json()["id"] for _ in range(5)]
-    api.submit("rules-only")
     seen, before = [], None
     while True:
         page = api.get("/v1/questions", limit=2, **({"before": before} if before else {})).json()
@@ -154,7 +162,18 @@ def test_questions_are_paged_without_gaps_or_repeats(api):
         if not before:
             break
     assert seen == ids[::-1]
-    refused(api.get("/v1/questions", before="nonsense"), 422, "invalid")
+
+
+@pytest.mark.parametrize("query", [{"before": "nonsense"}, {"before": "é"}, {"limit": 0}])
+def test_pages_that_do_not_exist_are_refused(api, query):
+    refused(api.get("/v1/questions", **query), 422, "invalid")
+
+
+def test_a_question_that_expires_while_it_is_listed_disappears(api, monkeypatch):
+    path = api.ask(WHY)
+    monkeypatch.setattr(api.lab.database, "contributors", lambda owner, questions: {})
+    assert api.get("/v1/questions").json()["questions"] == []
+    refused(api.get(path), 404, "not_found")
 
 
 def test_a_question_can_be_cancelled_even_after_access_was_lost(api):
@@ -266,6 +285,22 @@ def test_a_question_exists_only_for_who_asked(api):
         refused(api.get(path + part, "bob"), 404, "not_found")
         refused(api.get(f"/v1/questions/{uuid4()}{part}"), 404, "not_found")
     assert api.get("/v1/questions", "bob").json() == {"questions": [], "next": None}
+    assert api.get("/v1/usage", "bob").json() == {"calls": [], "totals": []}
+    assert api.get("/v1/usage", "bob", question=follow(path)).json()["calls"] == []
+
+
+def test_usage_is_reported_per_question_and_in_total(api):
+    first, second = api.ask(WHY), api.ask(DEADLINE)
+    whole = api.get("/v1/usage").json()
+    one = api.get("/v1/usage", question=follow(first)).json()
+    other = api.get("/v1/usage", question=follow(second)).json()
+    assert one["calls"] and {call["question_id"] for call in one["calls"]} == {follow(first)}
+    assert len(whole["calls"]) == len(one["calls"]) + len(other["calls"])
+    assert {call["status"] for call in whole["calls"]} == {"completed"}
+    tokens = [report["totals"][0]["input_tokens"] for report in (whole, one, other)]
+    assert tokens[1] and tokens[0] == tokens[1] + tokens[2]
+    assert len(api.get("/v1/usage", limit=1).json()["calls"]) == 1
+    refused(api.get("/v1/usage", question="nothing"), 422, "invalid")
 
 
 @pytest.mark.parametrize("how", ["profile", "provider", "host", "account", "binding", "down"])
@@ -369,8 +404,16 @@ def test_uncommitted_work_is_compared_with_every_repository(api):
     # Without the work there is nothing to compare, and the earlier answer is not used.
     found = api.call("POST", "/v1/lookups", json=body).json()
     assert found["items"] == [] and "in the default branch already" in found["gaps"][0]
-    wrong = body | {"lookup": {"tool": "search", "about": "x"}, "pending": work}
-    refused(api.call("POST", "/v1/lookups", json=wrong), 422, "invalid")
+    secret = "hunter2-secret"
+    for wrong in (
+        {"lookup": {"tool": "search", "about": "x"}, "pending": work},
+        {"pending": [{"path": f"../{secret}", "text": secret}]},
+        {"pending": [{"path": "a.txt", secret: secret}]},
+        {"lookup": lookup | {"reference": secret * 100}},
+    ):
+        answer = api.call("POST", "/v1/lookups", json=body | wrong)
+        refused(answer, 422, "invalid")
+        assert secret not in answer.text
 
 
 @pytest.mark.parametrize(
@@ -378,7 +421,7 @@ def test_uncommitted_work_is_compared_with_every_repository(api):
     [
         ({"tool": "open", "reference": "SHOP-9999"}, "no such thing"),
         ({"tool": "impact"}, "say which change"),
-        ({"tool": "impact", "reference": "change 999"}, "no such thing"),
+        ({"tool": "impact", "reference": "change 999"}, "is not here"),
         ({"tool": "open"}, "say what to open"),
         ({"tool": "search", "about": "orders", "sources": ["nothing"]}, "no such source"),
         ({"tool": "search", "about": "a\0b"}, "null character"),
