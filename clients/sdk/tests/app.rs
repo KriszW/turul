@@ -467,7 +467,7 @@ fn a_question_does_not_take_a_person_away_from_something_else() {
     desk.app.show(ANSWERED.parse().unwrap());
     desk.until("the news", |app| app.notice.is_some());
     let app = &desk.app;
-    assert!(app.notice.as_ref().unwrap().text.contains("be6152a7"));
+    assert!(app.notice.as_ref().unwrap().text.contains("in the list"));
     assert_eq!(app.open.as_ref().unwrap().id.to_string(), ANSWERED);
 }
 
