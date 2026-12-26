@@ -37,7 +37,7 @@ def test_what_an_answer_needs_is_found_and_nothing_else_leaks():
     assert summary["questions"] >= 25 and summary["unanswerable"] >= 5
     assert (summary["missed"], summary["leaked"]) == (0, 0)
     # What the first evidence has saves a model a step. Raise this when it gets better.
-    assert summary["found_first"] >= 26
+    assert summary["found_first"] >= 36
     assert summary["characters_at_first"] < 10_000
 
 
@@ -66,7 +66,7 @@ def test_the_context_of_a_task_has_what_it_needs():
     labelled = load_questions(TASKS)
     scores = tasks.in_the_shop(POSTGRES, labelled)
     summary = tasks.totals(scores)
-    assert summary["tasks"] >= 12 and summary["needed"] >= 30
+    assert summary["tasks"] >= 13 and summary["needed"] >= 33
     assert (summary["missed"], summary["leaked"]) == (0, 0), scores
     # What is written around the evidence is not counted, so there is a little on top.
     assert all(item.size < task.most * 1.5 for item, task in zip(scores, labelled, strict=True))

@@ -5,7 +5,7 @@ use std::process::Command;
 
 use turul_sdk::Kind;
 use turul_sdk::git::{Change, Uncommitted};
-use turul_sdk::requests::{MAX_PENDING_TEXT, NewReview, NewSelection};
+use turul_sdk::requests::{MAX_PENDING_TEXT, NewLookup};
 use turul_testkit::{Repository, Scratch};
 
 /// What is sent: `path=text`, or `path` for a deletion.
@@ -102,8 +102,7 @@ fn what_cannot_be_sent_is_named_with_a_reason() {
         ]
     );
     assert!(work.is_empty());
-    let mut review = NewReview::new("backend", NewSelection::default());
-    let error = work.add_to(&mut review).unwrap_err();
+    let error = work.impact().unwrap_err();
     assert_eq!(error.kind, Kind::Invalid);
     assert!(error.message.contains("none of the uncommitted files"));
 }
@@ -140,9 +139,6 @@ fn a_rename_survives_what_happens_to_the_old_path() {
     let moved = format!("moved.txt={LONG}");
     assert_eq!(sent(&work), ["a.txt=a new file\n", "b.txt", &moved]);
     assert_eq!(work.skipped.len(), 1);
-    let mut review = NewReview::new("backend", NewSelection::change(1));
-    work.add_to(&mut review).unwrap();
-    assert_eq!(review.selection, NewSelection::change(1));
 }
 
 #[test]
@@ -193,9 +189,7 @@ fn commits_that_no_remote_has_are_part_of_the_work() {
     repository.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
     let clean = read(&repository);
     assert_eq!((clean.unpushed, clean.is_empty()), (0, true));
-    let error = clean
-        .add_to(&mut NewReview::new("backend", NewSelection::default()))
-        .unwrap_err();
+    let error = clean.impact().unwrap_err();
     assert!(error.message.contains("no uncommitted work"), "{error}");
 
     repository.write("b.txt", "committed here only\n");
@@ -209,15 +203,8 @@ fn commits_that_no_remote_has_are_part_of_the_work() {
         sent(&work),
         ["b.txt=committed here only\n", "c.txt=changed again\n"]
     );
-    let mut review = NewReview::new("backend", NewSelection::default());
-    work.add_to(&mut review).unwrap();
-    assert_eq!(review.selection, NewSelection::between(&shared, &shared));
-    review.selection = NewSelection {
-        base: Some("release".into()),
-        ..NewSelection::default()
-    };
-    work.add_to(&mut review).unwrap();
-    assert_eq!(review.selection, NewSelection::between("release", &shared));
+    let lookup = work.impact().unwrap();
+    assert_eq!(lookup, NewLookup::impact(format!("commit {shared}")));
 
     let work = Uncommitted::read(repository.path(), Some("HEAD")).unwrap();
     assert_eq!(sent(&work), ["c.txt=changed again\n"]);

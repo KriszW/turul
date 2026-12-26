@@ -80,6 +80,7 @@ Without a terminal, name one such account and give one value per line.
 | `sent [QUESTION]` | Prints exactly what a model was sent |
 | `search WORDS`, `files PATTERN`, `related NAME`, `history WORDS`, `state [WORDS]`, `rows TABLE` | Look something up without a model |
 | `open REFERENCE` | Reads one file, ticket, change, commit, build or mail, or a source of an answer |
+| `impact [CHANGE]` | Compares a change and shows what it breaks in every repository |
 | `sources` | Lists the systems and tables that can be read |
 | `context TASK` | Prints what a coding agent has to know for a task |
 | `cancel QUESTION\|REVIEW` | Stops a question or a review |
@@ -136,6 +137,28 @@ reads the last 24 hours.
 What they print is for people and has real names and addresses. **Do not give it to a coding
 agent.** Use `turul context` or `turul mcp` for that, where personal data stays hidden.
 
+### See what a change breaks
+
+```sh
+turul impact 102 --profile backend
+turul impact 101 --source orders --with "7 in shipping"
+turul impact my-branch --base release-2 --lines
+turul impact --uncommitted
+turul impact 102 --fail-on high
+```
+
+This needs no model either. Fixed rules compare both versions and look for users of what
+changed in every repository of the profile. Each problem names its place, how severe it is,
+and whether it is `proven` by the code or only `indicated`.
+
+`--with` adds a change that is deployed together with this one. `--source` says in which
+repository the change is. `--lines` also shows the changed lines.
+
+**No problems does not mean that the change is right**, only that no rule found one. A
+repository that could not be read is a gap. Gaps do not change the exit code, so a script
+has to look at `gaps` in the output of `--json`. When nothing was compared at all,
+`--fail-on` ends with 1.
+
 ### Ask for a review
 
 ```sh
@@ -187,7 +210,7 @@ errors go to standard error, where `--json` makes an error look like this:
 | 4 | You may not do this, an account is not linked, an answer is withheld, or `--fail-on` met a withheld result |
 | 5 | The server cannot be reached, or waiting took too long |
 | 6 | The question or the review failed, was interrupted or was cancelled |
-| 7 | The review has findings of the severity of `--fail-on` or worse |
+| 7 | `impact` or a review found something of the severity of `--fail-on` or worse |
 
 These numbers do not change. "Not found" and an answer with gaps are 0. Without `--fail-on`, findings do not change the exit code.
 
@@ -242,6 +265,7 @@ with the mouse, or with the keyboard alone:
 | `files` | Files by a part of their path |
 | `open` | A thing by its id (`e7`), ticket key, path, commit or change |
 | `related` | What uses a type, message, endpoint or table, in every repository |
+| `impact` | What a change breaks, or the work of the agent that is not pushed yet |
 | `history` | The changes of a file, and what was said about them |
 | `state` | What is deployed and running, and what failed |
 | `rows` | Logs and telemetry, with conditions and a time range |
@@ -265,6 +289,9 @@ Most agents take a configuration like this one:
 ```
 
 `--profile` is only needed if you may use several profiles.
+
+Without a change, `impact` compares the work that is not pushed in the directory where
+`turul mcp` was started. `--repo DIRECTORY` names another one. The agent cannot choose it.
 
 The agent reads as you, so it never sees more than you do and loses access when you do.
 Personal data arrives as tokens such as `<person:3>`. The agent can use a token in its next

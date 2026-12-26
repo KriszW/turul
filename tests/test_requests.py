@@ -98,8 +98,9 @@ def test_large_bodies_are_refused_as_soon_as_the_limit_is_passed(monkeypatch):
     status, body, _ = call.run()
     assert (status, body["error"]["code"]) == (413, "too_large")
     assert call.reads == 2 and call.reached is None
-    assert Call(path="/v1/reviews", chunks=[b"x" * 8] * 3).run()[0] == 200
-    assert Call(path="/v1/reviews", chunks=[b"x" * 8] * 4).run()[0] == 413
+    for path in ("/v1/lookups", "/v1/agents/lookups"):
+        assert Call(path=path, chunks=[b"x" * 8] * 3).run()[0] == 200
+        assert Call(path=path, chunks=[b"x" * 8] * 4).run()[0] == 413
 
 
 def test_a_body_that_never_ends_is_given_up(monkeypatch):

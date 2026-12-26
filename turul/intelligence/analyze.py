@@ -37,7 +37,7 @@ Parse = Callable[[Sequence[tuple[str, bytes]], dict[str, str]], list[FileGraph]]
 
 
 def parse_here(files: Sequence[tuple[str, bytes]], settings: dict[str, str]) -> list[FileGraph]:
-    """For source that is trusted, such as fixtures. Reviews use ``isolated.Parsers``."""
+    """For source that is trusted, such as fixtures. Everything else uses ``isolated.Parsers``."""
     return [parse_file(path, data, settings) for path, data in files]
 
 

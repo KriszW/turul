@@ -23,7 +23,14 @@ CLOSE = 0.6
 WORDS = 2_000
 # How much a lookup says about what matters. What the task names itself always comes first.
 NAMED = 100.0
-WEIGHTS = {"search": 1.0, "open": 1.0, "related": 0.6, "state": 0.5, "history": 0.5}
+WEIGHTS = {
+    "search": 1.0,
+    "open": 1.0,
+    "impact": 1.0,
+    "related": 0.6,
+    "state": 0.5,
+    "history": 0.5,
+}
 # What was found because of something else that was found says less.
 FURTHER = 0.6
 # Lets the second match of one lookup compete with the first one of another.
@@ -52,7 +59,9 @@ class Pack:
         """The ids of everything that matters, the best first, and what could not be read."""
         self._about.update(dict.fromkeys(keywords(task, TERMS), 1.0))
         first = opening(task)
-        found = self._look([(item, NAMED if item.tool == "open" else 1.0) for item in first])
+        found = self._look(
+            [(item, NAMED if item.tool in ("open", "impact") else 1.0) for item in first]
+        )
         named = [
             name
             for item, names in zip(first, found, strict=True)
@@ -122,7 +131,7 @@ class Pack:
         scores = {
             name: score
             for name, score in self._ranked().items()
-            if self._evidence.item(name).kind not in FILES
+            if self._evidence.item(name).kind not in ("comparison", *FILES)
         }
         least = CLOSE * max(scores.values(), default=0)
         return [name for name, score in scores.items() if score >= least][:SUBJECTS]
@@ -160,7 +169,7 @@ def _onward(item: Item) -> list[Lookup]:
     said = opening(_words(item))
     linked = opening(" ".join(str(value) for value in item.details.values()))
     return [
-        *(lookup for lookup in said if lookup.tool != "state"),
+        *(lookup for lookup in said if lookup.tool not in ("state", "impact")),
         *(lookup for lookup in linked if lookup.tool == "open"),
     ]
 

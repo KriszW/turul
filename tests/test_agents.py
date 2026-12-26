@@ -40,7 +40,7 @@ class Finder:
     def run(self, lookups):
         return [self.alone(lookup) for lookup in lookups]
 
-    def alone(self, lookup):
+    def alone(self, lookup, pending=()):
         self.asked.append(lookup)
         found = self.answers.get((lookup.tool, lookup.about or lookup.reference))
         if isinstance(found, list):

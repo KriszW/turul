@@ -28,6 +28,7 @@ impl Field {
                 Tool::Files => "Path",
                 Tool::Open => "What",
                 Tool::Related => "Name",
+                Tool::Impact => "Change",
                 Tool::Rows => "Text",
                 _ => "Words",
             },
@@ -36,7 +37,9 @@ impl Field {
             Self::Filters => "Conditions",
             Self::Group => "Count by",
             Self::Lines => "Lines",
+            Self::Revision if tool == Tool::Impact => "Compare with",
             Self::Revision => "Revision",
+            Self::Source if tool == Tool::Impact => "Change is in",
             Self::Source => "Only in",
             Self::Since => "Since",
             Self::Until => "Until",
@@ -50,6 +53,7 @@ impl Field {
                 Tool::Files => "a part of the path, or *.sql",
                 Tool::Open => "SHOP-12, docs/ordering.md, change 102, commit 1a2b3c4",
                 Tool::Related => "what is defined, called, sent or received",
+                Tool::Impact => "102, commit 1a2b3c4, or 101 in orders, 7 in shipping",
                 Tool::Rows => "only rows that have this text",
                 Tool::State => "optional",
                 Tool::History => "what the commits are about",
@@ -60,7 +64,9 @@ impl Field {
             Self::Filters => "Status=500; Message~timeout; DurationMs>1000",
             Self::Group => "Operation; Status",
             Self::Lines => "10-40",
+            Self::Revision if tool == Tool::Impact => "optional; otherwise the default branch",
             Self::Revision => "a branch, tag or commit",
+            Self::Source if tool == Tool::Impact => "only needed when several have such a change",
             Self::Source => "the names of systems; empty means all",
             Self::Since => "2026-01-31, or 2h or 3d ago",
             Self::Until => "the same",
@@ -75,6 +81,7 @@ pub fn about(tool: Tool) -> &'static str {
         Tool::Files => "files by their path",
         Tool::Open => "one file, ticket, change, commit or mail",
         Tool::Related => "what defines, calls, uses, sends or receives something",
+        Tool::Impact => "what a change breaks in all repositories",
         Tool::History => "commits about something, or those of one file",
         Tool::State => "how builds, deployments, workloads and alerts are now",
         Tool::Rows => "logs, requests and measurements",
@@ -82,11 +89,12 @@ pub fn about(tool: Tool) -> &'static str {
 }
 
 /// The tools in the order in which people need them.
-pub const TOOLS: [Tool; 7] = [
+pub const TOOLS: [Tool; 8] = [
     Tool::Search,
     Tool::Open,
     Tool::Files,
     Tool::Related,
+    Tool::Impact,
     Tool::History,
     Tool::State,
     Tool::Rows,
@@ -116,6 +124,7 @@ impl Finder {
             Tool::Search => &[Text, Source, Since, Until],
             Tool::Open => &[Text, Lines, Revision, Source],
             Tool::Files | Tool::Related | Tool::State => &[Text, Source],
+            Tool::Impact => &[Text, Revision, Source],
             Tool::History => &[Text, File, Source, Since, Until],
             Tool::Rows => &[Table, Filters, Group, Text, Source, Since, Until],
         }
@@ -160,13 +169,14 @@ impl Finder {
             return Err(Error::invalid(match self.tool {
                 Tool::Rows => "name a table",
                 Tool::Open => "write what to open",
+                Tool::Impact => "write which change",
                 _ => "write what to look for",
             }));
         }
         let mut lookup = NewLookup::new(self.tool);
         let text = given(Field::Text).to_owned();
         match self.tool {
-            Tool::Open => lookup.reference = text,
+            Tool::Open | Tool::Impact => lookup.reference = text,
             _ => lookup.about = text,
         }
         if self.tool == Tool::History {
@@ -235,6 +245,14 @@ mod tests {
         assert_eq!((lookup.first, lookup.last), (3, 9));
         assert_eq!(lookup.revision, "v1");
 
+        let impact = finder(
+            Tool::Impact,
+            &[(Field::Text, "102"), (Field::Revision, "release")],
+        );
+        let lookup = impact.request().unwrap();
+        assert_eq!((&*lookup.reference, &*lookup.about), ("102", ""));
+        assert_eq!(lookup.revision, "release");
+
         let history = finder(Tool::History, &[(Field::File, "a.cs")]);
         let lookup = history.request().unwrap();
         assert_eq!((&*lookup.reference, &*lookup.about), ("a.cs", ""));
@@ -263,6 +281,7 @@ mod tests {
         for (tool, field, value) in [
             (Tool::Search, Field::Text, " "),
             (Tool::Open, Field::Text, ""),
+            (Tool::Impact, Field::Text, ""),
             (Tool::History, Field::Text, ""),
             (Tool::Rows, Field::Text, "timeout"),
             (Tool::Open, Field::Lines, "9-3"),

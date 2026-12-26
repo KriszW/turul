@@ -3,6 +3,7 @@
 mod accounts;
 mod args;
 mod ask;
+mod impact;
 mod look;
 mod mcp;
 mod output;
@@ -33,7 +34,7 @@ fn main() -> ExitCode {
     }
 }
 
-/// The documented exit codes. The verdicts are in `ask` and `reviews`.
+/// The documented exit codes. The verdicts are in `ask`, `impact` and `reviews`.
 fn code(error: &Error) -> u8 {
     match error.kind {
         Kind::Invalid => 2,
@@ -91,6 +92,7 @@ fn run(arguments: Arguments) -> Result<u8> {
         Command::Answer(arguments) => return ask::answer(client, &arguments, json),
         Command::Sent { question, step } => ask::sent(client, &question, step, json)?,
         Command::Look(look) => look::look(client, look, json)?,
+        Command::Impact(arguments) => return impact::impact(client, arguments, json),
         Command::Open(arguments) => look::open(client, arguments, json)?,
         Command::Sources { profile } => look::sources(client, profile, json)?,
         Command::Context(arguments) => look::context(client, arguments, json)?,
@@ -128,11 +130,11 @@ fn run(arguments: Arguments) -> Result<u8> {
             let job = job.map(|name| ask::Job::find(client, &name)).transpose()?;
             reviews::usage(client, job.map(ask::Job::id), limit, json)?;
         }
-        Command::Mcp { profile } => {
+        Command::Mcp { profile, repo } => {
             if std::io::stdin().is_terminal() {
                 output::note("This speaks MCP with a coding agent. Press Ctrl-C to stop it.");
             }
-            mcp::serve(client.clone(), profile)?;
+            mcp::serve(client.clone(), profile, repo.unwrap_or_else(|| ".".into()))?;
         }
     }
     Ok(0)

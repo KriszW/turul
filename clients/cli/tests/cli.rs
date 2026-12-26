@@ -57,7 +57,9 @@ fn main() {
         everything_about_a_review_can_be_shown,
         everything_is_available_as_json,
         failures_are_json_when_asked,
-        uncommitted_work_is_sent_along,
+        what_a_change_breaks_is_told,
+        what_a_change_breaks_decides_the_exit_code_only_when_asked,
+        uncommitted_work_is_compared,
         without_uncommitted_work_nothing_is_sent,
     ));
     run(all);
@@ -253,10 +255,15 @@ fn many_programs_renew_one_sign_in_without_spending_a_token_twice() {
     turul.world().lifetime = 3600;
     let before = turul.stub.asked("/login/token").len();
     let running: Vec<_> = (0..5).map(|_| program.start(&["whoami"])).collect();
-    for one in running {
-        one.finish().ends(0);
+    let ran: Vec<_> = running.into_iter().map(|one| one.finish()).collect();
+    let spent: Vec<_> = turul.stub.asked("/login/token")[before..]
+        .iter()
+        .map(|request| request.field("refresh_token"))
+        .collect();
+    assert_eq!(spent.len(), 1, "{spent:?}");
+    for one in ran {
+        one.ends(0);
     }
-    assert_eq!(turul.stub.asked("/login/token").len(), before + 1);
 }
 
 fn every_failure_has_its_exit_code() {
@@ -1071,6 +1078,7 @@ fn everything_is_available_as_json() {
         "open e1 --of 9c4f",
         "sources -p backend",
         "context SHOP-12 -p backend",
+        "impact 101 -p backend",
         "ask why -p backend",
         "diff 6f1c",
         "graph 6f1c",
@@ -1105,9 +1113,75 @@ fn failures_are_json_when_asked() {
     assert_eq!(error["error"]["code"], "denied");
 }
 
-// --- uncommitted work ------------------------------------------------------------------
+// --- what a change breaks ---------------------------------------------------------------
 
-fn uncommitted_work_is_sent_along() {
+fn what_a_change_breaks_is_told() {
+    let turul = Turul::start();
+    let program = signed_in(&turul);
+    let ran = program.run(&["impact", "101", "-p", "backend"]).ends(0);
+    assert_harmless(&ran.out);
+    assert_has(
+        &ran.out,
+        &[
+            "comparison 101 in orders\n  Impact of 101\n",
+            "field orderId",
+            "HIGH shipping expects the field orderId, which is gone\n  src/worker.ts in shipping, \
+             proven\n",
+            "  |     message.orderId\n",
+        ],
+    );
+    assert!(!ran.out.contains("string OrderId"), "{}", ran.out);
+    let words = [
+        "impact",
+        "commit",
+        "1a2b3c4",
+        "--source",
+        "orders",
+        "--with",
+        "7 in shipping",
+        "--with",
+        "next in ledger",
+        "--base",
+        "release",
+        "--lines",
+        "-p",
+        "backend",
+    ];
+    assert_has(&program.run(&words).ends(0).out, &["-  string OrderId"]);
+    let sent = calls(&turul, "POST", "/v1/lookups");
+    assert_eq!(
+        sent[0],
+        json!({"profile": "backend", "lookup": {"tool": "impact", "reference": "101"}})
+    );
+    assert_eq!(
+        sent[1]["lookup"],
+        json!({"tool": "impact", "revision": "release",
+            "reference": "commit 1a2b3c4 in orders, 7 in shipping, next in ledger"})
+    );
+}
+
+fn what_a_change_breaks_decides_the_exit_code_only_when_asked() {
+    let turul = Turul::start();
+    let program = signed_in(&turul);
+    let impact = |change: &str, level: &str, code: i32| {
+        let words = ["impact", change, "-p", "backend", "--fail-on", level];
+        program.run(&words).ends(code)
+    };
+    assert_has(&impact("101", "high", 7).out, &["which is gone"]);
+    impact("101", "low", 7);
+    impact("101", "critical", 0);
+    impact("103", "low", 0);
+    // What was not compared is not harmless, but that is only a mistake for a script.
+    let ran = impact("404", "critical", 1);
+    assert_has(&ran.out, &["Nothing was found.", "not visible to you"]);
+    assert_has(&ran.err, &["nobody can tell"]);
+    program.run(&["impact", "404", "-p", "backend"]).ends(0);
+    let gone = Answer::error(503, "unavailable", "the server is stopping");
+    turul.world().answer("POST /v1/lookups", gone);
+    impact("103", "low", 5);
+}
+
+fn uncommitted_work_is_compared() {
     let turul = Turul::start();
     let mut program = signed_in(&turul);
     let repository = Repository::new(&[
@@ -1125,7 +1199,7 @@ fn uncommitted_work_is_sent_along() {
     program.directory = repository.path().to_owned();
 
     let ran = program
-        .run(&["review", "--uncommitted", "-p", "backend"])
+        .run(&["impact", "--uncommitted", "-p", "backend"])
         .ends(0);
     assert_has(
         &ran.err,
@@ -1137,8 +1211,13 @@ fn uncommitted_work_is_sent_along() {
             "not sent: image.png",
         ],
     );
-    let sent = &calls(&turul, "POST", "/v1/reviews")[0];
-    assert_eq!(sent["selection"], json!({"base": start, "head": start}));
+    assert_has(&ran.out, &["which is gone"]);
+    let sent = &calls(&turul, "POST", "/v1/lookups")[0];
+    let reference = format!("commit {start}");
+    assert_eq!(
+        sent["lookup"],
+        json!({"tool": "impact", "reference": reference})
+    );
     let mut paths: Vec<_> = sent["pending"].as_array().unwrap().iter().collect();
     paths.sort_by_key(|file| file["path"].as_str().map(str::to_owned));
     let paths: Vec<_> = paths.iter().map(|file| &file["path"]).collect();
@@ -1150,33 +1229,39 @@ fn uncommitted_work_is_sent_along() {
     program.directory = program.state().to_owned();
     let path = repository.path().to_string_lossy().into_owned();
     let elsewhere = [
-        "review",
-        "--pending",
+        "impact",
+        "-u",
         "--repo",
         &path,
+        "-s",
+        "orders",
+        "--with",
+        "7 in shipping",
         "-p",
         "backend",
-        "--head",
-        "HEAD",
         "--json",
     ];
     let answer = program.run(&elsewhere).ends(0).json();
     assert_eq!(answer["uncommitted"]["skipped"][0]["path"], "image.png");
-    let sent = &calls(&turul, "POST", "/v1/reviews")[1];
-    assert_eq!(sent["selection"], json!({"base": "HEAD", "head": "HEAD"}));
+    assert_eq!(answer["items"][2]["kind"], "diff");
+    let sent = &calls(&turul, "POST", "/v1/lookups")[1];
+    assert_eq!(
+        sent["lookup"]["reference"],
+        format!("{reference} in orders, 7 in shipping")
+    );
 }
 
 fn without_uncommitted_work_nothing_is_sent() {
     let turul = Turul::start();
     let mut program = signed_in(&turul);
     let repository = Repository::new(&[("kept.py", "1\n")]);
+    let work = ["impact", "--uncommitted", "-p", "backend"];
     program.directory = repository.path().to_owned();
-    program
-        .run(&["review", "--uncommitted", "-p", "backend"])
-        .ends(2);
+    let ran = program.run(&work).ends(2);
+    assert_has(&ran.err, &["no uncommitted work"]);
     program.directory = std::env::temp_dir();
-    program
-        .run(&["review", "--uncommitted", "-p", "backend"])
-        .ends(2);
-    assert!(calls(&turul, "POST", "/v1/reviews").is_empty());
+    program.run(&work).ends(2);
+    let ran = program.run(&["impact", "-p", "backend"]).ends(2);
+    assert_has(&ran.err, &["CHANGE"]);
+    assert!(calls(&turul, "POST", "/v1/lookups").is_empty());
 }

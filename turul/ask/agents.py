@@ -11,6 +11,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
+from hashlib import sha256
 from uuid import UUID
 
 from ..contracts import (
@@ -118,7 +119,7 @@ class Agents:
                     order = session.evidence.order(request.lookup)
                 except Invalid as error:
                     return session.hand([], [error.message], self._providers, request.most)
-            found = desk.alone(order)
+            found = desk.alone(order, request.pending)
             with session.lock:
                 [ids] = session.evidence.add([found], step)
                 return session.hand(ids, found.gaps, self._providers, request.most, found.cut)
@@ -168,7 +169,7 @@ class Agents:
     def _run(
         self, owner: str, request: ContextRequest | AgentLookup, work: Callable[[Desk], Handed]
     ) -> Handed:
-        key = type(request).__name__, request.model_dump_json()
+        key = type(request).__name__, sha256(request.model_dump_json().encode()).digest()
         return self._desks.run(owner, request.profile, key, work, for_models=True)
 
     def _session(self, owner: str, profile: str, name: UUID) -> _Session:

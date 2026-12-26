@@ -14,9 +14,9 @@ use crate::args::{ContextArguments, Look, OpenArguments, Place};
 use crate::ask::words;
 use crate::output::{BOLD, DIM, Progress, indented, note, print, print_json, section, table};
 
-const READING: &str = "reading the sources, which can take minutes the first time";
+pub const READING: &str = "reading the sources, which can take minutes the first time";
 
-fn chosen(client: &Client, profile: Option<String>) -> Result<String> {
+pub fn chosen(client: &Client, profile: Option<String>) -> Result<String> {
     profile.map_or_else(|| only_profile(client), Ok)
 }
 

@@ -10,7 +10,7 @@ import json
 import math
 import re
 import threading
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass
@@ -18,8 +18,20 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol, get_args
 
 from ..access import Session, named
-from ..contracts import Cell, Fact, Found, Item, Lookup, Source, SourceReport, SourceTable, Tool
+from ..contracts import (
+    Cell,
+    Fact,
+    Found,
+    Item,
+    Lookup,
+    PendingFile,
+    Source,
+    SourceReport,
+    SourceTable,
+    Tool,
+)
 from ..errors import Invalid, NotFound, TurulError
+from ..knowledge.impact import Impact, Target
 from ..knowledge.library import Document, Extract, Library, exact
 from ..knowledge.passages import KEY, is_prose, keywords, plain, split, spoken
 from ..knowledge.relations import End, Link, Relations
@@ -41,6 +53,7 @@ from ..providers.sdk import (
 )
 from ..storage import Files, storable
 from ..workspace import Context
+from .impact import Chosen, Named, Told, named_changes
 
 # Characters of one opened text, of one match in a search and of one state.
 PAGE = 30_000
@@ -58,14 +71,15 @@ COMMITS = 20
 SEARCHED_COMMITS = 300
 STATES = 25
 ROWS = 200
-# How many of the things that a text names are opened.
+# How many of the things that a text names are opened, and how many of the changes compared.
 NAMED = 4
+COMPARED = 2
 
 THREADS = 8
 # How things are now is asked from these. Tickets and documents are searched instead.
 RUNNING = ("delivery", "cloud", "runtime", "operations")
 # Lookups that everything indexed belongs to. A repository that could not be read is missing.
-EVERYWHERE = ("search", "files", "related")
+EVERYWHERE = ("search", "files", "related", "impact")
 # The end of these texts matters most.
 LOGGED = ("build", "deployment")
 NOT_HERE = "there is no such thing here, or it is not visible to you"
@@ -164,7 +178,7 @@ class Desk:
         if issubclass(adapter, Shelf):
             found |= {"search", "files"}
         if issubclass(adapter, SourceProvider):
-            found |= {"related", "history"}
+            found |= {"related", "impact", "history"}
         if issubclass(adapter, Searchable):
             found.add("search")
         if issubclass(adapter, FactProvider) and adapter.family in RUNNING:
@@ -211,24 +225,30 @@ class Desk:
         with ThreadPoolExecutor(min(THREADS, len(lookups)), thread_name_prefix="turul-ask") as pool:
             return [*pool.map(lambda lookup: self.look(lookup, opened), lookups)]
 
-    def look(self, lookup: Lookup, opened: Collection[str] = ()) -> Found:
+    def look(
+        self,
+        lookup: Lookup,
+        opened: Collection[str] = (),
+        pending: Sequence[PendingFile] = (),
+    ) -> Found:
         """What was found. Something that cannot be read is a gap, never an error.
 
         A search leaves out what is ``opened`` next to it, so that nothing is read or counted twice.
+        ``pending`` are files of a change that are not committed yet.
         """
         self._alive()
         try:
             asked = lookup.model_dump()
             if storable(asked) != asked:
                 raise Invalid("a lookup cannot have a null character")
-            return self._lookup(lookup, opened)
+            return self._lookup(lookup, opened, pending)
         except TurulError as error:
             self._alive()
             return Found(gaps=[error.message], mistaken=isinstance(error, Invalid | NotFound))
 
-    def alone(self, lookup: Lookup) -> Found:
+    def alone(self, lookup: Lookup, pending: Sequence[PendingFile] = ()) -> Found:
         """One lookup on its own, which also says what it could not look through."""
-        found = self.look(lookup)
+        found = self.look(lookup, pending=pending)
         looked = lookup.tool in EVERYWHERE and not found.mistaken
         # A file of a repository that could not be read is not known either.
         if not looked and NOT_HERE not in found.gaps:
@@ -240,7 +260,9 @@ class Desk:
         sources, gaps = self.sources()
         return SourceReport(sources=sources, gaps=[*dict.fromkeys([*self.gaps, *gaps])])
 
-    def _lookup(self, lookup: Lookup, opened: Collection[str]) -> Found:
+    def _lookup(
+        self, lookup: Lookup, opened: Collection[str], pending: Sequence[PendingFile]
+    ) -> Found:
         match lookup.tool:
             case "search":
                 return self._search(lookup, opened)
@@ -250,6 +272,8 @@ class Desk:
                 return self._open(lookup)
             case "related":
                 return self._related(lookup)
+            case "impact":
+                return self._impact(lookup, {item.path: item.text for item in pending})
             case "history":
                 return self._history(lookup)
             case "state":
@@ -514,12 +538,15 @@ class Desk:
 
     # --- relationships ------------------------------------------------------------------
 
-    def _related(self, lookup: Lookup) -> Found:
-        names = self._able(lookup, SourceProvider)
+    def _connected(self) -> Relations:
         with self._relating:
             if self._relations is None:
                 self._relations = Relations(self.library, self._files, self._alive)
-        relations = self._relations
+            return self._relations
+
+    def _related(self, lookup: Lookup) -> Found:
+        names = self._able(lookup, SourceProvider)
+        relations = self._connected()
         if lookup.about.strip():
             links = relations.about(lookup.about)
         else:
@@ -572,6 +599,81 @@ class Desk:
             code=True,
             also=[end.source for end in (link.origin, link.target) if end],
         )
+
+    # --- impact -------------------------------------------------------------------------
+
+    def _impact(self, lookup: Lookup, pending: Mapping[str, str | None]) -> Found:
+        """What a change breaks in any repository. ``sources`` say where the change is."""
+        wanted = named_changes(lookup.reference)
+        chosen: list[Chosen] = []
+        gaps: list[str] = []
+        for index, named_change in enumerate(wanted):
+            place = [named_change.source] if named_change.source else lookup.sources
+            names = self._able(Lookup(tool="impact", sources=place), SourceProvider)
+            revision = "" if index else lookup.revision.strip()
+            work = pending if index == 0 else {}
+            found, missing = self._change(names, named_change, revision, bool(work))
+            if found is None:
+                return Found(gaps=missing or [NOT_HERE], mistaken=not missing)
+            chosen.append(found)
+            gaps += missing
+        places = [item.target.source for item in chosen]
+        if len({*places}) < len(places):
+            raise Invalid("name only one change for each source")
+        relations = self._connected()
+        impact = Impact(
+            self.library, relations, [item.target for item in chosen], pending, self._alive
+        )
+        facts, unknown = self._settings(impact, chosen)
+        told = Told(impact, chosen, facts, lookup.revision and chosen[0].target.base, pending)
+        report = told.report()
+        return Found(
+            items=report.items,
+            gaps=[*dict.fromkeys([*gaps, *impact.gaps, *relations.gaps, *unknown])],
+            cut=report.cut,
+        )
+
+    def _change(
+        self, names: Sequence[str], wanted: Named, revision: str, has_work: bool
+    ) -> tuple[Chosen | None, list[str]]:
+        """The one change with this name, or why nobody can say that there is none."""
+
+        def ask(name: str) -> Chosen:
+            provider = self._session.provider(name)
+            assert isinstance(provider, SourceProvider)
+            return _version(provider, name, wanted, revision)
+
+        answers = self._each(names, ask)
+        found = [answer for answer in answers if isinstance(answer, Chosen)]
+        gaps = [
+            answer.message
+            for answer in answers
+            if isinstance(answer, TurulError) and not isinstance(answer, NotFound)
+        ]
+        if len(found) > 1:
+            sources = ", ".join(item.target.source for item in found)
+            raise Invalid(
+                f"several sources have {wanted.kind} {wanted.value}. Say which one, for example "
+                f"{wanted.kind} {wanted.value} in {found[0].target.source}. There are: {sources}"
+            )
+        if not found:
+            return None, gaps
+        target = found[0].target
+        if target.base == target.head and not has_work:
+            raise Invalid(
+                f"{found[0].whole} has nothing that is not in {revision or 'the default branch'} "
+                "already. Say which revision to compare it with"
+            )
+        return found[0], gaps
+
+    def _settings(self, impact: Impact, chosen: Sequence[Chosen]) -> tuple[list[Fact], list[str]]:
+        """How the changed services run, if they need a setting that they did not need before."""
+        if not any(impact.comparison.new_settings()):
+            return [], []
+        revisions = {item.target.source: item.target.head for item in chosen}
+        query = FactQuery((), revisions, tuple(revisions.values()))
+        names = self._able(Lookup(tool="state"), FactProvider, ("runtime",))
+        return self._facts(names, lambda provider: provider.facts(query))
 
     # --- history and state --------------------------------------------------------------
 
@@ -701,6 +803,24 @@ class Desk:
         return since, until
 
 
+def _version(provider: SourceProvider, name: str, wanted: Named, revision: str) -> Chosen:
+    """What a change is made of. Without a base of its own it is compared with the default
+    branch as it was when the change was started."""
+    base = title = ""
+    number = int(wanted.value) if wanted.kind == "change" else 0
+    head = "" if number else provider.resolve(wanted.value)
+    if wanted.kind == "commit" and head == wanted.value and head.isdecimal() and len(head) < 10:
+        # Where revisions are numbers, each of them is a change of its own.
+        number = int(head)
+    if number:
+        change = provider.change(number)
+        base, head, title = change.base, change.head, change.title
+    if revision or not base:
+        base = provider.common(provider.resolve(revision or provider.default_ref), head)
+    reference = f"change {number}" if number else f"commit {head}"
+    return Chosen(Target(name, base, head), reference, title)
+
+
 # --- what to look at first --------------------------------------------------------------
 
 
@@ -718,6 +838,8 @@ def opening(question: str) -> list[Lookup]:
     known = references(question)
     found = [Lookup(tool="search", about=question[:2000])]
     found += [Lookup(tool="open", reference=item) for item in known[:NAMED]]
+    changes = [item for item in known if item.startswith("change ")]
+    found += [Lookup(tool="impact", reference=item) for item in changes[:COMPARED]]
     if _NOW.search(question):
         found.append(Lookup(tool="state"))
     names = [*exact(question), *(match.group() for match in _NAME.finditer(question))]

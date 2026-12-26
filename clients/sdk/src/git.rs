@@ -13,7 +13,7 @@ use serde::Serialize;
 
 use crate::error::{Error, Result};
 use crate::requests::{
-    MAX_PENDING_TEXT, NewPendingFile, NewReview, is_repository_path, is_revision,
+    MAX_PENDING_TEXT, NewLookup, NewPendingFile, NewReview, is_repository_path, is_revision,
 };
 use crate::text::Text;
 
@@ -125,6 +125,18 @@ impl Uncommitted {
             });
         }
         pending
+    }
+
+    /// Asks what these files break. They are sent next to the lookup.
+    pub fn impact(&self) -> Result<NewLookup> {
+        if self.is_empty() {
+            return Err(Error::invalid(if self.skipped.is_empty() {
+                "there is no uncommitted work to compare"
+            } else {
+                "none of the uncommitted files can be sent"
+            }));
+        }
+        Ok(NewLookup::impact(format!("commit {}", self.start)))
     }
 
     /// Adds the files to a review. A review that selects nothing yet covers only them.

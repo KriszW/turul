@@ -46,7 +46,7 @@ def test_every_source_says_what_it_can_do(desk):
     sources, gaps = desk().sources()
     tools = {source.name: source.tools for source in sources}
     assert gaps == []
-    assert tools["orders"] == ["search", "files", "open", "related", "history"]
+    assert tools["orders"] == ["search", "files", "open", "related", "impact", "history"]
     assert tools["tickets"] == ["search", "open"]
     assert tools["builds"] == ["open", "state"]
     assert tools["cluster"] == ["open", "state", "rows"]

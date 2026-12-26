@@ -1119,7 +1119,7 @@ fn a_coding_agent_reads_what_the_server_prepared_for_it() {
     );
 
     let id = context.evidence[0].id.raw();
-    let found = client.look_for_agent(&agent, &NewLookup::open(id), &stop);
+    let found = client.look_for_agent(&agent, &NewLookup::open(id), &[], &stop);
     let found = found.unwrap();
     assert_eq!(found.evidence, context.evidence[..1]);
     assert!(!found.fresh);
@@ -1129,7 +1129,7 @@ fn a_coding_agent_reads_what_the_server_prepared_for_it() {
         json!({"profile": "backend", "session": FINISHED, "most": 9000,
             "lookup": {"tool": "open", "reference": "e1"}})
     );
-    let nothing = client.look_for_agent(&agent, &NewLookup::open("SHOP-1"), &stop);
+    let nothing = client.look_for_agent(&agent, &NewLookup::open("SHOP-1"), &[], &stop);
     let nothing = nothing.unwrap();
     assert!(nothing.evidence.is_empty() && !nothing.gaps.is_empty());
 
@@ -1175,7 +1175,9 @@ fn a_coding_agent_waits_like_everybody_else_and_asks_nothing_impossible() {
         agent.most = most;
         let errors = [
             client.task_context(&agent, "SHOP-12", &stop).unwrap_err(),
-            client.look_for_agent(&agent, &lookup, &stop).unwrap_err(),
+            client
+                .look_for_agent(&agent, &lookup, &[], &stop)
+                .unwrap_err(),
             client.agent_sources(&agent, &stop).unwrap_err(),
         ];
         assert!(errors.iter().all(|error| error.kind == Kind::Invalid));

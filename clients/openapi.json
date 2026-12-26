@@ -298,6 +298,16 @@
             "title": "Most",
             "type": "integer"
           },
+          "pending": {
+            "description": "At most 5,000,000 characters in total.",
+            "items": {
+              "$ref": "#/components/schemas/PendingFile"
+            },
+            "maxItems": 300,
+            "title": "Pending",
+            "type": "array",
+            "x-maxTotalLength": 5000000
+          },
           "profile": {
             "pattern": "^[a-z][a-z0-9-]{0,47}$",
             "title": "Profile",
@@ -310,9 +320,9 @@
           }
         },
         "required": [
+          "lookup",
           "profile",
-          "session",
-          "lookup"
+          "session"
         ],
         "title": "AgentLookup",
         "type": "object"
@@ -1764,7 +1774,7 @@
       },
       "Lookup": {
         "additionalProperties": false,
-        "description": "One thing to look up. Models, coding agents and people all use this fixed list.\n\n- ``search``: passages, tickets and similar things about ``about``.\n- ``files``: files whose path matches ``about``, such as ``*.sql``.\n- ``open``: the thing named by ``reference``, from line ``first`` to ``last`` or only the\n  parts that have ``about``. ``revision`` opens a file as it was then.\n- ``related``: what calls, uses, sends or receives the name in ``about``. Without a name,\n  what connects the source with others.\n- ``history``: commits, by ``about`` or for the path in ``reference``.\n- ``state``: how builds, deployments, workloads and similar things are now.\n- ``rows``: rows of ``table`` that match ``filters`` and have ``about``, or their number by\n  ``group``.",
+        "description": "One thing to look up. Models, coding agents and people all use this fixed list.\n\n- ``search``: passages, tickets and similar things about ``about``.\n- ``files``: files whose path matches ``about``, such as ``*.sql``.\n- ``open``: the thing named by ``reference``, from line ``first`` to ``last`` or only the\n  parts that have ``about``. ``revision`` opens a file as it was then.\n- ``related``: what calls, uses, sends or receives the name in ``about``. Without a name,\n  what connects the source with others.\n- ``impact``: what the change in ``reference`` breaks in all repositories, such as\n  ``change 102`` or ``commit 1a2b3c4 in ledger``. Changes after a comma are deployed\n  together with the first one. ``revision`` is what the first one is compared with.\n- ``history``: commits, by ``about`` or for the path in ``reference``.\n- ``state``: how builds, deployments, workloads and similar things are now.\n- ``rows``: rows of ``table`` that match ``filters`` and have ``about``, or their number by\n  ``group``.",
         "properties": {
           "about": {
             "default": "",
@@ -1839,6 +1849,7 @@
               "files",
               "open",
               "related",
+              "impact",
               "history",
               "state",
               "rows"
@@ -1865,6 +1876,16 @@
           "lookup": {
             "$ref": "#/components/schemas/Lookup"
           },
+          "pending": {
+            "description": "At most 5,000,000 characters in total.",
+            "items": {
+              "$ref": "#/components/schemas/PendingFile"
+            },
+            "maxItems": 300,
+            "title": "Pending",
+            "type": "array",
+            "x-maxTotalLength": 5000000
+          },
           "profile": {
             "pattern": "^[a-z][a-z0-9-]{0,47}$",
             "title": "Profile",
@@ -1872,8 +1893,8 @@
           }
         },
         "required": [
-          "profile",
-          "lookup"
+          "lookup",
+          "profile"
         ],
         "title": "LookupRequest",
         "type": "object"
@@ -3045,6 +3066,7 @@
                 "files",
                 "open",
                 "related",
+                "impact",
                 "history",
                 "state",
                 "rows"

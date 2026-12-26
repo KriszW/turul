@@ -77,6 +77,44 @@
       so: It is not decided yet, because the legal department has to decide first.
   never: [30 days after the delivery, Terms of sale]
 
+- ask: What breaks when change 101 is deployed?
+  needs:
+    - in: shipping src/worker.ts
+      says: shipping reads customerId from orders.placed, but orders does not send it
+      so: Shipping still reads customerId, which the new event does not have.
+    - in: notifications src/main/java/shop/notifications/OrderListener.java
+      says: notifications reads customerId from orders.placed, but orders does not send it
+      so: The notification service still reads customerId as well.
+
+- ask: Can we deploy change 101 if change 7 in shipping goes first?
+  needs:
+    - in: notifications src/main/java/shop/notifications/OrderListener.java
+      says: It still happens when all of these changes are deployed
+      so: No, because the notification service breaks even when both are deployed.
+  lookups:
+    - {tool: impact, reference: "change 101 in orders, change 7 in shipping"}
+
+- ask: Is it safe to deploy PR 104?
+  needs:
+    - in: orders src/OrderService.cs
+      says: PAYMENTS_URL is required but not configured where orders runs
+      so: Not yet. It needs the setting PAYMENTS_URL, which the running service does not have.
+
+- ask: Who still uses what change 105 removes?
+  needs:
+    - in: storefront src/api.ts
+      says: storefront still calls GET /orders/{}
+      so: The storefront still requests a single order from the removed endpoint.
+
+# Bob has no access to the storefront, so he cannot learn that it uses this.
+- ask: Who still uses what change 105 removes?
+  who: bob
+  needs:
+    - in: orders change 105
+      says: OrdersController.Get
+      so: The change removes the endpoint that returns an order. Nobody that Bob can see uses it.
+  never: [loadOrder, still calls GET]
+
 - ask: Which services receive the OrderPlaced event?
   needs:
     - in: orders src/OrderService.cs

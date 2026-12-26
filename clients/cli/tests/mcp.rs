@@ -7,7 +7,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use turul_testkit::program::{Program, assert_harmless, run};
 use turul_testkit::turul::HOSTILE;
-use turul_testkit::{Answer, Turul, trials};
+use turul_testkit::{Answer, Repository, Turul, trials};
 
 const TURUL: &str = env!("CARGO_BIN_EXE_turul");
 
@@ -17,6 +17,8 @@ fn main() {
         it_offers_tools_that_only_read,
         a_task_starts_with_its_context,
         lookups_use_what_was_found_before,
+        an_agent_learns_what_its_own_work_breaks,
+        without_work_of_its_own_an_agent_can_still_name_a_change,
         a_mistake_is_explained_and_never_sent,
         failures_do_not_repeat_what_the_server_says,
         it_starts_before_anybody_has_signed_in,
@@ -156,6 +158,7 @@ fn it_offers_tools_that_only_read() {
         "files",
         "open",
         "related",
+        "impact",
         "history",
         "state",
         "rows",
@@ -248,6 +251,69 @@ fn lookups_use_what_was_found_before() {
     // Another agent has a session of its own.
     Agent::start(&program).read("task_context", &json!({"task": "SHOP-12"}));
     assert_ne!(turul.stub.asked(CONTEXT)[1].json()["session"], session);
+}
+
+fn an_agent_learns_what_its_own_work_breaks() {
+    let turul = Turul::start();
+    let mut program = signed_in(&turul);
+    let repository = Repository::new(&[("src/Events.cs", "string OrderId\n")]);
+    let start = repository.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    repository.write("src/Events.cs", "string Id\n");
+    repository.write("logo.png", [0, 159, 146, 150]);
+    program.directory = repository.path().to_owned();
+    let mut agent = Agent::start(&program);
+    let text = agent.read("impact", &json!({"with": ["7 in shipping"], "most": 5000}));
+    has(
+        &text,
+        &[
+            "This compares 1 local file",
+            "- not sent: logo.png",
+            "## e5: impact src/worker.ts in shipping\n",
+            "- severity: \"high\"\n",
+            "message.orderId",
+        ],
+    );
+    let sent = turul.stub.asked(LOOKUPS)[0].json();
+    let reference = format!("commit {start}, 7 in shipping");
+    assert_eq!(
+        sent["lookup"],
+        json!({"tool": "impact", "reference": reference})
+    );
+    assert_eq!(
+        sent["pending"],
+        json!([{"path": "src/Events.cs", "text": "string Id\n"}])
+    );
+    assert_eq!(sent["most"], 5000);
+
+    // The person can name another place, and an agent cannot.
+    program.directory = program.state().to_owned();
+    let path = repository.path().to_string_lossy().into_owned();
+    let mut agent = Agent::with(&program, &["mcp", "-p", "backend", "--repo", &path]);
+    has(
+        &agent.read("impact", &json!({})),
+        &["This compares 1 local file"],
+    );
+    let elsewhere = json!({"repo": path});
+    has(&agent.fail("impact", &elsewhere), &["impact takes only"]);
+}
+
+fn without_work_of_its_own_an_agent_can_still_name_a_change() {
+    let turul = Turul::start();
+    let mut program = signed_in(&turul);
+    let repository = Repository::new(&[("a.cs", "a\n")]);
+    program.directory = repository.path().to_owned();
+    let mut agent = Agent::start(&program);
+    has(
+        &agent.fail("impact", &json!({})),
+        &["there is no uncommitted work to compare"],
+    );
+    assert!(turul.stub.asked(LOOKUPS).is_empty());
+    let text = agent.read("impact", &json!({"reference": "change 101"}));
+    has(&text, &["## e4: comparison change 101 in orders"]);
+    assert!(!text.contains("This compares"));
+    let sent = turul.stub.asked(LOOKUPS)[0].json();
+    assert_eq!(sent["lookup"]["reference"], "change 101");
+    assert_eq!(sent.get("pending"), None);
 }
 
 fn a_mistake_is_explained_and_never_sent() {

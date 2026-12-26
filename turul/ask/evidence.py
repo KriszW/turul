@@ -35,7 +35,7 @@ TITLES = 10
 # A text is not cut any shorter than this to make it fit.
 SMALLEST = 200
 # What is a part of a file.
-FILES = ("file", "relationship")
+FILES = ("file", "relationship", "impact", "diff")
 
 
 class Clearing:
@@ -182,7 +182,8 @@ class Evidence:
         filters = [
             item.model_copy(update={"value": resolve(item.value)}) for item in lookup.filters
         ]
-        values = {name: resolve(getattr(lookup, name)) for name in ("about", "reference", "table")}
+        names = ("about", "reference", "revision", "table")
+        values = {name: resolve(getattr(lookup, name)) for name in names}
         resolved = lookup.model_copy(update={**values, "filters": filters})
         if unknown := TOKEN.search(resolved.model_dump_json()):
             raise Invalid(f"nobody knows what {unknown[0]} stands for, so it cannot be looked up")
@@ -190,7 +191,7 @@ class Evidence:
 
     def _locate(self, lookup: Lookup) -> Lookup:
         name = lookup.reference.strip()
-        if lookup.tool not in ("open", "history") or not ALIAS.fullmatch(name):
+        if lookup.tool not in ("open", "impact", "history") or not ALIAS.fullmatch(name):
             return lookup
         piece = self._pieces.get(name)
         if piece is None:
@@ -201,12 +202,21 @@ class Evidence:
                 raise Invalid(f"{name} is not a file, so it has no history")
             changes = {"reference": spot.reference, "sources": spot.sources}
             return lookup.model_copy(update=changes)
+        if lookup.tool == "impact":
+            if spot.tool == "impact":
+                return spot.model_copy(update={"revision": lookup.revision or spot.revision})
+            if not spot.reference.startswith(("change ", "commit ")):
+                raise Invalid(f"{name} is not a change, so there is nothing to compare")
+            changed = {"reference": spot.reference, "sources": spot.sources}
+            return lookup.model_copy(update=changed)
         if spot.tool != "open":
             return spot.model_copy(update={"about": lookup.about}) if lookup.about else spot
         first, last = lookup.first, lookup.last
         long = piece.item.kind in FILES and piece.item.total > LONG_FILE
         if long and not (first or last or lookup.about):
             first = max(1, piece.item.first - BEFORE)
+        elif piece.item.kind == "impact" and not (first or last or lookup.about):
+            first = spot.first
         return spot.model_copy(
             update={
                 "first": first,

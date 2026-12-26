@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import StrEnum
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 from uuid import UUID
 
 from pydantic import (
@@ -127,6 +127,25 @@ class ProfileSummary(Contract):
     missing_accounts: list[Slug]
 
 
+# --- uncommitted work ---------------------------------------------------
+
+MAX_PENDING = 5_000_000
+
+
+class PendingFile(Contract):
+    """An uncommitted file supplied by the client. A null text deletes the path."""
+
+    path: RepoPath
+    text: str | None = Field(default=None, max_length=1_000_000)
+
+    @model_validator(mode="after")
+    def _inside(self) -> PendingFile:
+        parts = self.path.split("/")
+        if {"", ".", ".."} & {*parts} or any(char in self.path for char in "\\\0\r\n"):
+            raise ValueError("a pending path must be relative to the repository")
+        return self
+
+
 # --- reviews --------------------------------------------------------------
 
 
@@ -143,23 +162,6 @@ class Selection(Contract):
             raise ValueError("use either a change number or base/head, not both")
         if self.change is None and not self.head:
             raise ValueError("a change number or a head revision is required")
-        return self
-
-
-MAX_PENDING = 5_000_000
-
-
-class PendingFile(Contract):
-    """An uncommitted file supplied by the client. A null text deletes the path."""
-
-    path: RepoPath
-    text: str | None = Field(default=None, max_length=1_000_000)
-
-    @model_validator(mode="after")
-    def _inside(self) -> PendingFile:
-        parts = self.path.split("/")
-        if {"", ".", ".."} & {*parts} or any(char in self.path for char in "\\\0\r\n"):
-            raise ValueError("a pending path must be relative to the repository")
         return self
 
 
@@ -379,7 +381,7 @@ class Fact(Contract):
 
 # --- lookups --------------------------------------------------------------
 
-Tool = Literal["search", "files", "open", "related", "history", "state", "rows"]
+Tool = Literal["search", "files", "open", "related", "impact", "history", "state", "rows"]
 Cell = str | int | float | bool | None
 
 
@@ -400,6 +402,9 @@ class Lookup(Contract):
       parts that have ``about``. ``revision`` opens a file as it was then.
     - ``related``: what calls, uses, sends or receives the name in ``about``. Without a name,
       what connects the source with others.
+    - ``impact``: what the change in ``reference`` breaks in all repositories, such as
+      ``change 102`` or ``commit 1a2b3c4 in ledger``. Changes after a comma are deployed
+      together with the first one. ``revision`` is what the first one is compared with.
     - ``history``: commits, by ``about`` or for the path in ``reference``.
     - ``state``: how builds, deployments, workloads and similar things are now.
     - ``rows``: rows of ``table`` that match ``filters`` and have ``about``, or their number by
@@ -479,9 +484,32 @@ class Found(Contract):
     mistaken: bool = Field(default=False, exclude=True)
 
 
-class LookupRequest(Contract):
-    profile: Slug
+class Asked(Contract):
+    """A lookup, and files that nobody else has yet."""
+
     lookup: Lookup
+    # Uncommitted files of the first change of an ``impact`` lookup.
+    pending: list[PendingFile] = Field(
+        default_factory=list,
+        max_length=300,
+        description=f"At most {MAX_PENDING:,} characters in total.",
+        json_schema_extra={"x-maxTotalLength": MAX_PENDING},
+    )
+
+    @model_validator(mode="after")
+    def _checks(self) -> Self:
+        if self.pending and self.lookup.tool != "impact":
+            raise ValueError("only an impact lookup can have uncommitted files")
+        paths = [item.path for item in self.pending]
+        if len(paths) != len(set(paths)):
+            raise ValueError("the paths of uncommitted files must be unique")
+        if sum(len(item.text or "") for item in self.pending) > MAX_PENDING:
+            raise ValueError(f"uncommitted files exceed {MAX_PENDING:,} characters")
+        return self
+
+
+class LookupRequest(Asked):
+    profile: Slug
 
 
 class SourceReport(Contract):
@@ -726,13 +754,12 @@ class UsageReport(Contract):
 Room = Annotated[int, Field(ge=1_000, le=400_000)]
 
 
-class AgentLookup(Contract):
+class AgentLookup(Asked):
     """One lookup of a coding agent. It can use the tokens and ids of its session."""
 
     profile: Slug
     # Chosen by the client. What tokens and ids stand for is kept as long as it is used.
     session: UUID
-    lookup: Lookup
     # How many characters the evidence may have.
     most: Room = 40_000
 

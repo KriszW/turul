@@ -1,9 +1,9 @@
 """Parses untrusted source in processes that hold nothing worth stealing.
 
-Parsers are native code that reads whatever people commit. Each review gets processes of
+Parsers are native code that reads whatever people commit. Each comparison gets processes of
 its own with an empty environment. On Linux they cannot open files, connect anywhere or
 start programs once they are ready. A file that crashes or stalls a parser is reported as
-unparsed, and the worker, which holds accounts and model keys, carries on.
+unparsed, and the server, which holds accounts and model keys, carries on.
 """
 
 from __future__ import annotations
@@ -188,7 +188,7 @@ def thawed(reply: bytes) -> FileGraph:
 
 
 class Parsers:
-    """The parser processes of one review. ``alive`` raises when the work should stop."""
+    """The parser processes of one piece of work. ``alive`` raises when the work should stop."""
 
     def __init__(
         self,
@@ -246,6 +246,6 @@ class Parsers:
             lost = self._lost
         log.warning("a parser did not survive a file")
         if lost > MAX_LOST:
-            raise Unavailable("the source keeps stopping the parser, so it cannot be reviewed")
+            raise Unavailable("the source keeps stopping the parser, so it cannot be compared")
         walker = walker_for(path)
         return FileGraph(path, walker.language if walker else "", "", broken=True)

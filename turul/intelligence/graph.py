@@ -1,6 +1,6 @@
 """Linking: what each reference means, inside one source and across sources.
 
-A ``World`` is one revision of every reviewed source. Comparing worlds answers
+A ``World`` is one revision of every source of a profile. Comparing worlds answers
 "what breaks if this half of the change is deployed first?".
 """
 
@@ -231,7 +231,7 @@ class World:
         return None
 
     def _foreign(self, source: str, module: str) -> tuple[SourceGraph, str, Quality] | None:
-        """Find a module that another reviewed source publishes."""
+        """Find a module that another source publishes."""
         for package, (owner, folder) in self._packages.items():
             if module == package or module.startswith(package + "/"):
                 graph = self.graphs[owner]

@@ -19,7 +19,8 @@ use crate::models::{
 };
 use crate::requests::{
     AgentSession, Credential, NewAgentLookup, NewContextRequest, NewLookup, NewLookupRequest,
-    NewQuestion, NewReview, check_name, is_evidence, is_submission_key,
+    NewPendingFile, NewQuestion, NewReview, check_name, check_pending, is_evidence,
+    is_submission_key,
 };
 use crate::server::Server;
 use crate::sign_in::{self, Prompt, Stop};
@@ -620,9 +621,26 @@ impl Client {
     /// Looks one thing up as the person, without a model. The first lookup of a profile
     /// can take minutes, because the server reads the repositories then.
     pub fn look(&self, profile: &str, lookup: &NewLookup, stop: &Stop) -> Result<Found> {
+        self.compare(profile, lookup, &[], stop)
+    }
+
+    /// Looks up what a change breaks when files that nobody has committed belong to it. The
+    /// server does not keep them.
+    pub fn compare(
+        &self,
+        profile: &str,
+        lookup: &NewLookup,
+        pending: &[NewPendingFile],
+        stop: &Stop,
+    ) -> Result<Found> {
         check_name("profile", profile)?;
         lookup.check()?;
-        let body = json(&NewLookupRequest { profile, lookup })?;
+        check_pending(pending)?;
+        let body = json(&NewLookupRequest {
+            profile,
+            lookup,
+            pending,
+        })?;
         patiently(stop, || {
             self.call(
                 &LOOK,
@@ -764,18 +782,22 @@ impl Client {
         self.hand(&AGENT_CONTEXT, &request, stop)
     }
 
-    /// Looks one thing up. The lookup can use the IDs and tokens of the session.
+    /// Looks one thing up. The lookup can use the IDs and tokens of the session. `pending`
+    /// are files that nobody has committed, for an impact.
     pub fn look_for_agent(
         &self,
         agent: &AgentSession,
         lookup: &NewLookup,
+        pending: &[NewPendingFile],
         stop: &Stop,
     ) -> Result<Handed> {
         agent.check()?;
         lookup.check()?;
+        check_pending(pending)?;
         let request = NewAgentLookup {
             session: agent,
             lookup,
+            pending,
         };
         self.hand(&AGENT_LOOK, &request, stop)
     }

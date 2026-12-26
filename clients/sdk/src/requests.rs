@@ -193,42 +193,42 @@ impl NewReview {
                 clean_line(wrong)
             )));
         }
-        self.check_pending()
+        check_pending(&self.pending)
     }
+}
 
-    fn check_pending(&self) -> Result<()> {
-        if self.pending.len() > MAX_PENDING_FILES {
-            return Err(Error::invalid(format!(
-                "{} uncommitted files are too many; at most {MAX_PENDING_FILES} can be sent",
-                self.pending.len()
-            )));
-        }
-        let mut paths = HashSet::new();
-        let mut total = 0;
-        for file in &self.pending {
-            if !is_repository_path(&file.path) || !paths.insert(&file.path) {
-                return Err(Error::invalid(format!(
-                    "\"{}\" cannot be sent as an uncommitted file",
-                    clean_line(&file.path)
-                )));
-            }
-            let text = file.text.as_deref().unwrap_or("");
-            if text.len() > MAX_PENDING_TEXT {
-                return Err(Error::invalid(format!(
-                    "{} is larger than {MAX_PENDING_TEXT} bytes",
-                    clean_line(&file.path)
-                )));
-            }
-            total += text.chars().count();
-        }
-        if total > MAX_PENDING_TOTAL {
-            return Err(Error::invalid(format!(
-                "the uncommitted files hold {total} characters; at most \
-                 {MAX_PENDING_TOTAL} can be sent"
-            )));
-        }
-        Ok(())
+pub(crate) fn check_pending(pending: &[NewPendingFile]) -> Result<()> {
+    if pending.len() > MAX_PENDING_FILES {
+        return Err(Error::invalid(format!(
+            "{} uncommitted files are too many; at most {MAX_PENDING_FILES} can be sent",
+            pending.len()
+        )));
     }
+    let mut paths = HashSet::new();
+    let mut total = 0;
+    for file in pending {
+        if !is_repository_path(&file.path) || !paths.insert(&file.path) {
+            return Err(Error::invalid(format!(
+                "\"{}\" cannot be sent as an uncommitted file",
+                clean_line(&file.path)
+            )));
+        }
+        let text = file.text.as_deref().unwrap_or("");
+        if text.len() > MAX_PENDING_TEXT {
+            return Err(Error::invalid(format!(
+                "{} is larger than {MAX_PENDING_TEXT} bytes",
+                clean_line(&file.path)
+            )));
+        }
+        total += text.chars().count();
+    }
+    if total > MAX_PENDING_TOTAL {
+        return Err(Error::invalid(format!(
+            "the uncommitted files hold {total} characters; at most \
+             {MAX_PENDING_TOTAL} can be sent"
+        )));
+    }
+    Ok(())
 }
 
 /// What a column has to be.
@@ -306,6 +306,24 @@ impl NewLookup {
         }
     }
 
+    /// What a change breaks, such as `change 102` or `commit 1a2b3c4 in orders`.
+    pub fn impact(reference: impl Into<String>) -> Self {
+        Self {
+            reference: reference.into(),
+            ..Self::new(Tool::Impact)
+        }
+    }
+
+    /// Adds changes of other repositories that are deployed together with this one.
+    #[must_use]
+    pub fn together_with(mut self, others: &[String]) -> Self {
+        for other in others {
+            self.reference += ", ";
+            self.reference += other;
+        }
+        self
+    }
+
     /// Checks the limits of the contract, so a mistake is explained before it is sent.
     pub fn check(&self) -> Result<()> {
         for (what, text, most) in [
@@ -362,11 +380,13 @@ impl From<&Lookup> for NewLookup {
     }
 }
 
-/// Something to look up with one profile.
+/// Something to look up with one profile. Only an impact can have files.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct NewLookupRequest<'a> {
     pub profile: &'a str,
     pub lookup: &'a NewLookup,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub pending: &'a [NewPendingFile],
 }
 
 /// A coding agent at work. The server remembers what the IDs and tokens of a session mean.
@@ -398,6 +418,8 @@ pub(crate) struct NewAgentLookup<'a> {
     #[serde(flatten)]
     pub session: &'a AgentSession,
     pub lookup: &'a NewLookup,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub pending: &'a [NewPendingFile],
 }
 
 /// What a coding agent has to do.

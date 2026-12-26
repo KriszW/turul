@@ -38,6 +38,11 @@ text itself would have. "since" and "until" limit the time.
 as a ticket key. "first" and "last" choose lines, "about" only the parts that have it, and \
 "revision" a file as it was then.
 - related: what calls, uses, sends or receives the name in "about", also across repositories.
+- impact: what a change breaks, in every repository. "reference" names it, such as change 102 \
+or commit 1a2b3c4 in ledger, or the id of evidence that is a change. Changes after a comma are \
+deployed together with it. It says what was changed, who uses that, and which problems follow. \
+"proven" ones follow from the code. "indicated" ones have to be checked. It does not know \
+everything, so if it found nothing, that is not proof that a change is safe.
 - history: commits about "about", or those of the file in "reference".
 - state: how builds, deployments, workloads and alerts are now.
 - rows: rows of "table", such as log records or measurements, between "since" and "until", \

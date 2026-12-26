@@ -23,6 +23,8 @@ from .logs import failure
 
 log = logging.getLogger("turul.api")
 OPEN = frozenset({"/health", "/ready", "/v1/auth"})
+# These can have the files that somebody has changed and not committed.
+LARGE = frozenset({"/v1/reviews", "/v1/lookups", "/v1/agents/lookups"})
 MAX_BODY = 24_000_000
 SMALL_BODY = 64_000
 BODY_SECONDS = 60
@@ -87,7 +89,7 @@ class Boundary:
                 await problem(error.status, error.code, error.message)(scope, receive, send)
                 return
             scope.setdefault("state", {})["principal"] = person
-        limit = MAX_BODY if scope["path"] == "/v1/reviews" else SMALL_BODY
+        limit = MAX_BODY if scope["path"] in LARGE else SMALL_BODY
         try:
             async with asyncio.timeout(BODY_SECONDS):
                 body = await self._body(receive, limit)

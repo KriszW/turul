@@ -279,8 +279,60 @@ fn told_about(lookup: &Value) -> Vec<Value> {
         (Some("open"), Some("SHOP-12" | "e1")) => vec![ticket],
         (Some("open"), Some("docs/cancel.md" | "e2")) => vec![document],
         (Some("rows"), _) => vec![rows],
+        (Some("impact"), Some(change)) => compared(change, "<person:1>")
+            .into_iter()
+            .zip(["e4", "e5", "e6"])
+            .map(|(mut item, id)| {
+                item["id"] = json!(id);
+                item["step"] = json!(1);
+                let details = item["details"].as_object().into_iter().flatten();
+                item["details"] = details
+                    .map(|(name, value)| json!({"name": name, "value": value}))
+                    .collect();
+                item.as_object_mut().map(|fields| fields.remove("open"));
+                item
+            })
+            .collect(),
         _ => vec![],
     }
+}
+
+/// What a change breaks: change 103 nothing, change 404 is not there, and everything else
+/// breaks a consumer.
+fn compared(change: &str, author: &str) -> Vec<Value> {
+    if change.contains("404") {
+        return vec![];
+    }
+    let breaks = !change.contains("103");
+    let again = json!({"tool": "impact", "reference": change});
+    let file = |source: &str, path: &str| {
+        json!({"tool": "open", "reference": path,
+        "sources": [source]})
+    };
+    let mut items = vec![json!({
+        "kind": "comparison", "source": "orders", "title": format!("Impact of {change}"),
+        "place": change, "text": format!("{author} changed it. {HOSTILE}"),
+        "details": {"files": 1, "changes": 1, "proven": u8::from(breaks), "indicated": 0},
+        "columns": ["what", "happened", "place", "used by"],
+        "rows": [["field orderId", "removed", "orders/src/Events.cs:4", "handle in shipping"]],
+        "open": again,
+    })];
+    if breaks {
+        items.push(json!({
+            "kind": "impact", "source": "shipping", "place": "src/worker.ts",
+            "title": "shipping expects the field orderId, which is gone",
+            "text": "src/worker.ts:7 handle (shipping): expects this field\n    message.orderId",
+            "details": {"rule": "message_field_missing", "category": "contract",
+                "severity": "high", "certainty": "proven"},
+            "open": file("shipping", "src/worker.ts"),
+        }));
+    }
+    items.push(json!({
+        "kind": "diff", "source": "orders", "place": "src/Events.cs",
+        "title": "src/Events.cs changed", "text": "-  string OrderId", "details": {"change": "changed"},
+        "open": file("orders", "src/Events.cs"),
+    }));
+    items
 }
 
 /// What a lookup finds, before the tokenizer. Only a few things are there.
@@ -301,6 +353,7 @@ fn found(lookup: &Value) -> Value {
         (Some("open"), Some("SHOP-12")) => vec![ticket],
         (Some("open"), Some("docs/cancel.md")) => vec![document],
         (Some("rows"), _) => vec![rows],
+        (Some("impact"), Some(change)) => compared(change, "Ilona Varga"),
         _ => vec![],
     };
     let gaps = match items.len() {
@@ -314,7 +367,7 @@ fn sources() -> Value {
     json!({
         "sources": [
             {"name": "orders", "kind": "github", "description": "The order service",
-             "tools": ["search", "files", "open", "related", "history"], "tables": []},
+             "tools": ["search", "files", "open", "related", "impact", "history"], "tables": []},
             {"name": "tickets", "kind": "jira", "description": format!("Tickets {HOSTILE}"),
              "tools": ["search", "open"], "tables": []},
             {"name": "logs", "kind": "kusto", "description": "Requests of all services",

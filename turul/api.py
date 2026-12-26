@@ -12,6 +12,7 @@ from collections.abc import Callable, Hashable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from hashlib import sha256
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -395,8 +396,10 @@ def list_sources(server: Server, person: Person, name: Slug) -> SourceReport:
 @private.post("/lookups", tags=["knowledge"])
 def look_up(server: Server, person: Person, body: LookupRequest) -> Found:
     """Look one thing up as this person, without a model. What was found is not kept."""
-    key = "lookup", body.lookup.model_dump_json()
-    return server.look(person, body.profile, key, lambda desk: desk.alone(body.lookup))
+    key = "lookup", sha256(body.model_dump_json().encode()).digest()
+    return server.look(
+        person, body.profile, key, lambda desk: desk.alone(body.lookup, body.pending)
+    )
 
 
 # --- coding agents --------------------------------------------------------------------

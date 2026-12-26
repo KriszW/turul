@@ -1,6 +1,6 @@
 """Deterministic change rules.
 
-Contract rules compare *worlds*: the reviewed sources as they would run together
+Contract rules compare *worlds*: the sources of a profile as they would run together
 when the primary change, the related changes or both are deployed. A problem is
 reported only when the base world does not already have it. Behaviour rules
 compare each source with itself.
@@ -94,7 +94,7 @@ RULES: dict[str, Rule] = {
         "contracts",
         "high",
         "{consumer} still calls {endpoint}, which {owner} removes",
-        "No reviewed service answers {endpoint} after this change, while {consumer} still "
+        "No known service answers {endpoint} after this change, while {consumer} still "
         "requests it. The link is inferred from the route because the host is configured.",
         "Call {endpoint} on the new version of {owner}.",
     ),
@@ -236,7 +236,7 @@ def label(entity: Entity) -> str:
 
 
 class Comparison:
-    """Every reviewed source at base and at head, with the rules that compare them."""
+    """Every source at base and at head, with the rules that compare them."""
 
     def __init__(self, primary: str, pairs: Mapping[str, tuple[SourceGraph, SourceGraph]]):
         self.primary = primary

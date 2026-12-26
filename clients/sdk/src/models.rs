@@ -145,6 +145,7 @@ values! {
         Files = "files",
         Open = "open",
         Related = "related",
+        Impact = "impact",
         History = "history",
         State = "state",
         Rows = "rows",

@@ -82,6 +82,34 @@ def test_an_agent_prepares_for_a_task_and_looks_further(api, agent):
     assert api.get("/v1/questions").json()["questions"] == []
 
 
+def test_an_agent_learns_what_its_work_breaks(api, agent):
+    main = api.world.repository("orders")
+    source = main.commits[main.branches["main"]]["src/OrdersController.cs"].decode()
+    work = [{"path": "src/OrdersController.cs", "text": source.replace("[Authorize]", "")}]
+    note = {"path": "notes.md", "text": "Ask Anna, anna.varga@example.com"}
+    lookup = {"tool": "impact", "reference": "main in orders"}
+    answer = agent("lookups", lookup=lookup, pending=[*work, note])
+    assert answer.status_code == 200, answer.text
+    given = answer.json()
+    broken = [item for item in given["evidence"] if item["kind"] == "impact"]
+    assert any("no longer requires authorization" in item["title"] for item in broken)
+    assert "anna.varga@example.com" not in answer.text and "<email:" in answer.text
+    # Nothing of it is in the next answer, not even when the same thing is asked.
+    given = agent.look(**lookup)
+    assert given["evidence"] == [] and "in the default branch already" in given["gaps"][0]
+
+
+def test_an_agent_compares_a_change_that_it_found(agent):
+    found = places(agent.context(CANCEL))
+    given = agent.look("impact", reference=found["change 102"]["id"])
+    assert "authorization_removed" in str(given["evidence"])
+    ticket = agent.look("impact", reference=found["SHOP-12"]["id"])
+    assert ticket["evidence"] == [] and "is not a change" in ticket["gaps"][0]
+    broken = next(item for item in given["evidence"] if item["kind"] == "impact")
+    opened = agent.look("open", reference=broken["id"])["evidence"][0]
+    assert "Cancel(string id)" in opened["text"] and opened["place"] == broken["place"]
+
+
 def test_personal_data_stays_on_the_server(api, agent):
     logs = agent.look("rows", table="requests", sources=["logs"])
     [table] = logs["evidence"]

@@ -512,11 +512,24 @@ fn questions_and_lookups_follow_the_contract() {
     complete("Lookup", &lookup);
     complete("Condition", &lookup.filters[0]);
     complete("QuestionRequest", &question);
-    let least = NewLookup::open("SHOP-12");
+    let pending = [
+        NewPendingFile {
+            path: "src/a.cs".into(),
+            text: Some("class A {}\n".into()),
+        },
+        NewPendingFile {
+            path: "src/b.cs".into(),
+            text: None,
+        },
+    ];
+    let least = NewLookup::impact("change 1");
     let request = NewLookupRequest {
         profile: "company",
         lookup: &least,
+        pending: &pending,
     };
+    complete("PendingFile", &pending[0]);
+    complete("PendingFile", &pending[1]);
     complete("LookupRequest", &request);
     let mut agent = AgentSession {
         profile: text(),
@@ -528,6 +541,7 @@ fn questions_and_lookups_follow_the_contract() {
         let looking = NewAgentLookup {
             session: agent,
             lookup,
+            pending: if least { &[] } else { &pending },
         };
         let starting = NewContextRequest {
             session: agent,
@@ -600,6 +614,10 @@ fn the_limits_this_side_checks_are_the_contracts() {
     let expected = [
         format!("AgentLookup.most maximum {MAX_ROOM}"),
         format!("AgentLookup.most minimum {MIN_ROOM}"),
+        format!("AgentLookup.pending maxItems {MAX_PENDING_FILES}"),
+        format!("AgentLookup.pending x-maxTotalLength {MAX_PENDING_TOTAL}"),
+        format!("LookupRequest.pending maxItems {MAX_PENDING_FILES}"),
+        format!("LookupRequest.pending x-maxTotalLength {MAX_PENDING_TOTAL}"),
         "AwsCredential.access_key_id maxLength 128".into(),
         "AwsCredential.access_key_id minLength 16".into(),
         "BasicCredential.username maxLength 256".into(),

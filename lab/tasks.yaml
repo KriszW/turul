@@ -36,6 +36,18 @@
       says: label
       so: Shipping publishes the label.
 
+- ask: Finish change 101, so that the renamed customer field can be deployed
+  needs:
+    - in: orders src/Contracts/OrderPlaced.cs
+      says: BuyerId
+      so: What the change does.
+    - in: shipping src/worker.ts
+      says: shipping reads customerId from orders.placed, but orders does not send it
+      so: Shipping has to follow first.
+    - in: notifications src/main/java/shop/notifications/OrderListener.java
+      says: notifications reads customerId from orders.placed, but orders does not send it
+      so: The notification service has to follow first as well.
+
 - ask: Let customers cancel their order with the link in the confirmation mail
   needs:
     - in: tickets SHOP-12

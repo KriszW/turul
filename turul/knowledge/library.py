@@ -12,7 +12,7 @@ import threading
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 from ..access import Session, named
 from ..contracts import REF
@@ -141,7 +141,9 @@ class Library:
                     continue
                 revision, entries = answer
                 self.revisions[name] = revision
-                self._load(pool, name, revision, entries)
+                documents, gaps = self._load(pool, name, revision, entries)
+                self.documents |= {(name, item.entry.path): item for item in documents}
+                self.gaps += gaps
         self._by_file = {doc.file: doc for doc in self.documents.values() if doc.file is not None}
 
     def _list(self, name: str) -> tuple[str, list[FileEntry]] | TurulError:
@@ -157,9 +159,25 @@ class Library:
             return NotFound(f"{name}: your account cannot see it, or {part} is gone")
         except TurulError as error:
             return named(name, error)
-        return revision, [entry for entry in entries if self._offered(name, entry.path)]
+        return revision, [entry for entry in entries if self.offered(name, entry.path)]
 
-    def _offered(self, name: str, path: str) -> bool:
+    def version(self, name: str, revision: str) -> tuple[list[Document], list[str]]:
+        """The files of a repository at another complete revision, and what is missing of them.
+
+        They can be read and compared, but a search does not find them.
+        """
+        if revision == self.revisions.get(name):
+            return [item for (source, _), item in self.documents.items() if source == name], []
+        self._alive()
+        try:
+            entries = self._shelf(name).files(revision)
+        except TurulError as error:
+            raise named(name, error) from None
+        offered = [entry for entry in entries if self.offered(name, entry.path)]
+        with ThreadPoolExecutor(READERS, thread_name_prefix="turul-read") as pool:
+            return self._load(pool, name, revision, offered)
+
+    def offered(self, name: str, path: str) -> bool:
         """Whether a file may be shown at all, if the person can read it."""
         scope = self._scopes[name]
         return (
@@ -175,10 +193,9 @@ class Library:
 
     def _load(
         self, pool: ThreadPoolExecutor, name: str, revision: str, entries: list[FileEntry]
-    ) -> None:
-        for entry in entries:
-            self.documents[(name, entry.path)] = Document(name, revision, entry)
-        wanted = [entry for entry in entries if _searchable(entry)]
+    ) -> tuple[list[Document], list[str]]:
+        """Where the text of these files is stored. What was not there before is read now."""
+        wanted = [entry for entry in entries if searchable(entry.path)]
         known = self._files.known(
             self._context.binding(name), [(entry.path, entry.digest) for entry in wanted]
         )
@@ -200,13 +217,19 @@ class Library:
 
         fresh = [entry for entry in wanted if (entry.path, entry.digest) not in known]
         stored = dict(zip(fresh, pool.map(store, fresh), strict=True))
-        for entry in wanted:
-            number = known.get((entry.path, entry.digest)) or stored.get(entry)
-            document = self.documents[(name, entry.path)]
-            self.documents[(name, entry.path)] = replace(document, file=number)
+        documents = [
+            Document(
+                name,
+                revision,
+                entry,
+                known.get((entry.path, entry.digest)) or stored.get(entry),
+            )
+            for entry in entries
+        ]
         if missing := sum(number is None for number in stored.values()):
             files = "1 file" if missing == 1 else f"{missing} files"
-            self.gaps.append(f"{name}: {files} could not be read. {lost[0].message}")
+            return documents, [f"{name}: {files} could not be read. {lost[0].message}"]
+        return documents, []
 
     def _store(self, name: str, revision: str, entry: FileEntry) -> int:
         binding = self._context.binding(name)
@@ -302,7 +325,7 @@ class Library:
 
     def past(self, source: str, path: str, revision: str) -> Extract:
         """A whole file as it was at another revision."""
-        if source not in self._scopes or not self._offered(source, path):
+        if source not in self._scopes or not self.offered(source, path):
             raise NotFound("no such file, or it is not visible to you")
         if not re.fullmatch(REF, revision):
             raise Invalid("this is not a revision")
@@ -349,10 +372,11 @@ def _lines(text: str) -> int:
     return len(text.removesuffix("\n").split("\n"))
 
 
-def _searchable(entry: FileEntry) -> bool:
-    name = entry.path.rsplit("/", 1)[-1].lower()
+def searchable(path: str) -> bool:
+    """Whether the text of a file is kept. Others are only listed."""
+    name = path.rsplit("/", 1)[-1].lower()
     ending = name.rsplit(".", 1)[-1] if "." in name else ""
-    return ending not in BINARY and not match_any(entry.path, GENERATED)
+    return ending not in BINARY and not match_any(path, GENERATED)
 
 
 def _holding(parts: Sequence[Passage], text: str) -> list[Passage]:
@@ -376,4 +400,4 @@ def _extract(
     )
 
 
-__all__ = ["Document", "Extract", "Library", "decoded", "exact"]
+__all__ = ["MAX_FILE", "Document", "Extract", "Library", "decoded", "exact", "searchable"]

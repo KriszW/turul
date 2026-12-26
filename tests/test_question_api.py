@@ -326,6 +326,7 @@ def test_the_sources_of_a_profile_say_how_they_can_be_asked(api):
         "files",
         "open",
         "related",
+        "impact",
         "history",
     ]
     [table] = [item for item in found["logs"]["tables"] if item["name"] == "requests"]
@@ -351,10 +352,33 @@ def test_a_lookup_shows_a_person_what_they_may_see_and_no_model(api):
     assert "SHOP-15" in text and "30 days after the delivery" not in text
 
 
+def test_uncommitted_work_is_compared_with_every_repository(api):
+    orders = api.world.repository("orders")
+    source = orders.commits[orders.branches["main"]]["src/OrdersController.cs"].decode()
+    work = [
+        {"path": "src/OrdersController.cs", "text": source.replace("[Authorize]", "")},
+        # More than any other request may have.
+        {"path": "docs/long.md", "text": "Nothing new.\n" * 10_000},
+    ]
+    lookup = {"tool": "impact", "reference": "main in orders"}
+    body = {"profile": "company", "lookup": lookup}
+    found = api.call("POST", "/v1/lookups", json=body | {"pending": work})
+    assert found.status_code == 200, found.text
+    rules = {item["details"].get("rule") for item in found.json()["items"]}
+    assert "authorization_removed" in rules and api.lab.stored() == 0
+    # Without the work there is nothing to compare, and the earlier answer is not used.
+    found = api.call("POST", "/v1/lookups", json=body).json()
+    assert found["items"] == [] and "in the default branch already" in found["gaps"][0]
+    wrong = body | {"lookup": {"tool": "search", "about": "x"}, "pending": work}
+    refused(api.call("POST", "/v1/lookups", json=wrong), 422, "invalid")
+
+
 @pytest.mark.parametrize(
     ("lookup", "words"),
     [
         ({"tool": "open", "reference": "SHOP-9999"}, "no such thing"),
+        ({"tool": "impact"}, "say which change"),
+        ({"tool": "impact", "reference": "change 999"}, "no such thing"),
         ({"tool": "open"}, "say what to open"),
         ({"tool": "search", "about": "orders", "sources": ["nothing"]}, "no such source"),
         ({"tool": "search", "about": "a\0b"}, "null character"),

@@ -22,7 +22,7 @@ Exit codes:
   4  you may not do this, or an account is not linked
   5  the server cannot be reached, or waiting took too long
   6  the question or the review failed, was interrupted or was cancelled
-  7  the review has findings (only with --fail-on)";
+  7  the change breaks something, or the review has findings (only with --fail-on)";
 
 /// Answers questions about the company from its systems, and gives coding agents what they
 /// have to know.
@@ -94,6 +94,8 @@ pub enum Command {
     },
     #[command(flatten)]
     Look(Look),
+    /// Find what a change breaks in all repositories, before it is deployed.
+    Impact(ImpactArguments),
     /// Read one thing: a file, ticket, change, commit, build, mail or a source of an answer.
     Open(OpenArguments),
     /// List the systems that can be asked, and their tables.
@@ -174,6 +176,9 @@ pub enum Command {
         /// The profile. It can be left out when there is only one.
         #[arg(long, short)]
         profile: Option<String>,
+        /// The repository that the agent works in, when it is not the current directory.
+        #[arg(long, value_name = "DIRECTORY")]
+        repo: Option<PathBuf>,
     },
 }
 
@@ -443,6 +448,53 @@ impl OpenArguments {
 #[derive(Debug, Args)]
 #[command(after_help = "\
 Examples:
+  turul impact 102
+  turul impact 101 in orders --with \"7 in shipping\"
+  turul impact my-branch --source orders --base release
+  turul impact --uncommitted --fail-on high")]
+pub struct ImpactArguments {
+    /// The change: its number, "commit 1a2b3c4" or a branch.
+    #[arg(
+        required_unless_present = "uncommitted",
+        conflicts_with = "uncommitted"
+    )]
+    pub change: Vec<String>,
+    /// Compare the uncommitted and unpushed work of the local Git repository. The server does
+    /// not keep it.
+    #[arg(long, short)]
+    pub uncommitted: bool,
+    /// The local repository, when it is not the current directory.
+    #[arg(
+        long,
+        value_name = "DIRECTORY",
+        requires = "uncommitted",
+        conflicts_with = "change"
+    )]
+    pub repo: Option<PathBuf>,
+    /// The repository that has the change, by its name in "turul sources".
+    #[arg(long, short, value_name = "NAME")]
+    pub source: Option<String>,
+    /// A change of another repository that is deployed together with it, such as
+    /// "7 in shipping". Can be repeated.
+    #[arg(long, value_name = "CHANGE")]
+    pub with: Vec<String>,
+    /// The revision to compare with, instead of the default branch.
+    #[arg(long, value_name = "REVISION")]
+    pub base: Option<String>,
+    /// Also print the lines that changed.
+    #[arg(long)]
+    pub lines: bool,
+    /// Exit with 7 when it breaks something of this severity or worse.
+    #[arg(long, value_enum, value_name = "SEVERITY")]
+    pub fail_on: Option<Level>,
+    /// The profile. It can be left out when there is only one.
+    #[arg(long, short)]
+    pub profile: Option<String>,
+}
+
+#[derive(Debug, Args)]
+#[command(after_help = "\
+Examples:
   turul context SHOP-12
   turul context \"Make the search tolerate typing mistakes\" --most 20000")]
 pub struct ContextArguments {
@@ -654,6 +706,10 @@ mod tests {
             "open e1 --of latest --lines 1-2",
             "open a --lines 9-3",
             "context SHOP-12 --most many",
+            "impact",
+            "impact 102 --uncommitted",
+            "impact 102 --repo .",
+            "impact 102 --fail-on worst",
             "review 102 --base main",
             "review 102 --no-wait --fail-on low",
             "review 0",
