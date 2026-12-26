@@ -39,7 +39,7 @@ from ..providers.sdk import (
     iso,
     moment,
 )
-from ..storage import Files
+from ..storage import Files, storable
 from ..workspace import Context
 
 # Characters of one opened text, of one match in a search and of one state.
@@ -199,6 +199,9 @@ class Desk:
         """What was found. Something that cannot be read is a gap, never an error."""
         self._alive()
         try:
+            asked = lookup.model_dump()
+            if storable(asked) != asked:
+                raise Invalid("a lookup cannot have a null character")
             return self._lookup(lookup)
         except TurulError as error:
             self._alive()
@@ -425,6 +428,7 @@ class Desk:
     def _thing(self, reference: str, lookup: Lookup) -> Found:
         """A ticket, change, build or similar thing, by the reference that people use."""
         kind = reference.partition(" ")[0]
+        unknown: list[str] = []
         if kind in ("commit", "change"):
             names = self._able(lookup, SourceProvider)
         else:
@@ -433,12 +437,13 @@ class Desk:
                 for name in self._able(lookup, FactProvider)
                 if not issubclass(self._context.providers[name].adapter, Shelf)
             ]
-            claiming = self._claiming(reference, names)
+            claiming, unknown = self._claiming(reference, names)
             names = claiming or [
                 name for name in names if self._context.providers[name].adapter.family in RUNNING
             ]
         facts, gaps = self._facts(names, lambda provider: [provider.item(reference)])
         if not facts:
+            gaps = [*dict.fromkeys([*gaps, *unknown])]
             missing = "there is no such thing here, or it is not visible to you"
             return Found(gaps=gaps or [missing], mistaken=not gaps)
         most = PAGE // len(facts)
@@ -449,17 +454,19 @@ class Desk:
             items.append(self._fact(fact, page))
         return Found(items=items, gaps=gaps)
 
-    def _claiming(self, key: str, names: Iterable[str]) -> list[str]:
-        """The systems that are the authority for a ticket key."""
+    def _claiming(self, key: str, names: Iterable[str]) -> tuple[list[str], list[str]]:
+        """The systems that are the authority for a ticket key, and why others cannot say."""
 
         def claims(name: str) -> bool:
             provider = self._session.provider(name)
             return isinstance(provider, FactProvider) and provider.claims(key)
 
         names = [*names]
-        return [
-            name for name, yes in zip(names, self._each(names, claims), strict=True) if yes is True
-        ]
+        answers = self._each(names, claims)
+        return (
+            [name for name, yes in zip(names, answers, strict=True) if yes is True],
+            [answer.message for answer in answers if isinstance(answer, TurulError)],
+        )
 
     # --- relationships ------------------------------------------------------------------
 

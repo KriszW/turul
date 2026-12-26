@@ -242,6 +242,14 @@ def test_a_ticket_is_opened_with_what_was_said(desk):
     assert missing.items == [] and "not visible to you" in missing.gaps[0]
 
 
+def test_a_ticket_that_nobody_could_be_asked_about_says_which_system_is_missing(world, desk):
+    unlinked = look(desk(without=("tickets",)), "open", reference="SHOP-12")
+    assert unlinked.items == [] and not unlinked.mistaken
+    assert unlinked.gaps == ["link an account for 'tickets' first"]
+    null = look(desk(), "open", reference="SHOP\0-12")
+    assert null.items == [] and null.mistaken and "null character" in null.gaps[0]
+
+
 def test_changes_and_commits_are_opened(world, desk):
     found = desk()
     (change,) = look(found, "open", reference="change 102", sources=["orders"]).items
