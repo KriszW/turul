@@ -2,8 +2,7 @@
 //! ignored unless `TURUL_TEST_LAB_URL` names a running lab.
 
 use std::io::{BufRead, BufReader, Write};
-use std::path::Path;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -12,7 +11,6 @@ use turul_testkit::program::{Program, Ran, assert_harmless, run};
 use turul_testkit::trials;
 
 const TURUL: &str = env!("CARGO_BIN_EXE_turul");
-const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 /// Marks of the lab's tokens, which must never be printed.
 const TOKENS: [&str; 4] = ["eyJ", "refresh.", "sim-", "simulated-"];
 
@@ -23,7 +21,8 @@ fn main() {
         people_find_only_what_they_may_see,
         questions_end_in_different_ways,
         from_signing_in_to_reading_every_part_of_a_review,
-        uncommitted_work_is_reviewed_before_anybody_else_sees_it,
+        people_learn_what_a_change_breaks_before_it_is_merged,
+        uncommitted_work_is_compared_before_anybody_else_sees_it,
         people_only_get_what_they_may_see,
         a_sign_in_can_be_refused,
         losing_access_closes_old_reviews,
@@ -330,37 +329,72 @@ fn from_signing_in_to_reading_every_part_of_a_review() {
     alice.run(&["reviews"]).ends(3);
 }
 
-fn uncommitted_work_is_reviewed_before_anybody_else_sees_it() {
+fn people_learn_what_a_change_breaks_before_it_is_merged() {
+    let lab = Lab::start();
+    let alice = lab.signed_in(TURUL, "alice");
+    lab.link(&alice, "alice", &["orders", "shipping", "storefront"]);
+    let impact = |person: &Program, words: &[&str], code: i32| {
+        let ran = person.run(&[&["impact", "-p", "rules-only"], words].concat());
+        let ran = ran.ends(code);
+        tells_no_token(&ran);
+        ran.out
+    };
+
+    // The renamed field of a message is still read by another service.
+    let unread = "HIGH shipping reads customerId from orders.placed";
+    let renamed = impact(&alice, &["101", "--fail-on", "high"], 7);
+    has(&renamed, &[unread, "src/worker.ts in shipping, proven"]);
+    // The change of that service helps only when both are deployed.
+    let both = ["101", "--with", "7 in shipping", "--fail-on", "critical"];
+    has(
+        &impact(&alice, &both, 0),
+        &[unread, "Once all of them are deployed, it is gone."],
+    );
+    let open = impact(&alice, &["102", "--lines", "--fail-on", "critical"], 7);
+    has(
+        &open,
+        &["no longer requires authorization", "| -    [Authorize]"],
+    );
+    let tidy = impact(&alice, &["103", "--fail-on", "low"], 0);
+    has(&tidy, &["Nothing was found that this breaks."]);
+    has(&impact(&alice, &["4711"], 0), &["change 4711 is not here"]);
+
+    // Bob hears that a repository is closed to him, and not what is in it.
+    let calls = "storefront still calls GET /orders/{}";
+    has(&impact(&alice, &["105"], 0), &[calls, "indicated"]);
+    let bob = lab.signed_in(TURUL, "bob");
+    lab.link(&bob, "bob", &["orders", "shipping", "storefront"]);
+    let theirs = impact(&bob, &["105"], 0);
+    has(
+        &theirs,
+        &["Compared with shipping as", "Gaps", "- storefront: "],
+    );
+    assert!(!theirs.contains("loadOrder"), "{theirs}");
+    assert!(lab.requests("^/anthropic").is_empty());
+}
+
+fn uncommitted_work_is_compared_before_anybody_else_sees_it() {
     let lab = Lab::start();
     let mut alice = lab.signed_in(TURUL, "alice");
     lab.link(&alice, "alice", &["orders", "shipping", "storefront"]);
     let repository = lab::shop();
     alice.directory = repository.path().to_owned();
-    // The revisions of the lab are not commits, so its names are used on both sides.
-    let command = [
-        "review",
-        "--base",
-        "main",
-        "--head",
-        "main",
-        "-u",
-        "-p",
-        "rules-only",
-        "--fail-on",
-        "critical",
-    ];
+    let command = ["impact", "-u", "-p", "rules-only", "--fail-on", "critical"];
     has(&alice.run(&command).ends(2).err, &["no uncommitted"]);
 
     let edited = lab::shop_file("change-102/files/src/OrdersController.cs");
     repository.write("src/OrdersController.cs", &edited);
-    repository.write("src/Refund.cs", "public class Refund { }\n");
     repository.write("logo.png", [0x89, b'P', 0, 1]);
     repository.remove("docs/ordering.md");
     repository.git(&["mv", "src/PlaceOrder.cs", "src/NewOrder.cs"]);
-    let ran = alice.run(&command).ends(7);
+    // The server knows as little of what is committed here and not pushed.
+    let mine = repository.commit();
+    repository.write("src/Refund.cs", "public class Refund { }\n");
+    let ran = alice.run(&[&command[..], &["--lines"]].concat()).ends(7);
     has(
         &ran.err,
         &[
+            "with 1 commit that no remote has",
             "modified src/OrdersController.cs",
             "added    src/Refund.cs",
             "deleted  docs/ordering.md",
@@ -368,21 +402,40 @@ fn uncommitted_work_is_reviewed_before_anybody_else_sees_it() {
             "not sent: logo.png",
         ],
     );
-    has(&ran.out, &["authorization_removed"]);
-    let diff = alice.run(&["diff", "--json"]).ends(0).json();
-    let status = |path: &str| {
-        let mut files = diff["files"].as_array().expect("a list").iter();
-        let found = files.find(|file| file["path"] == path);
-        found.map_or(Value::Null, |file| file["status"].clone())
-    };
-    assert_eq!(status("src/OrdersController.cs"), "modified");
-    assert_eq!(status("src/Refund.cs"), "added");
-    assert_eq!(status("docs/ordering.md"), "removed");
-    assert_eq!(status("logo.png"), Value::Null);
+    let found = [
+        "Impact of uncommitted work",
+        "no longer requires authorization",
+        "public class Refund",
+    ];
+    has(&ran.out, &found);
+
+    // A coding agent compares the same work, wherever it was started.
+    let folder = repository.path().to_string_lossy().into_owned();
+    alice.directory = std::env::temp_dir();
+    let arguments = ["mcp", "--profile", "rules-only", "--repo", &folder];
+    let mut agent = Agent::start(&alice, &arguments);
+    let given = agent.read("impact", &json!({}));
+    has(&given, &["not sent: logo.png"]);
+    has(&given, &found);
+    let change = agent.read("impact", &json!({"reference": "102"}));
+    has(&change, &["Impact of change 102"]);
+    assert!(!change.contains("Refund"), "{change}");
+
+    // The server cannot build on a commit that it does not know.
+    repository.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    alice.directory = repository.path().to_owned();
     has(
-        &alice.run(&["diff", "latest", "src/Refund.cs"]).ends(0).out,
-        &["public class Refund"],
+        &alice.run(&["impact", "-u", "-p", "rules-only"]).ends(0).out,
+        &[&format!("commit {mine} is not here")],
     );
+    assert_eq!(
+        alice
+            .run(&[&command[..], &["--json"]].concat())
+            .ends(1)
+            .error()["code"],
+        "not_compared"
+    );
+    assert!(lab.requests("^/anthropic").is_empty());
 }
 
 fn people_only_get_what_they_may_see() {
@@ -555,13 +608,7 @@ struct Agent {
 impl Agent {
     #[track_caller]
     fn start(program: &Program, arguments: &[&str]) -> Self {
-        let (own, installed) = if cfg!(windows) {
-            ("Scripts/python.exe", "python")
-        } else {
-            ("bin/python", "python3")
-        };
-        let own = Path::new(ROOT).join(".venv").join(own);
-        let mut client = Command::new(if own.exists() { own } else { installed.into() })
+        let mut client = lab::python()
             .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/agent.py"))
             .arg(TURUL)
             .args(arguments)
@@ -671,7 +718,7 @@ fn a_coding_agent_learns_what_its_person_may_know() {
     let alice = lab.signed_in(TURUL, "alice");
     lab.link(&alice, "alice", &[]);
     let mut agent = Agent::start(&alice, &company);
-    assert_eq!(agent.offered.as_array().map(Vec::len), Some(9));
+    assert_eq!(agent.offered.as_array().map(Vec::len), Some(10));
     has(
         &agent.read("sources", &json!({})),
         &["## tickets (jira)", "- table \"requests\""],

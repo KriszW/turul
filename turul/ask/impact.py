@@ -168,6 +168,8 @@ class Told:
             "indicated": strengths["indicated"],
         }
         title = f"Impact of {self._primary.whole}"
+        if self._pending:
+            title = f"Impact of uncommitted work on {self._primary.whole}"
         if self._primary.title:
             title += f": {self._primary.title}"
         return Item(
@@ -189,12 +191,15 @@ class Told:
         for item in self._chosen.values():
             files = sum(change.source == item.target.source for change in self._impact.files)
             named = f"{item.whole}: {item.title}" if item.title else item.whole
+            base, head = item.target.base[:12], item.target.head[:12]
+            between = f"from {base} to {head}"
             if item is self._primary and self._pending:
                 named += ", with uncommitted work"
-            lines.append(
-                f"{named}\n  from {item.target.base[:12]} to {item.target.head[:12]}, "
-                f"{files} {'file' if files == 1 else 'files'} changed"
-            )
+                between = (
+                    f"on top of {head}" if base == head else f"{between} and what is not in it"
+                )
+            what = "file" if files == 1 else "files"
+            lines.append(f"{named}\n  {between}, {files} {what} changed")
         others = [name for name in self._impact.comparison.pairs if name not in self._chosen]
         if others:
             lines.append(f"Compared with {', '.join(others)} as they are now.")

@@ -6,6 +6,7 @@
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -16,7 +17,7 @@ use serde_json::{Value, json};
 
 use crate::browser::{self, Visited, visit};
 use crate::program::Running;
-use crate::{Program, Repository, tls};
+use crate::{Program, Repository, Scratch, tls};
 
 /// The address of the lab. Without it, these tests are ignored.
 pub const LAB: &str = "TURUL_TEST_LAB_URL";
@@ -294,37 +295,38 @@ impl Drop for Lab {
     }
 }
 
-const SHOP: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../lab/shop/orders");
+const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+
+/// Python with the packages of the server.
+pub fn python() -> Command {
+    let (own, installed) = if cfg!(windows) {
+        ("Scripts/python.exe", "python")
+    } else {
+        ("bin/python", "python3")
+    };
+    let own = Path::new(ROOT).join(".venv").join(own);
+    let mut python = Command::new(if own.exists() { own } else { installed.into() });
+    python.current_dir(ROOT);
+    python
+}
 
 /// A file of the order service, such as `main/src/Topics.cs`.
 pub fn shop_file(path: &str) -> String {
-    let path = Path::new(SHOP).join(path);
+    let path = Path::new(ROOT).join("lab/shop/orders").join(path);
     std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
-/// A local repository with the main branch of the order service. The revisions of the lab
-/// are not its commits, so use `main` and `main` to review what is not committed.
+/// A checkout of the order service with the commits and branches that its host has.
 pub fn shop() -> Repository {
-    let main = Path::new(SHOP).join("main");
-    let mut folders = vec![main.clone()];
-    let mut files = Vec::new();
-    while let Some(folder) = folders.pop() {
-        for entry in std::fs::read_dir(&folder).expect("the shop is there") {
-            let path = entry.expect("it can be listed").path();
-            if path.is_dir() {
-                folders.push(path);
-                continue;
-            }
-            let name = path.strip_prefix(&main).expect("it is inside");
-            let name = name.to_string_lossy().replace('\\', "/");
-            files.push((name.clone(), shop_file(&format!("main/{name}"))));
-        }
-    }
-    let files: Vec<_> = files
-        .iter()
-        .map(|(name, text)| (name.as_str(), text.as_str()))
-        .collect();
-    Repository::new(&files)
+    let scratch = Scratch::new("shop");
+    let done = python()
+        .args(["-m", "lab", "clone", "orders"])
+        .arg(scratch.path())
+        .output()
+        .expect("Python with the packages of the server is installed");
+    let error = String::from_utf8_lossy(&done.stderr);
+    assert!(done.status.success(), "{error}");
+    Repository::made_in(scratch)
 }
 
 /// What people type for the accounts that have no sign-in page.

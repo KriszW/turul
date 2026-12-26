@@ -29,6 +29,21 @@ impl Repository {
             _scratch: None,
         };
         repository.git(&["init", "--quiet", "--initial-branch=main"]);
+        repository.settle();
+        repository
+    }
+
+    /// A repository that somebody else made in a scratch directory.
+    pub fn made_in(scratch: Scratch) -> Self {
+        let repository = Self {
+            path: scratch.path().to_owned(),
+            _scratch: Some(scratch),
+        };
+        repository.settle();
+        repository
+    }
+
+    fn settle(&self) {
         for (name, value) in [
             ("user.name", "Test"),
             ("user.email", "test@example.com"),
@@ -36,9 +51,8 @@ impl Repository {
             ("core.autocrlf", "false"),
             ("core.hooksPath", "none"),
         ] {
-            repository.git(&["config", name, value]);
+            self.git(&["config", name, value]);
         }
-        repository
     }
 
     pub fn path(&self) -> &Path {

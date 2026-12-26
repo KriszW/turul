@@ -1,4 +1,4 @@
-"""Synthetic repositories with real Git blob identities, a history and numbered changes."""
+"""Synthetic repositories with real Git identities, a history and numbered changes."""
 
 from __future__ import annotations
 
@@ -13,15 +13,42 @@ import yaml
 from .company import Human, load_company
 
 SHOP = Path(__file__).parent.parent / "shop"
+# In every commit, because the story moves with today and the identities must not.
+SIGNATURE = "Shop <shop@turul.example> 1767225600 +0000"
+
+
+def _identity(kind: str, data: bytes) -> str:
+    header = f"{kind} {len(data)}\0".encode()
+    return hashlib.sha1(header + data, usedforsecurity=False).hexdigest()
 
 
 def blob_id(data: bytes) -> str:
-    return hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest()
+    return _identity("blob", data)
 
 
-def commit_id(files: dict[str, bytes], note: str) -> str:
-    listing = "".join(f"{path}\0{blob_id(data)}\n" for path, data in sorted(files.items()))
-    return hashlib.sha1((note + listing).encode(), usedforsecurity=False).hexdigest()
+def tree_id(files: dict[str, bytes]) -> str:
+    rows = []
+    folders: dict[str, dict[str, bytes]] = {}
+    for path, data in files.items():
+        name, _, rest = path.partition("/")
+        if rest:
+            folders.setdefault(name, {})[rest] = data
+        else:
+            rows.append((name, "100644", blob_id(data)))
+    rows += [(f"{name}/", "40000", tree_id(inside)) for name, inside in folders.items()]
+    return _identity(
+        "tree",
+        b"".join(
+            f"{mode} {name.rstrip('/')}\0".encode() + bytes.fromhex(identity)
+            for name, mode, identity in sorted(rows, key=lambda row: row[0].encode())
+        ),
+    )
+
+
+def commit_id(files: dict[str, bytes], message: str, parent: str | None) -> str:
+    lines = [f"tree {tree_id(files)}", *([f"parent {parent}"] if parent else [])]
+    lines += [f"author {SIGNATURE}", f"committer {SIGNATURE}", "", message]
+    return _identity("commit", "\n".join(lines).encode())
 
 
 @dataclass
@@ -61,7 +88,7 @@ class Repository:
         author: Human | None = None,
         ago: float = 0,
     ) -> str:
-        revision = commit_id(files, message + (parent or ""))
+        revision = commit_id(files, message, parent)
         self.commits[revision] = dict(files)
         self.log[revision] = Commit(revision, parent, message, author or Human(), ago)
         return revision

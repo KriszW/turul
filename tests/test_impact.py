@@ -4,7 +4,7 @@ import pytest
 
 from tests.conftest import needs_databases
 from tests.world import World
-from turul.ask.desk import NOT_HERE, Desk
+from turul.ask.desk import Desk
 from turul.contracts import Lookup, PendingFile
 from turul.knowledge.library import MAX_FILE
 from turul.storage import Files
@@ -186,8 +186,9 @@ def test_uncommitted_files_are_laid_over_the_commit(world, desk, database):
     }
     found = compare(desk(profile="rules-only"), "main in orders", pending)
     assert ("authorization_removed", "orders") in problems(found)
-    assert "with uncommitted work" in found.items[0].text
-    assert "3 files changed" in found.items[0].text
+    revision = world.repository("orders").branches["main"]
+    assert found.items[0].title == f"Impact of uncommitted work on commit {revision} in orders"
+    assert f"with uncommitted work\n  on top of {revision[:12]}, 3 files" in found.items[0].text
     assert {place: item.details["change"] for place, item in diffs(found).items()} == {
         CONTROLLER: "changed",
         "tests/OrderServiceTests.cs": "removed",
@@ -206,7 +207,9 @@ def test_uncommitted_files_can_go_on_top_of_a_change(world, desk):
     text = main(world)[CONTROLLER].decode()
     found = desk(profile="rules-only")
     # The author has put back what the change took away, and has not committed it.
-    assert problems(compare(found, "change 102", {CONTROLLER: text})) == set()
+    repaired = compare(found, "change 102", {CONTROLLER: text})
+    assert problems(repaired) == set()
+    assert "and what is not in it, 0 files changed" in repaired.items[0].text
     assert problems(compare(found, "change 102")) == {("authorization_removed", "orders")}
 
 
@@ -244,14 +247,16 @@ def test_what_does_not_exist_is_not_found(desk):
     found = desk()
     for reference in ("change 999", "no-such-branch", "commit 1a2b3c4"):
         answer = compare(found, reference)
-        assert answer.items == [] and answer.gaps == [NOT_HERE] and answer.mistaken, reference
+        assert answer.items == [] and answer.mistaken, reference
+        name = reference if " " in reference else f"branch {reference}"
+        assert answer.gaps == [f"{name} is not here, or not visible to you"]
 
 
 @pytest.mark.parametrize(
     ("reference", "said"),
     [
         ("change 101 in nowhere", "no such source"),
-        ("change 101 in tickets", "no such thing here"),
+        ("change 101 in tickets", "change 101 is not here"),
         ("main", "several sources have branch main"),
         ("change 101, change 102", "only one change for each source"),
     ],

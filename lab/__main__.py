@@ -13,6 +13,7 @@ from pathlib import Path
 
 import httpx
 
+from .clone import clone
 from .environment import PORT, ROOT, STATE, WINDOWS, Environment, LabError
 from .people import Person, typed
 from .simulator.core import MODES
@@ -174,6 +175,11 @@ def _control(options: argparse.Namespace) -> None:
     print(json.dumps(_running(options).control(options.action, **body), indent=2))
 
 
+def _clone(options: argparse.Namespace) -> None:
+    clone(options.repository, options.folder.resolve())
+    print(f"{options.folder} has {options.repository} on its branch main.")
+
+
 def _check(options: argparse.Namespace) -> None:
     """The main journey, once per profile, against the running lab."""
     lab = _running(options)
@@ -213,6 +219,10 @@ def main() -> int:
         ("check", _check, "sign in, link accounts and review three changes"),
     ):
         commands.add_parser(name, help=text).set_defaults(run=run)
+    copy = commands.add_parser("clone", help="make a Git checkout of a synthetic repository")
+    copy.add_argument("repository", help="such as orders")
+    copy.add_argument("folder", type=Path)
+    copy.set_defaults(run=_clone)
     control = commands.add_parser(
         "control",
         help="change how the simulated systems behave",

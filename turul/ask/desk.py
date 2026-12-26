@@ -614,7 +614,10 @@ class Desk:
             work = pending if index == 0 else {}
             found, missing = self._change(names, named_change, revision, bool(work))
             if found is None:
-                return Found(gaps=missing or [NOT_HERE], mistaken=not missing)
+                nothing = (
+                    f"{named_change.kind} {named_change.value} is not here, or not visible to you"
+                )
+                return Found(gaps=missing or [nothing], mistaken=not missing)
             chosen.append(found)
             gaps += missing
         places = [item.target.source for item in chosen]
