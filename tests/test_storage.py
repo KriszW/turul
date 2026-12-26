@@ -285,6 +285,18 @@ def test_an_answer_is_published_with_what_it_was_derived_from(database):
     assert database.contributors("alice", [question]) == {question: {"orders": "binding"}}
 
 
+def test_null_characters_never_reach_the_database(database):
+    with pytest.raises(Invalid, match="null character"):
+        ask(database, "Who may\0cancel?")
+    assert database.questions("alice", 10) == []
+    # An answer is worth keeping whatever a model or a source wrote.
+    question = ask(database)
+    said = Statement(text="Only\0staff.", evidence=["e1"])
+    answer = ANSWER.model_copy(update={"statements": [said]})
+    assert database.finish(database.claim(LEASE), ReviewState.completed, answer)
+    assert database.question("alice", question).answer.statements[0].text == "Only\ufffdstaff."
+
+
 def test_a_conversation_is_all_questions_since_its_first(database):
     first, other = ask(database), ask(database, "What is broken now?")
     later = [ask(database, f"And then {n}?", conversation=first) for n in range(2)]

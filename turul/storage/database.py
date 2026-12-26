@@ -211,6 +211,17 @@ REQUESTS: dict[Kind, type[ReviewRequest] | type[QuestionRequest]] = {
 }
 
 
+def storable(value: Any) -> Any:
+    """The same value without null characters, which PostgreSQL cannot store in any text."""
+    if isinstance(value, str):
+        return value.replace("\0", "\ufffd")
+    if isinstance(value, dict):
+        return {storable(name): storable(item) for name, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [storable(item) for item in value]
+    return value
+
+
 class Claim:
     """A leased job. ``token`` fences every later write by this worker."""
 
@@ -292,6 +303,8 @@ class Database:
         job = uuid4()
         kind: Kind = "question" if isinstance(request, QuestionRequest) else "review"
         body = request.model_dump(mode="json")
+        if storable(body) != body:
+            raise Invalid("the request has a null character, which cannot be stored")
         with self.connection() as connection:
             connection.execute("select pg_advisory_xact_lock(hashtext(%s))", (owner,))
             row = connection.execute(
@@ -558,7 +571,7 @@ class Database:
                      and (%s <> 'cancelled' or cancel_requested)""",
                 (
                     state,
-                    Jsonb(result.model_dump(mode="json")) if result else None,
+                    Jsonb(storable(result.model_dump(mode="json"))) if result else None,
                     failure,
                     found,
                     state,
