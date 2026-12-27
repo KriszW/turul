@@ -94,11 +94,14 @@ impl Terminal {
         }
     }
 
+    /// What is on the screen, without the blanks at the end of each row. Windows leaves
+    /// them out by itself.
     pub fn screen(&self) -> String {
         let seen = lock(&self.seen);
         let screen = seen.parser.screen();
         // `contents` would join rows that are full, as if they were one long line.
-        let rows: Vec<_> = screen.rows(0, screen.size().1.get()).collect();
+        let rows = screen.rows(0, screen.size().1.get());
+        let rows: Vec<_> = rows.map(|row| row.trim_end().to_owned()).collect();
         rows.join("\n")
     }
 
