@@ -113,13 +113,17 @@ fn links_and_strange_names_are_not_followed_or_sent() {
     use std::os::unix::ffi::OsStrExt;
     let repository = Repository::new(&[("a.txt", "a\n")]);
     let directory = repository.path();
-    std::os::unix::fs::symlink("/etc/hostname", directory.join("link")).unwrap();
+    std::os::unix::fs::symlink("/etc/hosts", directory.join("link")).unwrap();
     std::fs::write(directory.join("back\\slash"), "x").unwrap();
     std::fs::write(directory.join("esc\u{1b}[2J"), "x").unwrap();
-    let odd = std::ffi::OsStr::from_bytes(b"odd\xff");
-    std::fs::write(directory.join(odd), "x").unwrap();
+    // A Mac does not let anybody make a name that is not UTF-8.
+    let odd = !cfg!(target_os = "macos");
+    if odd {
+        let name = std::ffi::OsStr::from_bytes(b"odd\xff");
+        std::fs::write(directory.join(name), "x").unwrap();
+    }
     let work = read(&repository);
-    assert_eq!(work.skipped.len(), 3, "{:?}", work.skipped);
+    assert_eq!(work.skipped.len(), 2 + usize::from(odd), "{work:?}");
     assert_eq!(sent(&work), ["esc\u{1b}[2J=x"], "a path is sent as it is");
     assert!(
         !format!("{work:?}").contains('\u{1b}'),
