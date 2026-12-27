@@ -6,7 +6,7 @@
 #
 # Perforce replaces these files when it patches a release. Check the new ones, then
 # update the hashes here. Building this image means accepting Perforce's licence.
-FROM python:3.12-slim-bookworm
+FROM python:3.15-slim-bookworm
 
 RUN apt-get update && apt-get install -y --no-install-recommends git \
     && rm -rf /var/lib/apt/lists/*
