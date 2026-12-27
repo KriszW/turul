@@ -3,7 +3,9 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{Event, Key, Modifiers, OutputCommand, Vec2, ViewportCommand, accesskit::Role};
+use eframe::egui::{
+    Event, Key, Modifiers, OutputCommand, PointerButton, Vec2, ViewportCommand, accesskit::Role,
+};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use turul_desktop::{Choice, Desktop, Settings};
@@ -142,8 +144,18 @@ impl Desk {
             .query_all_by_label(name)
             .find(|node| is_control(node.accesskit_node().role()))
             .unwrap_or_else(|| panic!("nothing to click on is called {name}"));
-        if window.contains_rect(node.rect()) {
-            node.click();
+        let rect = node.rect();
+        if window.contains_rect(rect) {
+            // All at once, because the control may be somewhere else in the next picture.
+            let pos = rect.center();
+            let button = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            let events = [Event::PointerMoved(pos), button(true), button(false)];
+            self.harness.input_mut().events.extend(events);
         } else {
             node.click_accesskit();
         }
