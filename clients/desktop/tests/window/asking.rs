@@ -220,7 +220,7 @@ fn a_slash_lists_what_can_be_looked_up() {
     desk.press(Key::Enter);
     desk.types("requests Status=500");
     desk.press(Key::Enter);
-    desk.sees("Caller");
+    desk.sees("Ilona Varga");
     let sent = crate::lookups(&turul);
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0]["table"], "requests");

@@ -129,12 +129,12 @@ fn a_source_or_a_table_fills_in_where_to_look() {
     desk.click("Search in tickets");
     desk.fill("Words", "cancel");
     desk.press(Key::Enter);
-    desk.sees("search cancel");
+    desk.sees("work-item SHOP-12 in tickets");
     assert_eq!(lookups(&turul)[0]["sources"], json!(["tickets"]));
     desk.press(Key::Escape);
     desk.click("requests");
     desk.click("Look it up");
-    desk.sees("Caller");
+    desk.sees("Ilona Varga");
     let sent = &lookups(&turul)[1];
     assert_eq!(sent["tool"], "rows");
     assert_eq!(sent["table"], "requests");
