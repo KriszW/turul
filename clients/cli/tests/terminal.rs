@@ -101,35 +101,26 @@ fn a_pasted_question_is_not_sent_line_by_line() {
     let program = signed_in(&turul);
     let terminal = Terminal::open(&program, &[]);
     terminal.sees(ASKED);
-    // A terminal that knows nothing of pasting types it, with Enter for each line.
-    terminal.types("Why?\rAnd since when?");
+    // On Windows pasted text comes as if somebody typed it, with Enter for each line.
+    // Other terminals say where it starts and ends.
+    terminal.types(if cfg!(windows) {
+        "Why?\rAnd since when?"
+    } else {
+        "\x1b[200~Why?\rAnd since when?\x1b[201~"
+    });
     let screen = terminal.sees("And since when?");
-    if cfg!(windows) {
-        assert!(screen.contains("> Why?\n  And since when?"), "{screen}");
-        assert!(posted(&turul).is_empty());
-        terminal.types("\x15");
-        terminal.loses("Why?");
-    }
-    // Others say where it starts and ends, and Ctrl-J is a new line everywhere.
-    if !cfg!(windows) {
-        terminal.sees("Only staff may cancel an order.");
-        terminal.types("\x1b");
-        terminal.sees("ASKED ");
-        terminal.types("\x15\x1b[200~Why not?\rAnd until when?\x1b[201~");
-        terminal.sees("> Why not?\n  And until when?");
-        terminal.types("\x15");
-        terminal.loses("until when");
-    }
-    let before = posted(&turul).len();
+    assert!(screen.contains("> Why?\n  And since when?"), "{screen}");
+    assert!(posted(&turul).is_empty());
+    terminal.types("\x15");
+    terminal.loses("Why?");
+    // Ctrl-J is a new line everywhere.
     terminal.types("Who?\n");
     terminal.sees("> Who?");
     terminal.types("Me?");
     terminal.sees("  Me?");
     terminal.types("\r");
     terminal.sees("Only staff may cancel an order.");
-    let posted = posted(&turul);
-    assert_eq!(posted.len(), before + 1);
-    assert_eq!(posted[before], "Who?\nMe?");
+    assert_eq!(posted(&turul), ["Who?\nMe?"]);
     leaves(terminal, CTRL_C);
 }
 
