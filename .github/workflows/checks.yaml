@@ -101,6 +101,10 @@ jobs:
           restore-keys: clients-${{ matrix.os }}-
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # Windows does this with all the other tests, Linux in the journeys.
+      - name: Keep a sign-in in the keychain
+        if: runner.os == 'macOS'
+        run: cargo test -p turul-sdk --locked --lib -- --ignored
       - run: cargo test --workspace --locked
 
   journeys:
