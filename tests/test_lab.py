@@ -318,10 +318,11 @@ def test_expired_accounts_are_renewed_without_the_person(lab, person):
     # Two repositories on the same host, which share one sign-in.
     for name in ("orders", "search"):
         alice.ask("DELETE", f"/v1/accounts/{name}").raise_for_status()
-    lab.control("live", token_lifetime=1)
+    # The end is rounded down to a second, and both have to be linked before it.
+    lab.control("live", token_lifetime=3)
     assert sorted(alice.link()) == ["orders", "search"]
     lab.control("live", token_lifetime=3600)
-    time.sleep(1.5)
+    time.sleep(3)
     done = alice.question(WHY)
     assert said(done)[0] == STAFF and done["answer"]["gaps"] == []
     accounts = {account["name"]: account for account in alice.get("/v1/accounts")}
@@ -410,12 +411,15 @@ def test_a_worker_that_is_told_to_stop_hands_its_question_over(lab, person):
 
 def test_two_workers_share_the_queue(lab, person):
     alice = person()
+    # One worker answers four at once. It must not be done before the other one looks.
+    lab.control("fail", path="^/anthropic", delay=2)
     lab.start("worker-2")
     until(lambda: "the worker is starting" in lab.log("worker-2"))
     try:
         questions = [alice.submit_question(WHY) for _ in range(6)]
         assert {alice.wait(question)["state"] for question in questions} == {"completed"}
-        assert any(question in lab.log("worker-2") for question in questions)
+        # A worker writes to its log only after the answer can be read.
+        until(lambda: any(question in lab.log("worker-2") for question in questions))
     finally:
         assert lab.stop("worker-2") == 0
 
