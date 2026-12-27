@@ -1961,6 +1961,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "graviola"
+version = "0.4.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a6544c0fd153728df3d9b4e9ff0137db211bd2922dc42fa818b86b19960ef12f"
+dependencies = [
+ "cfg-if",
+ "getrandom 0.4.4",
+]
+
+[[package]]
 name = "guillotiere"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4275,7 +4285,7 @@ version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "323c712e50c59ceb2ba9ad4d79dcfd3e0046a082d61efa87fcdf8f59af04473c"
 dependencies = [
- "graviola",
+ "graviola 0.3.4",
  "libcrux-ml-kem",
  "rustls",
 ]
@@ -5213,7 +5223,7 @@ name = "turul-testkit"
 version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
- "graviola",
+ "graviola 0.4.6",
  "libtest-mimic",
  "portable-pty",
  "rcgen",

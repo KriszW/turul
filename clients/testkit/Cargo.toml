@@ -9,7 +9,7 @@ publish.workspace = true
 
 [dependencies]
 base64.workspace = true
-graviola = "0.3"
+graviola = "0.4"
 libtest-mimic.workspace = true
 portable-pty.workspace = true
 rcgen.workspace = true
