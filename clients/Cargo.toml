@@ -29,7 +29,7 @@ rcgen = { version = "0.14", default-features = false, features = ["pem"] }
 rmcp = { version = "3.17", default-features = false, features = ["macros", "server", "transport-io"] }
 rpassword = "8"
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
-rustls-graviola = "0.3"
+rustls-graviola = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
