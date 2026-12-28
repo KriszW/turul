@@ -11,7 +11,7 @@
 ARG PERFORCE=no
 ARG COPILOT=no
 
-FROM python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2 AS packages
+FROM python:3.15-slim-bookworm@sha256:d774b04182cb28e408cc2857045ca7de23fcd4e813e901ea7c7038c0f43c8017 AS packages
 COPY deploy/requirements.txt /requirements.txt
 RUN python -m venv /opt/turul \
     && /opt/turul/bin/pip install --no-cache-dir --require-hashes --only-binary :all: \
@@ -33,7 +33,7 @@ RUN COPILOT_CLI_EXTRACT_DIR=/extras/copilot /opt/turul/bin/python -m copilot dow
 FROM perforce-${PERFORCE} AS perforce
 FROM copilot-${COPILOT} AS copilot
 
-FROM python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
+FROM python:3.15-slim-bookworm@sha256:d774b04182cb28e408cc2857045ca7de23fcd4e813e901ea7c7038c0f43c8017
 RUN useradd --uid 10001 --user-group --no-create-home --home-dir /tmp --shell /usr/sbin/nologin turul
 COPY --from=packages /opt/turul /opt/turul
 COPY --from=perforce /extras/bin/ /usr/local/bin/
